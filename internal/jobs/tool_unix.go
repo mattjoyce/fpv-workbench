@@ -13,8 +13,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// fd returns the descriptor number the unix calls take.
+func fd(f *os.File) int { return int(f.Fd()) } //nolint:gosec,nolintlint // File descriptors fit in an int; older gosec flags it.
+
 func tryLock(f *os.File) error {
-	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	err := unix.Flock(fd(f), unix.LOCK_EX|unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) {
 		return ErrBusy
 	}
@@ -24,7 +27,7 @@ func tryLock(f *os.File) error {
 // Explicit unlock also releases the slot while a concurrent fork still has
 // a copy of the descriptor before exec closes it.
 func releaseSlot(f *os.File) error {
-	return errors.Join(unix.Flock(int(f.Fd()), unix.LOCK_UN), f.Close())
+	return errors.Join(unix.Flock(fd(f), unix.LOCK_UN), f.Close())
 }
 
 // RunTool starts an unstarted command in its own group and bounds timeout cleanup.

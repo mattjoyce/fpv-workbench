@@ -8,7 +8,7 @@ import (
 
 func filesystem(f *os.File) (string, error) {
 	var stat unix.Statfs_t
-	if err := unix.Fstatfs(int(f.Fd()), &stat); err != nil {
+	if err := unix.Fstatfs(fd(f), &stat); err != nil {
 		return "", err
 	}
 	return kindDarwin(unix.ByteSliceToString(stat.Fstypename[:]), stat.Flags), nil
