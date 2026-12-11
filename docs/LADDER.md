@@ -4,18 +4,11 @@
 
 **Rungs** are the stable steps. Each one leaves the workbench working and committed. Fractional rungs insert (1.25 between 1.2 and 1.3). One card per rung; `blocked_by` names card files.
 
-**Review.** Hickey x Armstrong is the project's primary luminary pair (Matt, 2026-12-12) and the standing lens. Each rung that adds design opens with the Before questions (what is data and what is process, where does state live, what is complected) and each rung that adds code closes with the After pass. The go-quality gate must pass before a rung is done.
+**Review.** Hickey x Armstrong is the project's primary luminary pair (Matt, 2026-12-12) and the standing lens. Each rung that adds design opens with the Before questions (what is data and what is process, where does state live, what is complected) and each rung that adds code closes with the After pass. The go-quality gate must pass before a rung is done. Tests that need Matt's flight data run when the config names a reachable data root and skip otherwise, so CI stays green without the NAS; a rung whose tests use that data is done only after they pass on a machine that has it (rung 1.4, L2).
 
-## Where state lives (the first design decision, from the Before pass)
+## Where state lives
 
-| What | Kind | Owner | Workbench may |
-|---|---|---|---|
-| Anam ledger: sessions, packs, events, placements, findings | facts, immutable, superseded by id | Anam daemon, on the ThinkPad | read only (reader token). Writing stays in fpv with the data (Matt, 2026-12-12) |
-| Evidence: clips, blackbox, radio logs, WAVs, photos | raw files, immutable, sha256 in Anam | fpv data folder | read only |
-| Decoded and derived: blackbox CSV, thinned telemetry, MP4 remux, quality indices | values computed from evidence | workbench cache | create, delete, rebuild at will; keyed by the source's sha256 |
-| The workbench itself | code and config | fpv-workbench repo | everything |
-
-Nothing in the workbench is the only copy of anything.
+One table, in `ARCHITECTURE.md` under "Where state lives" (rung 1.4 merged the two copies). Nothing in the workbench is the only copy of anything.
 
 ## Rungs
 
@@ -27,9 +20,10 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 1.2 | `1.2-quality-gate-and-ci` | go-quality gate local and in CI, pre-push hook, JS lint |
 | 1.3 | `1.3-config-and-data-contract` | One config: data root, Anam, cache, address |
 | 1.4 | `1.4-design-review-before-code` | Hickey x Armstrong Before pass on ARCHITECTURE and the ladder |
-| 1.5 | `1.5-move-tooling-out-of-fpv` | Explorer and tool scripts moved with provenance |
+| 1.5 | `1.5-move-tooling-out-of-fpv` | Explorer and tool scripts copied in as reference with provenance; each leaves fpv at the rung that ports it |
 | 1.6 | `1.6-board-and-standards` | Board in kanban-cards, CLAUDE.md, standards |
 | 2.1 | `2.1-session-and-evidence-model` | Session folder, evidence, session file and Anam as values |
+| 2.15 | `2.15-anam-reader` | The live Anam reader, a snapshot with its W, typed errors |
 | 2.2 | `2.2-job-queue-and-cache` | Supervised one-at-a-time jobs, derived cache |
 | 2.3 | `2.3-extract-blackbox-and-radio` | `extract`: decoded traces for every log |
 | 2.4 | `2.4-status-and-doctor` | `status` and `doctor` for agents |
@@ -38,7 +32,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 3.3 | `3.3-propose-placements` | `propose`: the second submission, as fpv facts files |
 | 4.1 | `4.1-events` | Crashes, knocks, pulls, turtles, blocked arms |
 | 4.2 | `4.2-propose-events-and-explain` | Events and flights proposed; `explain` |
-| 5.1 | `5.1-serve` | The explorer in Go, parity with the Python one |
+| 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
 | 6 | `6-quality-indices` | Per-second quality lanes |
 | 7 | `7-audio-align-play-sim` | Zoom audio aligned and playing; motor sound sim |
