@@ -1,0 +1,15 @@
+# Copy to config.yaml. Use the evidence directory for this machine.
+# NAS uses /mnt/Projects/fpv and Windows uses P:\fpv.
+data_root: /Volumes/Projects/fpv
+
+# Replace the placeholder with the ThinkPad host on your tailnet.
+anam_url: http://<thinkpad-tailnet>:8807
+
+# Omitting this field uses the same default. Supply only a file name or path.
+token_file: ~/.config/secrets/anam_fpv/reader.token
+
+# Create a writable cache on this machine. Relative paths use the working directory.
+cache_dir: ./cache
+
+# Host and port for the explorer.
+listen_address: 127.0.0.1:8810

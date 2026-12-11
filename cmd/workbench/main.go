@@ -1,6 +1,6 @@
 // Command workbench explores FPV flying sessions. It reads facts from Anam
 // and evidence from the fpv data folder, proposes new facts, and serves the
-// session explorer. This first rung only reports its version.
+// session explorer.
 package main
 
 import (
@@ -15,19 +15,22 @@ import (
 var version = ""
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
 		os.Exit(2)
 	}
 }
 
 // run is the whole program, apart from the process exit, so tests can call it.
-func run(args []string, stdout io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "version" || args[0] == "--version" {
 		_, err := fmt.Fprintln(stdout, "workbench", resolveVersion())
 		return err
 	}
-	return errors.New("unknown command " + args[0] + " (only version exists so far)")
+	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
+		return configCheck(args[2:], stdout, stderr)
+	}
+	return errors.New("expected version or config check")
 }
 
 // resolveVersion prefers the linker-set version, then the module version

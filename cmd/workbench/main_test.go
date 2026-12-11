@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,7 @@ func TestRunPrintsVersion(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{nil, {"version"}, {"--version"}} {
 		var out bytes.Buffer
-		if err := run(args, &out); err != nil {
+		if err := run(args, &out, io.Discard); err != nil {
 			t.Fatalf("run(%q): %v", args, err)
 		}
 		if !strings.HasPrefix(out.String(), "workbench ") {
@@ -22,7 +23,7 @@ func TestRunPrintsVersion(t *testing.T) {
 func TestRunRejectsUnknownCommand(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	if err := run([]string{"fly"}, &out); err == nil {
+	if err := run([]string{"fly"}, &out, io.Discard); err == nil {
 		t.Fatal("run(fly) returned nil, want an error")
 	}
 	if out.Len() != 0 {
