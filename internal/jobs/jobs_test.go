@@ -176,6 +176,27 @@ func TestSupervisor(t *testing.T) {
 		t.Fatal("cached read needs worker")
 	}
 }
+func TestRestartWindow(t *testing.T) {
+	t.Parallel()
+	_, q := fixture(t, Policy{3 * time.Second, 1, 300 * time.Millisecond})
+	crash := job()
+	crash.Run = func(context.Context, *os.File) error { runtime.Goexit(); return nil }
+	for i := range 3 {
+		crash.Version = strings.Repeat("1", i+1)
+		if m := mustRun(t, q, crash, false); m.Result != "failed" || q.Down() {
+			t.Fatalf("crash %d: %+v down %v", i, m, q.Down())
+		}
+		// The budget is one restart per window, so wait the window out.
+		time.Sleep(400 * time.Millisecond)
+	}
+	crash.Version = "9"
+	mustRun(t, q, crash, false)
+	crash.Version = "99"
+	mustRun(t, q, crash, false)
+	if _, err := q.Do(t.Context(), job(), true); !errors.Is(err, ErrDown) {
+		t.Fatal("two crashes in one window did not take the worker down", err)
+	}
+}
 func TestSlotAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	if root := os.Getenv("WORKBENCH_TEST_SLOT"); root != "" {

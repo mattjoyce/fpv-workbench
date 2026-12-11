@@ -11,9 +11,13 @@ func filesystem(f *os.File) (string, error) {
 	if err := unix.Fstatfs(int(f.Fd()), &stat); err != nil {
 		return "", err
 	}
-	name := unix.ByteSliceToString(stat.Fstypename[:])
-	if stat.Flags&unix.MNT_LOCAL == 0 {
-		return "remote", nil
+	return kindDarwin(unix.ByteSliceToString(stat.Fstypename[:]), stat.Flags), nil
+}
+
+// kindDarwin names the filesystem, or "remote" when the mount is not local.
+func kindDarwin(name string, flags uint32) string {
+	if flags&unix.MNT_LOCAL == 0 {
+		return "remote"
 	}
-	return name, nil
+	return name
 }

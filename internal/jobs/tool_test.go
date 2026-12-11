@@ -5,6 +5,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,7 +17,7 @@ func TestTimeoutKillsGroup(t *testing.T) {
 	t.Parallel()
 	p := policy()
 	p.Timeout = 300 * time.Millisecond
-	_, q := fixture(t, p)
+	s, q := fixture(t, p)
 	j := job()
 	j.Run = func(ctx context.Context, f *os.File) error {
 		// Wait's stdout pipe stays open until both the shell and its child exit.
@@ -32,6 +33,13 @@ func TestTimeoutKillsGroup(t *testing.T) {
 	m := mustRun(t, q, j, false)
 	if m.Result != "failed" || !strings.Contains(m.Reason, context.DeadlineExceeded.Error()) || strings.Contains(m.Reason, ErrWedged.Error()) {
 		t.Fatal(m)
+	}
+	path, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := fs.ReadDir(s.root.FS(), path); err != nil || len(left) != 1 || left[0].Name() != "manifest.json" {
+		t.Fatalf("partial files after timeout: %v %v", left, err)
 	}
 	j.Run = job().Run
 	if m = mustRun(t, q, j, true); m.Result != "ok" {
@@ -65,5 +73,9 @@ func TestWedgedWait(t *testing.T) {
 	}
 	if err = s.Prune(time.Time{}); !errors.Is(err, ErrWedged) {
 		t.Fatal(err)
+	}
+	r, err := s.Show()
+	if err != nil || r.Wedged != reason {
+		t.Fatalf("%+v %v", r, err)
 	}
 }

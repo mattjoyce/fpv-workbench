@@ -14,12 +14,20 @@ type Summary struct {
 	Bytes    int64  `json:"bytes"`
 	Entries  int    `json:"entries"`
 	Failures int    `json:"failures"`
+	// Wedged is why the heavy slot is refusing work. Remove heavy.wedged
+	// from the cache directory once the stuck tool is gone.
+	Wedged string `json:"wedged,omitempty"`
 }
 
 // Show totals published entries and disk contents under v1.
 func (s *Store) Show() (Summary, error) {
 	r := Summary{Schema: "workbench.cache.show/1"}
-	err := fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
+	wedged, err := s.Wedged()
+	if err != nil {
+		return r, err
+	}
+	r.Wedged = wedged
+	err = fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
