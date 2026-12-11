@@ -1,0 +1,14 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: mattjoyce/go-quality/.github/workflows/go-check.yml@v1

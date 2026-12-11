@@ -15,6 +15,10 @@ Rung 1.1: the module builds and prints its version. Nothing else yet.
 go run ./cmd/workbench version
 ```
 
+## Local quality gate
+
+Clone [go-quality](https://github.com/mattjoyce/go-quality) at `~/Projects/go-quality`. In each new workbench clone run `git config core.hooksPath .githooks`. The hook runs the same gate as CI before each push.
+
 ## Reading
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the stages of a session, the seam with fpv, where state lives, how parts fail.
