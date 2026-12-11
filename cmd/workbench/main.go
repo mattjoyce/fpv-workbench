@@ -30,7 +30,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
 	}
-	return errors.New("expected version or config check")
+	if args[0] == "cache" {
+		return cacheCommand(args[1:], stdout, stderr)
+	}
+	return errors.New("expected version, config check or cache")
 }
 
 // resolveVersion prefers the linker-set version, then the module version

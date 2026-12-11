@@ -13,11 +13,7 @@ import (
 func configCheck(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("workbench config check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	defaultPath := os.Getenv("FPV_WORKBENCH_CONFIG")
-	if defaultPath == "" {
-		defaultPath = "./config.yaml"
-	}
-	path := fs.String("config", defaultPath, "machine config file")
+	path := fs.String("config", configPath(), "machine config file")
 	jsonOutput := fs.Bool("json", false, "write the report as JSON")
 	for _, key := range config.Keys() {
 		fs.String(strings.ReplaceAll(key, "_", "-"), "", "override "+key)
@@ -35,4 +31,11 @@ func configCheck(args []string, stdout, stderr io.Writer) error {
 		}
 	})
 	return config.Check(*path, flags, *jsonOutput, stdout)
+}
+
+func configPath() string {
+	if path := os.Getenv("FPV_WORKBENCH_CONFIG"); path != "" {
+		return path
+	}
+	return "./config.yaml"
 }

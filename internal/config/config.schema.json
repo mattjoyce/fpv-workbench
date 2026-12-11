@@ -9,6 +9,9 @@
     "anam_url": {"type": "string", "pattern": "^https?://[^@/?#\\s]+/?$"},
     "token_file": {"$ref": "#/$defs/text"},
     "cache_dir": {"$ref": "#/$defs/text"},
+    "job_timeout": {"$ref": "#/$defs/text"},
+    "worker_restart_window": {"$ref": "#/$defs/text"},
+    "worker_restarts": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+$"}]},
     "listen_address": {"$ref": "#/$defs/text"}
   }
 }

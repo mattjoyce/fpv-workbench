@@ -18,7 +18,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window"}
 }
 
 type setting struct {
@@ -63,7 +63,10 @@ func load(path string, flags map[string]string) ([]setting, error) {
 	for _, key := range Keys() {
 		ptr := ashlar.Pointer("/" + key)
 		node := safe.At(ptr)
-		value, _ := node.StringVal()
+		value, ok := node.StringVal()
+		if !ok {
+			value, _ = node.NumberLexeme()
+		}
 		switch key {
 		case "data_root", "cache_dir", "token_file":
 			value, err = yamlconfig.ExpandPath(value)
@@ -73,13 +76,17 @@ func load(path string, flags map[string]string) ([]setting, error) {
 		}
 		settings = append(settings, setting{key, value, resolved.Root().At(ptr).Provenance().Effective.String()})
 	}
-	return settings, nil
+	_, _, err = jobSettings(settings)
+	return settings, err
 }
 
 func options(flags map[string]string) yamlconfig.ResolveOptions {
 	opts := yamlconfig.ResolveOptions{Env: yamlconfig.EnvBinding{Bindings: make(map[ashlar.Pointer]string)}}
 	token := ashlar.StringValue("~/.config/secrets/anam_fpv/reader.token", ashlar.Provenance{})
 	opts.Defaults = []yamlconfig.Override{yamlconfig.DefaultSetting("/token_file", "token_file", token)}
+	for k, v := range jobDefaults {
+		opts.Defaults = append(opts.Defaults, yamlconfig.DefaultSetting(ashlar.Pointer("/"+k), k, ashlar.StringValue(v, ashlar.Provenance{})))
+	}
 	for _, key := range Keys() {
 		ptr := ashlar.Pointer("/" + key)
 		opts.Env.Bindings[ptr] = "FPV_WORKBENCH_" + strings.ToUpper(key)

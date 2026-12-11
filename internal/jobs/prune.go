@@ -1,0 +1,90 @@
+package jobs
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"strings"
+	"time"
+)
+
+// Summary describes the current cache layout, including unpublished temp bytes.
+type Summary struct {
+	Schema   string `json:"schema"`
+	Bytes    int64  `json:"bytes"`
+	Entries  int    `json:"entries"`
+	Failures int    `json:"failures"`
+}
+
+// Show totals published entries and disk contents under v1.
+func (s *Store) Show() (Summary, error) {
+	r := Summary{Schema: "workbench.cache.show/1"}
+	err := fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.Bytes += info.Size()
+		if d.Name() == "manifest.json" {
+			data, err := s.root.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var m Manifest
+			if err = json.Unmarshal(data, &m); err != nil {
+				return err
+			}
+			r.Entries++
+			if m.Result == "failed" {
+				r.Failures++
+			}
+		}
+		return nil
+	})
+	return r, err
+}
+
+// Prune removes entry directories last changed before cutoff. A zero cutoff selects all.
+func (s *Store) Prune(cutoff time.Time) (err error) {
+	lock, err := s.slot()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, releaseSlot(lock)) }()
+	return fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || strings.Count(path, "/") != 2 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if cutoff.IsZero() || info.ModTime().Before(cutoff) {
+			if err = s.root.RemoveAll(path); err != nil {
+				return err
+			}
+		}
+		return fs.SkipDir
+	})
+}

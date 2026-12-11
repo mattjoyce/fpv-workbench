@@ -1,0 +1,188 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/resolver"
+)
+
+// Job writes one derived value. Run must honor its context and run tools via RunTool.
+type Job struct {
+	resolver.Key
+	Run func(context.Context, *os.File) error
+}
+
+// Policy bounds a job and the number of worker restarts in a rolling window.
+type Policy struct {
+	Timeout  time.Duration
+	Restarts int
+	Window   time.Duration
+}
+
+// ErrDown means the supervisor exhausted its restart budget.
+var ErrDown = errors.New("job worker down")
+
+type result struct {
+	manifest Manifest
+	err      error
+}
+type request struct {
+	job   Job
+	retry bool
+	reply chan result
+}
+
+// Queue serves jobs serially. The supervisor owns its worker's restart history.
+type Queue struct {
+	store    *Store
+	policy   Policy
+	requests chan request
+	stop     context.CancelFunc
+	done     chan struct{}
+	down     chan struct{}
+}
+
+// NewQueue starts a supervised worker. Close it before closing the store.
+func NewQueue(s *Store, p Policy) (*Queue, error) {
+	if p.Timeout <= 0 || p.Window <= 0 || p.Restarts < 0 {
+		return nil, errors.New("invalid job policy")
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	q := &Queue{s, p, make(chan request), stop, make(chan struct{}), make(chan struct{})}
+	go q.supervise(ctx)
+	return q, nil
+}
+
+// Close stops the worker and waits until it releases the heavy slot.
+func (q *Queue) Close() { q.stop(); <-q.done }
+
+// Down reports whether the restart budget was exhausted.
+func (q *Queue) Down() bool {
+	select {
+	case <-q.down:
+		return true
+	default:
+		return false
+	}
+}
+
+// Do returns a published outcome or waits for the worker. Once accepted,
+// the job belongs to the queue even if its caller leaves.
+func (q *Queue) Do(ctx context.Context, j Job, retry bool) (Manifest, error) {
+	j = j.snapshot()
+	if m, hit, err := q.store.cached(j.Key, retry); hit || err != nil {
+		return m, err
+	}
+	if j.Run == nil {
+		return Manifest{}, errors.New("missing job function")
+	}
+	r := request{j, retry, make(chan result, 1)}
+	select {
+	case q.requests <- r:
+	case <-ctx.Done():
+		return Manifest{}, ctx.Err()
+	case <-q.done:
+		if q.Down() {
+			return Manifest{}, ErrDown
+		}
+		return Manifest{}, context.Canceled
+	}
+	select {
+	case v := <-r.reply:
+		return v.manifest, v.err
+	case <-ctx.Done():
+		return Manifest{}, ctx.Err()
+	}
+}
+
+func (q *Queue) supervise(ctx context.Context) {
+	defer close(q.done)
+	var restarts []time.Time
+	for ctx.Err() == nil {
+		exited := make(chan struct{})
+		go q.worker(ctx, exited)
+		<-exited
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		restarts = slices.DeleteFunc(restarts, func(t time.Time) bool { return now.Sub(t) >= q.policy.Window })
+		if len(restarts) >= q.policy.Restarts {
+			close(q.down)
+			return
+		}
+		restarts = append(restarts, now)
+	}
+}
+func (q *Queue) worker(ctx context.Context, exited chan struct{}) {
+	defer close(exited)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case r := <-q.requests:
+
+			m, err := func() (Manifest, error) {
+				jobCtx, cancel := context.WithTimeout(ctx, q.policy.Timeout)
+				defer cancel()
+				return q.store.execute(jobCtx, r.job, r.retry)
+			}()
+			if errors.Is(err, errWorkerExit) && m.Result == "failed" {
+				r.reply <- result{manifest: m}
+				return
+			}
+			r.reply <- result{m, err}
+		}
+	}
+}
+
+var errWorkerExit = errors.New("job worker exited unexpectedly")
+
+// The callback owns the output descriptor until it exits. A wedged callback
+// can only keep writing to its unlinked temp file.
+func runBounded(ctx context.Context, j Job, f *os.File) error {
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		returned := false
+		defer func() {
+			cause := recover()
+			if !returned {
+				err = fmt.Errorf("%w (%v)", errWorkerExit, cause)
+			}
+			done <- errors.Join(err, f.Close())
+		}()
+		err = j.Run(ctx, f)
+		returned = true
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	// Give RunTool time to kill its group and reap the process.
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return ErrWedged
+	}
+}
+
+func (k Job) snapshot() Job {
+	k.Source = strings.ToLower(k.Source)
+	k.Tools = maps.Clone(k.Tools)
+	if k.Tools == nil {
+		k.Tools = map[string]string{}
+	}
+	return k
+}

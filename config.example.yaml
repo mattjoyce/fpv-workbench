@@ -13,3 +13,8 @@ cache_dir: ./cache
 
 # Host and port for the explorer.
 listen_address: 127.0.0.1:8810
+
+# Maximum runtime per job and worker restart budget.
+job_timeout: 10m
+worker_restarts: 3
+worker_restart_window: 1m

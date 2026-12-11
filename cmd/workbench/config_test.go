@@ -91,11 +91,14 @@ func TestConfigLayersAndChecks(t *testing.T) {
 	args := []string{"--config", "config.yaml", "--listen-address", "localhost:8001"}
 	report := checkJSON(t, true, args...)
 	want := map[string][2]string{
-		"data_root":      {root, "env:FPV_WORKBENCH_DATA_ROOT"},
-		"anam_url":       {srv.URL, "config.yaml:1:"},
-		"token_file":     {token, "env:FPV_WORKBENCH_TOKEN_FILE"},
-		"cache_dir":      {root, "config.yaml:2:"},
-		"listen_address": {"localhost:8001", "explicit:--listen-address"},
+		"data_root":             {root, "env:FPV_WORKBENCH_DATA_ROOT"},
+		"anam_url":              {srv.URL, "config.yaml:1:"},
+		"token_file":            {token, "env:FPV_WORKBENCH_TOKEN_FILE"},
+		"cache_dir":             {root, "config.yaml:2:"},
+		"job_timeout":           {"10m", "default:job_timeout"},
+		"worker_restarts":       {"3", "default:worker_restarts"},
+		"worker_restart_window": {"1m", "default:worker_restart_window"},
+		"listen_address":        {"localhost:8001", "explicit:--listen-address"},
 	}
 	for _, s := range report.Settings {
 		expected := want[s.Key]
@@ -130,7 +133,7 @@ func TestConfigFailureReport(t *testing.T) {
 	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: %s\nlisten_address: localhost:8800\n", path, path, srv.URL)
 	writeFixture(t, path, base)
 	r := checkJSON(t, false, "--config", path)
-	if len(r.Settings) != 5 || r.Settings[2].Source != "default:token_file" {
+	if len(r.Settings) != len(config.Keys()) || r.Settings[2].Source != "default:token_file" {
 		t.Fatalf("missing token default %+v", r.Settings)
 	}
 	for _, c := range r.Checks {
