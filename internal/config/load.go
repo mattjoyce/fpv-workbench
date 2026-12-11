@@ -90,3 +90,21 @@ func options(flags map[string]string) yamlconfig.ResolveOptions {
 	}
 	return opts
 }
+
+// DataRoot reads the configured data location without probing other dependencies.
+// An explicit environment override is sufficient even without a config file.
+func DataRoot(path string) (string, error) {
+	if root := os.Getenv("FPV_WORKBENCH_DATA_ROOT"); root != "" {
+		return yamlconfig.ExpandPath(root)
+	}
+	settings, err := load(path, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, s := range settings {
+		if s.Key == "data_root" {
+			return s.Value, nil
+		}
+	}
+	return "", fmt.Errorf("data_root missing from config")
+}

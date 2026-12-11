@@ -1,0 +1,4 @@
+{"w":23,"entries":[
+ {"type":"media.recording","status":"admitted","payload":{"id":"recording:example","session_id":"session:example","timing":{"basis":"bounded","earliest":"2001-01-01T01:00:00Z","latest":"2001-01-01T01:02:00Z"},"future_field":true}},
+ {"type":"media.recording","status":"retracted","payload":{"id":"recording:withdrawn","session_id":"session:example"}}
+]}

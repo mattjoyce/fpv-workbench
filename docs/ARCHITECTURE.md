@@ -107,6 +107,12 @@ Each is a message between two parts that change at different times, so each carr
 
 **The CLI report.** Stdout is one JSON document; logs go to stderr. It names the schema, the session and the workbench version, and lists one result per job (`ok`, `failed` or `skipped`, with a reason and whether a retry could help). The exit code is 0 when every job is ok, 1 when some jobs failed and the report is still valid, 2 for usage or config, and 3 when a dependency is not answering (data root, Anam, a tool).
 
+**Session file.** Ingest writes `flights/<date-site>/session.yaml`. Version 1 uses YAML, validated by Ashlar. The day’s `radio_utc_offset` is a signed local-minus-UTC offset such as `"+05:30"`. Each entry in `pack_order` is a one-based index into `battery_names`. Repeated entries record reuse. The author supplies `pilot_position` and `notes` as text and keys `judgement` by Anam payload fact ID. Each judgement supplies one or more of `title`, `summary`, `outcome` and `note`. Empty lists, empty text and an empty judgement mapping allow an incomplete ingest. An older folder without the file has unknown metadata. A malformed file fails the read. [Schema](../internal/session/session.schema.json) · [Example](session.example.yaml)
+
+The local inventory lists regular files under `evidence/` by data-root-relative path and size. Each `SHA256SUMS` names paths relative to its own directory. An unlisted file has an unknown digest. The job that uses a file verifies the declared digest. Inventory skips dotfiles and rejects duplicate or unresolved manifest entries.
+
+The session reader takes an Anam session ID and returns its admitted facts, including indirectly linked facts, at one watermark. The adapter preserves payload JSON, including timing bounds. An offline session has no watermark. An empty read at W = 0 has one. Building a session joins these inputs without writing to them.
+
 **Cache keys.** Content keys only, the source's sha256 plus the job version plus the version of any external tool. A cache entry is never stale, only present or absent; old entries are garbage for `workbench cache` to prune.
 
 ## Agent-facing command line

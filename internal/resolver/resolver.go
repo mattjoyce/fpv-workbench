@@ -12,9 +12,14 @@ import (
 	"strings"
 )
 
+// ValidEvidencePath reports whether a slash-separated fact path can name local evidence.
+func ValidEvidencePath(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, `\:`)
+}
+
 // Evidence returns the canonical path to an existing regular file below root.
 func Evidence(root, factPath string) (string, error) {
-	if root == "" || factPath == "." || !fs.ValidPath(factPath) || strings.ContainsAny(factPath, `\:`) {
+	if root == "" || !ValidEvidencePath(factPath) {
 		return "", errors.New("invalid relative evidence path")
 	}
 	base, err := filepath.Abs(root)
@@ -47,10 +52,8 @@ var component = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 // Cache returns the job directory for a fact digest, job name and version.
 func Cache(root, digest, job, version string) (string, error) {
-	if len(digest) != 2*sha256.Size {
-		return "", errors.New("expected a 64 digit SHA256 digest")
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
+	digest, err := Digest(digest)
+	if err != nil {
 		return "", err
 	}
 	for _, part := range []string{job, version} {
@@ -61,5 +64,16 @@ func Cache(root, digest, job, version string) (string, error) {
 	if root == "" {
 		return "", errors.New("empty cache root")
 	}
-	return filepath.Join(root, strings.ToLower(digest), job, version), nil
+	return filepath.Join(root, digest, job, version), nil
+}
+
+// Digest validates and normalizes a SHA256 content key.
+func Digest(digest string) (string, error) {
+	if len(digest) != 2*sha256.Size {
+		return "", errors.New("expected a 64 digit SHA256 digest")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return "", err
+	}
+	return strings.ToLower(digest), nil
 }

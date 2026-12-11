@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "radio_utc_offset",
+    "pack_order",
+    "battery_names",
+    "pilot_position",
+    "notes",
+    "judgement"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "radio_utc_offset": {
+      "type": "string",
+      "pattern": "^[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00)$"
+    },
+    "pack_order": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "battery_names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "pilot_position": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "judgement": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^\\S+:\\S+$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
