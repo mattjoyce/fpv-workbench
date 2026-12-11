@@ -1,0 +1,18 @@
+# Built binaries
+/workbench
+/bin/
+/dist/
+
+# Derived cache: rebuilt from evidence, never the only copy of anything
+/cache/
+
+# Per-machine config and secrets stay out of git (an example config will be committed)
+/config.yaml
+/config.local.*
+.env
+*.token
+
+# Editor and OS
+.DS_Store
+.idea/
+.vscode/
