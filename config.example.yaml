@@ -8,8 +8,9 @@ anam_url: http://<thinkpad-tailnet>:8807
 # Omitting this field uses the same default. Supply only a file name or path.
 token_file: ~/.config/secrets/anam_fpv/reader.token
 
-# Create a writable cache on this machine. Relative paths use the working directory.
-cache_dir: ./cache
+# Derived files, on local disk (never the NAS) and outside the data root.
+# A relative path here is relative to this file; ~/ is your home directory.
+cache_dir: ~/.cache/fpv-workbench
 
 # Host and port for the explorer.
 listen_address: 127.0.0.1:8810

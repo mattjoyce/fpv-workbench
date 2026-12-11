@@ -9,7 +9,7 @@ The workbench reads facts from [Anam](https://github.com/mattjoyce/anam) and evi
 
 ## Status
 
-Rung 1.3 adds machine config and startup checks. Copy `config.example.yaml` to `config.yaml`, edit it for this machine and create the cache directory.
+Rung 1.3 adds machine config and startup checks. Copy `config.example.yaml` to `config.yaml` and edit it for this machine. The cache directory is created when first used.
 
 ```bash
 go run ./cmd/workbench version
@@ -17,7 +17,7 @@ go run ./cmd/workbench config check
 go run ./cmd/workbench config check --config ./config.yaml --json
 ```
 
-The command selects the config file from `--config`, then `FPV_WORKBENCH_CONFIG`, then `./config.yaml`. The [schema](internal/config/config.schema.json) lists the five settings. Each accepts an environment override and a flag. For example, `FPV_WORKBENCH_DATA_ROOT` overrides `data_root` and `--data-root` takes precedence over both. Relative paths use the working directory. The report gives each effective value and its source. A failed check exits nonzero.
+The command selects the config file from `--config`, then `FPV_WORKBENCH_CONFIG`, then `./config.yaml`. The [schema](internal/config/config.schema.json) lists the five settings. Each accepts an environment override and a flag. For example, `FPV_WORKBENCH_DATA_ROOT` overrides `data_root` and `--data-root` takes precedence over both. A relative path written in the config file is relative to that file, and a leading `~/` is your home directory. A relative path from an environment variable or a flag is relative to the working directory. The cache directory must be on local disk and outside the data root. The report gives each effective value and its source. Exit codes are 0 when every check passes, 2 for usage or a config that will not load, and 3 when a dependency is missing or not answering.
 
 ## Local quality gate
 

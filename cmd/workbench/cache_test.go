@@ -19,10 +19,10 @@ func TestCacheCommands(t *testing.T) {
 	clearMachineEnv(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	writeFixture(t, path, fmt.Sprintf("data_root: .\nanam_url: http://localhost\nlisten_address: localhost:8810\ncache_dir: %s\nworker_restarts: 2\n", filepath.Join(dir, "cache")))
-	_, policy, err := config.Jobs(path)
-	if err != nil || policy.Restarts != 2 {
-		t.Fatal(policy, err)
+	writeFixture(t, path, fmt.Sprintf("data_root: data\nanam_url: http://localhost\nlisten_address: localhost:8810\ncache_dir: %s\nworker_restarts: 2\n", filepath.Join(dir, "cache")))
+	cfg, err := config.Load(path, nil)
+	if err != nil || cfg.WorkerRestarts != 2 {
+		t.Fatal(cfg, err)
 	}
 	var out bytes.Buffer
 	call := func(args ...string) error {

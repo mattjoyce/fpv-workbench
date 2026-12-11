@@ -80,21 +80,28 @@ func TestConfigLayersAndChecks(t *testing.T) {
 		if r.Method != "GET" || r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected health request")
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ready\n")
 	}))
 	defer srv.Close()
-	t.Setenv("FPV_WORKBENCH_DATA_ROOT", root)
+	data := filepath.Join(root, "data")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FPV_WORKBENCH_DATA_ROOT", data)
 	t.Setenv("FPV_WORKBENCH_LISTEN_ADDRESS", "localhost:8000")
 	t.Setenv("FPV_WORKBENCH_TOKEN_FILE", token)
 	t.Setenv("FPV_WORKBENCH_CONFIG", "missing.yaml")
-	writeFixture(t, "config.yaml", fmt.Sprintf("anam_url: %s\ncache_dir: .\nlisten_address: localhost:9000\n", srv.URL))
+	if err := os.Mkdir("cache", 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, "config.yaml", fmt.Sprintf("anam_url: %s\ncache_dir: cache\nlisten_address: localhost:9000\n", srv.URL))
 	args := []string{"--config", "config.yaml", "--listen-address", "localhost:8001"}
 	report := checkJSON(t, true, args...)
 	want := map[string][2]string{
-		"data_root":             {root, "env:FPV_WORKBENCH_DATA_ROOT"},
+		"data_root":             {data, "env:FPV_WORKBENCH_DATA_ROOT"},
 		"anam_url":              {srv.URL, "config.yaml:1:"},
 		"token_file":            {token, "env:FPV_WORKBENCH_TOKEN_FILE"},
-		"cache_dir":             {root, "config.yaml:2:"},
+		"cache_dir":             {filepath.Join(root, "cache"), "config.yaml:2:"},
 		"job_timeout":           {"10m", "default:job_timeout"},
 		"worker_restarts":       {"3", "default:worker_restarts"},
 		"worker_restart_window": {"1m", "default:worker_restart_window"},
@@ -130,11 +137,14 @@ func TestConfigFailureReport(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer srv.Close()
 	path := filepath.Join(root, "machine.yaml")
-	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: %s\nlisten_address: localhost:8800\n", path, path, srv.URL)
+	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: %s\nlisten_address: localhost:8800\n", path, filepath.Join(root, "nocache"), srv.URL)
 	writeFixture(t, path, base)
 	r := checkJSON(t, false, "--config", path)
 	if len(r.Settings) != len(config.Keys()) || r.Settings[2].Source != "default:token_file" {
 		t.Fatalf("missing token default %+v", r.Settings)
+	}
+	if code := exitCode(run([]string{"config", "check", "--json", "--config", path}, io.Discard, io.Discard)); code != 3 {
+		t.Errorf("failed dependencies exited %d, want 3", code)
 	}
 	for _, c := range r.Checks {
 		if c.OK != (c.Name == "config") {
@@ -183,5 +193,101 @@ func TestAnamCredentialNeverPrinted(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestEnvBeatsFileWithoutFlag(t *testing.T) {
+	clearMachineEnv(t)
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	path := filepath.Join(root, "machine.yaml")
+	writeFixture(t, path, fmt.Sprintf("data_root: %s\nanam_url: http://file:8807\ncache_dir: %s\nlisten_address: file:1\n", root, filepath.Join(root, "cache")))
+	t.Setenv("FPV_WORKBENCH_LISTEN_ADDRESS", "env:2")
+	for _, s := range checkJSON(t, false, "--config", path).Settings {
+		if s.Key == "listen_address" && (s.Value != "env:2" || !strings.HasPrefix(s.Source, "env:")) {
+			t.Fatalf("file beat env: %+v", s)
+		}
+	}
+	for _, s := range checkJSON(t, false, "--config", path, "--listen-address", "flag:3").Settings {
+		if s.Key == "listen_address" && s.Value != "flag:3" {
+			t.Fatalf("env beat flag: %+v", s)
+		}
+	}
+}
+
+func TestPathsFollowTheConfigFileNotTheWorkingDirectory(t *testing.T) {
+	clearMachineEnv(t)
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", dir)
+	t.Chdir(t.TempDir())
+	path := filepath.Join(dir, "machine.yaml")
+	writeFixture(t, path, "data_root: evidence\nanam_url: http://localhost:8807\ncache_dir: ~/.cache/fpv-workbench\ntoken_file: tokens/reader.token\nlisten_address: localhost:8800\n")
+	got := map[string]string{}
+	for _, s := range checkJSON(t, false, "--config", path).Settings {
+		got[s.Key] = s.Value
+	}
+	want := map[string]string{
+		"data_root":  filepath.Join(dir, "evidence"),
+		"cache_dir":  filepath.Join(home, ".cache", "fpv-workbench"),
+		"token_file": filepath.Join(dir, "tokens", "reader.token"),
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	// A value from the environment or a flag is the shell's, so it follows the working directory.
+	t.Setenv("FPV_WORKBENCH_DATA_ROOT", "shell-relative")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range checkJSON(t, false, "--config", path).Settings {
+		if s.Key == "data_root" && s.Value != filepath.Join(wd, "shell-relative") {
+			t.Errorf("env path %q did not follow the working directory %q", s.Value, wd)
+		}
+	}
+}
+
+func TestCacheInsideDataRootRefused(t *testing.T) {
+	clearMachineEnv(t)
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	path := filepath.Join(root, "machine.yaml")
+	for _, cache := range []string{root, filepath.Join(root, "cache"), "cache", "."} {
+		writeFixture(t, path, fmt.Sprintf("data_root: %s\nanam_url: http://localhost:8807\ncache_dir: %s\nlisten_address: localhost:8800\n", root, cache))
+		r := checkJSON(t, false, "--config", path)
+		if r.Checks[0].OK || !strings.Contains(r.Checks[0].Detail, "inside data_root") {
+			t.Errorf("cache %q accepted: %+v", cache, r.Checks[0])
+		}
+	}
+}
+
+func TestLoadFailureIsAnErrorObject(t *testing.T) {
+	clearMachineEnv(t)
+	t.Setenv("PATH", t.TempDir())
+	var out bytes.Buffer
+	err := run([]string{"config", "check", "--json", "--config", filepath.Join(t.TempDir(), "missing.yaml")}, &out, io.Discard)
+	if code := exitCode(err); code != 2 {
+		t.Fatalf("exit %d, %v", code, err)
+	}
+	var doc struct {
+		Schema   string
+		Version  string
+		OK       bool
+		Error    string
+		Settings []any
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Schema != "workbench.config.check/1" || doc.Version == "" || doc.OK || doc.Error == "" || doc.Settings == nil {
+		t.Fatalf("%+v\n%s", doc, &out)
+	}
+	if strings.Contains(out.String(), `"settings":null`) {
+		t.Fatal("settings is null")
 	}
 }

@@ -2,9 +2,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
 func TestRunPrintsVersion(t *testing.T) {
@@ -28,5 +34,44 @@ func TestRunRejectsUnknownCommand(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("run(fly) printed %q, want nothing on stdout", out.String())
+	}
+}
+
+func TestExitCodes(t *testing.T) {
+	t.Parallel()
+	wrapped := fmt.Errorf("open: %w", config.ErrNotAnswering)
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{nil, 0},
+		{flag.ErrHelp, 0},
+		{fmt.Errorf("wrapped: %w", flag.ErrHelp), 0},
+		{errors.New("usage"), 2},
+		{exitError{3, errors.New("a dependency")}, 3},
+		{wrapped, 3},
+		{jobs.ErrBusy, 3},
+		{jobs.ErrWedged, 3},
+	} {
+		if got := exitCode(tc.err); got != tc.want {
+			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestHelpIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"config", "check", "-h"}, {"cache", "show", "-h"}} {
+		var out, errOut bytes.Buffer
+		err := run(args, &out, &errOut)
+		if code := exitCode(err); code != 0 {
+			t.Errorf("%v exited %d: %v", args, code, err)
+		}
+		if out.Len()+errOut.Len() == 0 {
+			t.Errorf("%v printed no usage", args)
+		}
+	}
+	if code := exitCode(run([]string{"fly"}, io.Discard, io.Discard)); code != 2 {
+		t.Errorf("unknown command exited %d", code)
 	}
 }

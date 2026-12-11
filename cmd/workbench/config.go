@@ -30,7 +30,14 @@ func configCheck(args []string, stdout, stderr io.Writer) error {
 			flags[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.String()
 		}
 	})
-	return config.Check(*path, flags, *jsonOutput, stdout)
+	report := config.Check(*path, flags, resolveVersion())
+	if err := report.Write(stdout, *jsonOutput); err != nil {
+		return err
+	}
+	if code := report.ExitCode(); code != 0 {
+		return exitError{code, errors.New("config check failed")}
+	}
+	return nil
 }
 
 func configPath() string {

@@ -39,11 +39,11 @@ func cacheCommand(args []string, out, stderr io.Writer) (err error) {
 	if args[0] == "prune" && (age < 0 || (all == (age > 0))) {
 		return errors.New("choose --all or a positive --older-than duration")
 	}
-	dir, _, err := config.Jobs(*path)
+	cfg, err := config.Load(*path, nil)
 	if err != nil {
 		return err
 	}
-	s, err := jobs.Open(dir)
+	s, err := jobs.Open(cfg.CacheDir)
 	if err != nil {
 		return err
 	}

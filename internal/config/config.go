@@ -1,0 +1,197 @@
+// Package config loads machine settings and checks local dependencies.
+package config
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mattjoyce/ashlar"
+	"github.com/mattjoyce/ashlar/schema"
+	"github.com/mattjoyce/ashlar/yamlconfig"
+)
+
+//go:embed config.schema.json
+var schemaBytes []byte
+
+// Keys lists the supported machine settings in report order.
+func Keys() []string {
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window"}
+}
+
+var jobDefaults = map[string]string{"job_timeout": "10m", "worker_restarts": "3", "worker_restart_window": "1m"}
+
+// Setting is one effective value as text, with the layer it came from.
+type Setting struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// Config is the validated machine configuration. File paths are absolute.
+type Config struct {
+	DataRoot            string
+	AnamURL             string
+	TokenFile           string
+	CacheDir            string
+	ListenAddress       string
+	JobTimeout          time.Duration
+	WorkerRestarts      int
+	WorkerRestartWindow time.Duration
+
+	settings []Setting
+}
+
+// Settings lists every effective value with its source, in Keys order.
+func (c Config) Settings() []Setting { return append([]Setting(nil), c.settings...) }
+
+// Source names the layer that supplied key, or "" for an unknown key.
+func (c Config) Source(key string) string {
+	for _, s := range c.settings {
+		if s.Key == key {
+			return s.Source
+		}
+	}
+	return ""
+}
+
+// secretRedactor hides anam_url in validation errors. The schema refuses a URL
+// that carries a credential, and the error must not quote it back.
+var secretRedactor = ashlar.CombineRedactors(ashlar.DefaultRedactor(), ashlar.RedactorFunc(func(ptr ashlar.Pointer, _ string) bool {
+	return ptr == "/anam_url"
+}))
+
+// Load reads the machine config at path, layers environment settings and the
+// flags (keyed by setting name) over it, validates the result and returns typed
+// values. A relative file path written in the config file is relative to that
+// file's directory. A relative path from an environment variable or a flag is
+// relative to the working directory.
+func Load(path string, flags map[string]string) (Config, error) {
+	path, err := yamlconfig.ExpandPath(path)
+	if err != nil {
+		return Config{}, err
+	}
+	raw, err := bounded("config file", func() ([]byte, error) { return os.ReadFile(path) }) //nolint:gosec // The caller selects the machine config.
+	if err != nil {
+		return Config{}, err
+	}
+	root, err := yamlconfig.Read(path, raw)
+	if err != nil {
+		return Config{}, err
+	}
+	fragments := []yamlconfig.Fragment{{Path: path, Root: root, Raw: raw}}
+	resolved, err := yamlconfig.ResolveFragments(context.Background(), fragments, options(flags))
+	if err != nil {
+		return Config{}, err
+	}
+	const uri = "urn:fpv-workbench:config"
+	bundle := schema.NewBundle()
+	if err := bundle.AddResource(uri, schemaBytes); err != nil {
+		return Config{}, err
+	}
+	validator, err := bundle.Compile(uri)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := validator.Validate(resolved.Root(), secretRedactor); err != nil {
+		return Config{}, err
+	}
+	safe := resolved.Sanitize(false)
+	var c Config
+	for _, key := range Keys() {
+		ptr := ashlar.Pointer("/" + key)
+		node := safe.At(ptr)
+		value, ok := node.StringVal()
+		if !ok {
+			value, _ = node.NumberLexeme()
+		}
+		origin := resolved.Root().At(ptr).Provenance().Effective
+		switch key {
+		case "data_root", "cache_dir", "token_file":
+			value, err = resolveFilePath(value, origin.Kind == ashlar.OriginFile, filepath.Dir(path))
+			if err != nil {
+				return Config{}, fmt.Errorf("%s: %w", key, err)
+			}
+		}
+		c.settings = append(c.settings, Setting{key, value, origin.String()})
+		if err := c.set(key, value); err != nil {
+			return Config{}, err
+		}
+	}
+	if within(c.DataRoot, c.CacheDir) {
+		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
+	}
+	return c, nil
+}
+
+func (c *Config) set(key, value string) error {
+	switch key {
+	case "data_root":
+		c.DataRoot = value
+	case "anam_url":
+		c.AnamURL = value
+	case "token_file":
+		c.TokenFile = value
+	case "cache_dir":
+		c.CacheDir = value
+	case "listen_address":
+		c.ListenAddress = value
+	case "job_timeout", "worker_restart_window":
+		d, err := time.ParseDuration(value)
+		if err != nil || d <= 0 {
+			return errors.New(key + " must be a positive duration")
+		}
+		if key == "job_timeout" {
+			c.JobTimeout = d
+		} else {
+			c.WorkerRestartWindow = d
+		}
+	case "worker_restarts":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return errors.New("worker_restarts must be a nonnegative count")
+		}
+		c.WorkerRestarts = n
+	}
+	return nil
+}
+
+// resolveFilePath makes a configured path absolute. A leading ~ is the home
+// directory. Ashlar's RelativePaths would turn ~/x into <configdir>/~/x, so the
+// tilde is handled here.
+func resolveFilePath(value string, fromFile bool, configDir string) (string, error) {
+	if strings.HasPrefix(value, "~") || filepath.IsAbs(value) || !fromFile {
+		return yamlconfig.ExpandPath(value)
+	}
+	return filepath.Join(configDir, value), nil
+}
+
+// within reports whether path is dir or lies below it. Both must be absolute.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func options(flags map[string]string) yamlconfig.ResolveOptions {
+	opts := yamlconfig.ResolveOptions{Env: yamlconfig.EnvBinding{Bindings: make(map[ashlar.Pointer]string)}}
+	token := ashlar.StringValue("~/.config/secrets/anam_fpv/reader.token", ashlar.Provenance{})
+	opts.Defaults = []yamlconfig.Override{yamlconfig.DefaultSetting("/token_file", "token_file", token)}
+	for k, v := range jobDefaults {
+		opts.Defaults = append(opts.Defaults, yamlconfig.DefaultSetting(ashlar.Pointer("/"+k), k, ashlar.StringValue(v, ashlar.Provenance{})))
+	}
+	for _, key := range Keys() {
+		ptr := ashlar.Pointer("/" + key)
+		opts.Env.Bindings[ptr] = "FPV_WORKBENCH_" + strings.ToUpper(key)
+		if raw, ok := flags[key]; ok {
+			val := ashlar.StringValue(raw, ashlar.Provenance{})
+			opts.Explicit = append(opts.Explicit, yamlconfig.ExplicitSetting(ptr, "--"+strings.ReplaceAll(key, "_", "-"), val))
+		}
+	}
+	return opts
+}

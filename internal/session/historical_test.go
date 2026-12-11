@@ -19,13 +19,14 @@ func historicalRoot(t *testing.T) string {
 	if cfg == "" {
 		cfg = "../../config.yaml"
 	}
-	root, err := config.DataRoot(cfg)
+	loaded, err := config.Load(cfg, nil)
 	if errors.Is(err, fs.ErrNotExist) {
 		t.Skip("no data root configured")
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := loaded.DataRoot
 	ready := make(chan error, 1)
 	go func() { _, err := os.ReadDir(root); ready <- err }()
 	select {

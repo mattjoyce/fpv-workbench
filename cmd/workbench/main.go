@@ -5,24 +5,72 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = ""
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	err := run(os.Args[1:], os.Stdout, os.Stderr)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
-		os.Exit(2)
 	}
+	os.Exit(exitCode(err))
 }
+
+// Exit codes from the CLI contract in docs/ARCHITECTURE.md. Code 1, some jobs
+// failed in a valid report, belongs to the job commands.
+const (
+	exitUsage      = 2 // usage or config
+	exitDependency = 3 // data root, Anam, a tool, or the heavy slot is not answering
+)
+
+// exitError carries the exit code for an error the command already explained.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e exitError) Error() string { return e.err.Error() }
+func (e exitError) Unwrap() error { return e.err }
+
+func exitCode(err error) int {
+	var coded exitError
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.As(err, &coded):
+		return coded.code
+	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+		return exitDependency
+	}
+	return exitUsage
+}
+
+const usage = `usage: workbench <command>
+
+  version                  print the version
+  config check [--json]    check the machine config and its dependencies
+  cache show [--json]      show the size, entries and failures of the cache
+  cache prune              remove cache entries (--all or --older-than)
+
+Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not answering.
+`
 
 // run is the whole program, apart from the process exit, so tests can call it.
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		_, err := io.WriteString(stdout, usage)
+		return err
+	}
 	if len(args) == 0 || args[0] == "version" || args[0] == "--version" {
 		_, err := fmt.Fprintln(stdout, "workbench", resolveVersion())
 		return err
@@ -33,7 +81,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)
 	}
-	return errors.New("expected version, config check or cache")
+	_, _ = io.WriteString(stderr, usage)
+	return errors.New("unknown command")
 }
 
 // resolveVersion prefers the linker-set version, then the module version
