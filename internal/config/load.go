@@ -21,6 +21,12 @@ func Keys() []string {
 	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window"}
 }
 
+// secretRedactor hides anam_url in validation errors. The schema refuses a URL
+// that carries a credential, and the error must not quote it back.
+var secretRedactor = ashlar.CombineRedactors(ashlar.DefaultRedactor(), ashlar.RedactorFunc(func(ptr ashlar.Pointer, _ string) bool {
+	return ptr == "/anam_url"
+}))
+
 type setting struct {
 	Key    string `json:"key"`
 	Value  string `json:"value"`
@@ -55,7 +61,7 @@ func load(path string, flags map[string]string) ([]setting, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validator.Validate(resolved.Root(), ashlar.DefaultRedactor()); err != nil {
+	if err := validator.Validate(resolved.Root(), secretRedactor); err != nil {
 		return nil, err
 	}
 	safe := resolved.Sanitize(false)

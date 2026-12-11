@@ -149,3 +149,39 @@ func TestConfigFailureReport(t *testing.T) {
 		}
 	}
 }
+
+func TestAnamCredentialNeverPrinted(t *testing.T) {
+	clearMachineEnv(t)
+	root := t.TempDir()
+	t.Setenv("PATH", root)
+	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nlisten_address: localhost:8800\n", root, root)
+	path := filepath.Join(root, "machine.yaml")
+	for _, bad := range []string{"http://user:SECRETTOKEN@host:8807", "http://host:8807?token=SECRETTOKEN", "http://SECRETTOKEN@host:8807/"} {
+		for _, source := range []string{"file", "env", "flag"} {
+			t.Run(source+" "+bad, func(t *testing.T) {
+				args := []string{"--config", path}
+				body := base + "anam_url: http://ok:8807\n"
+				switch source {
+				case "file":
+					body = base + "anam_url: " + bad + "\n"
+				case "env":
+					t.Setenv("FPV_WORKBENCH_ANAM_URL", bad)
+				case "flag":
+					args = append(args, "--anam-url", bad)
+				}
+				writeFixture(t, path, body)
+				for _, mode := range [][]string{{"config", "check"}, {"config", "check", "--json"}} {
+					var out, errOut bytes.Buffer
+					err := run(append(mode, args...), &out, &errOut)
+					if err == nil {
+						t.Fatal("credential in anam_url accepted")
+					}
+					all := out.String() + errOut.String() + err.Error()
+					if strings.Contains(all, "SECRETTOKEN") {
+						t.Fatalf("secret printed by %v:\n%s", mode, all)
+					}
+				}
+			})
+		}
+	}
+}
