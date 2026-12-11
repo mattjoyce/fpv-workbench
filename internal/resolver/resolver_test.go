@@ -16,7 +16,7 @@ func TestEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for link, target := range map[string]string{"inside": "log.bbl", "outside": outside} {
+	for link, target := range map[string]string{"inside": "log.bbl", "outside": outside, "leak": filepath.Join(outside, "log.bbl")} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -29,7 +29,7 @@ func TestEvidence(t *testing.T) {
 		path  string
 		valid bool
 	}{
-		{"log.bbl", true}, {"inside", true}, {"outside/log.bbl", false}, {"../log.bbl", false}, {"a/../log.bbl", false},
+		{"log.bbl", true}, {"inside", true}, {"outside/log.bbl", false}, {"leak", false}, {"../log.bbl", false}, {"a/../log.bbl", false},
 		{canonical, false}, {`C:\log.bbl`, false}, {`\\host\share`, false}, {"missing", false}, {".", false}, {"", false},
 	} {
 		got, err := Evidence(root, tc.path)
