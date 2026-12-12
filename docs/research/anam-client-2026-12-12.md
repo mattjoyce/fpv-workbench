@@ -207,3 +207,61 @@ The draft card below is for the day Matt wants A or C1.
 - **Where the session join lives and which types it reads.** The 2.1 interface leaves selection to the adapter. It is a decision for the DA, not one this research makes (it is domain code under either option). A reasonable cut is the adapter reading by type and window at one W, and a separate pure function doing the join.
 - **The 2.1 fixture is not realistic** (no `facet_id`, a `retracted` status that Anam never emits). It should be replaced with a cut of a real answer when 2.15 starts.
 - **Local anam checkouts are stale.** Neither is at GitHub's HEAD. If anyone reads `/Volumes/Projects/anam` from the working tree, they see `f95e80e`. The client and API are the same at both, so this changes no conclusion here.
+
+## Addendum, a second read of the same question
+
+When I went to write this file it was already here, written earlier by a pass I did not run. I did not overwrite it. I read it, rechecked its main claims against anam at `1cfaf62`, and add only what it lacks. Paths and line numbers below are anam's at `1cfaf62`, and the files cited are byte-identical at `f95e80e` (the NAS checkout), per `git diff --stat f95e80e 1cfaf62` over `internal/client`, `internal/api`, `internal/daemon`, `internal/serve`, `docs/API.md`, `go.mod` and `go.sum`, which showed one 10-line test file and nothing else.
+
+### Where I agree
+
+- The closure count holds. `go list -deps ./internal/client` gives 63 packages outside the standard library, 12 of anam's and 51 third-party, including `modernc.org/sqlite`, `jsonschema/v6`, `tarski` and `uuid`.
+- The edge that carries SQLite is `fold` to `store/ledger`, and `fold` uses it only for `ledger.Watermark`, `ledger.VersionRef` and the `Ledger` interface (`internal/fold/read.go:9-19`, `internal/fold/asof.go:8,27`).
+- The client has no definitions call, no healthz call, no paging on `Timeline`, and untyped errors for unreachable, deadline and 401 (`internal/client/client.go:105-113,138-149`).
+- Anam has no tags (`git tag` is empty, `git ls-remote --tags origin` prints nothing).
+- My reading of the no-op rule matches question 2. The gate compares content hashes (`internal/gate/commit.go:379`), the hash is over canonical bytes (`internal/facet/payload.go:73-77`), and numbers keep their written spelling (`payload.go:52`).
+- I reach the same recommendation, Option B now behind the 2.1 interface.
+
+### Added, what the export would cost a consumer
+
+I built two throwaway programs from a `git archive` of `1cfaf62`, one importing `internal/client` and calling `Status`, one using only `net/http` and `encoding/json` to do the same GET. Go 1.27.3, darwin/arm64.
+
+| Program | Binary | Packages in `go list -deps` |
+|---|---|---|
+| imports `internal/client` | 16,417,698 bytes | 272 |
+| standard library only | 9,375,218 bytes | 197 |
+
+So reusing the client as it stands adds about 7.0 MB and 75 packages to a binary that needs six GET calls. That is the measured cost of the aliasing shortcut (a public package that re-exports `internal/api` types), which would be short to write and fails the leaf test for the same reason as the move. Scratch files are still in `/tmp` (`anam-probe.8jYqAo`, `probe-internal-client`, `probe-std`, `anam-probe-dir`). My attempt to delete them was refused by the permission layer, so they are left for you to remove. Nothing was written inside `/Volumes/Projects/anam`; its `git status` shows only the untracked `anam-project.html` that was there before.
+
+### Added, a sibling that already chose B
+
+`/Volumes/Projects/anam-mcp` (GitHub `mattjoyce/anam-mcp`, public) is a Go module by the same author that reads the same daemon. It does not import anam. Its `AGENTS.md:3-6` says the contract is `docs/API.md`, a tool that needs more is a change to anam first recorded in `docs/API-GAPS.md`, and the adapter has "no imports from Anam's `internal/`". It carries its own client, `internal/anam/client.go` (330 lines, with `Anam-Timeout`, a bearer token, a `*Error` with `Code` and `TooLarge`, and an `ErrUnreachable` sentinel at `:37`) and `internal/anam/types.go` (532 lines, "mirror the anam repo's internal/api package field for field", `types.go:9-12`).
+
+Two things follow. B is the pattern this estate already uses, so it is not an exception to explain. And it shows what A would pay back. There would then be three Go readers of one wire (anam's CLI, anam-mcp and fpv-workbench), and anam-mcp's 862 lines are the duplicate that a published leaf module would retire. That is the real argument for the draft card above, and it is a reason to file it for later, not a reason to wait for it.
+
+### Added, why a move is riskier than a copy
+
+If anam ever publishes a reader, it should copy the wire shapes and not move them out of `fold`, `frame` and `receipt`. `fold.Entry` has a JSON form pinned by checkpoint hashes (`internal/fold/value.go:32-34`, the comment says the field is omitted when empty so that hashes do not move). `frame.Frame` has unexported `bytes` and `hash` fields that its hashing relies on (`internal/frame/frame.go:32-38`), and `frame.Join`, which the client calls for paged receipts (`client.go:250`), is in the same package as code that depends on `def` (`frame.go:51,82`). A shared leaf type would sit under hash-sensitive code. A copy guarded by the spec test, as the draft card says, is the safer route.
+
+### Added, three things for `doctor` and `status`
+
+1. **Check the subject.** `/v1/status` carries `subject` and, until a later release removes it, `person` with the same value (`internal/api/api.go:49-53`). The writer already refuses any daemon whose subject is not `matt-fpv` (`fpv:scripts/anam_submit.py:40,118-123`), and the skill warns that the shell's `ANAM_SERVER` points at a different record (`fpv:.claude/skills/anam-fpv/SKILL.md:31-32`). `doctor` should read `subject`, fall back to `person`, and fail on a mismatch. That one check also catches a wrong URL.
+2. **Healthz is already probed.** The workbench's config check calls `/healthz` with a three second limit (`internal/config/check.go:99`), so `doctor`'s Anam row is that call plus `GET /v1/status` with the reader token. A 401 or 403 there is the "token refused" case, and a 200 on healthz with a refused status call says the daemon is up and the token is wrong.
+3. **The token default is a path, not a secret.** `internal/config/load.go:81` defaults to `~/.config/secrets/anam_fpv/reader.token`. I did not read that file or any other token.
+
+### Added, what the facts look like, for the interface
+
+I read only fpv's own facts files, `anam/facts/*.jsonl` and `anam/out/*/*.jsonl`, not the daemon.
+
+- **A placement is not an Anam type.** It is the `at` and `timing` of three types, `activity.flight.betaflight`, `activity.flight.edgetx` and `media.recording`. In the 12-12 output `timing` holds `basis` (`synced`) and a free-text `note` for the blackbox and clip facts, and is null on the radio logs. There is no numeric residual field in the one fact of each type I sampled. Card 3.3 reports placements "with too large a residual" and the architecture calls a placement "a value with its residual" (`docs/ARCHITECTURE.md`, "A placement is a value with its evidence"). Today the residual could only travel in the note. That is worth settling in 3.3, since a definition change needs Matt's say (`SKILL.md:145`).
+- **A session's packs, events and findings** are `activity.flight` (by `session_id`), `activity.flight-event` (by `flight_id`) and `record.finding` (`about` is an array holding session and flight ids). The explorer filters all of these in Python after one read per type (`fpv:explorer/server.py:59-73`). I did not check whether the query language can address array elements through `attr/3` (`docs/QUERY.md:144-156` speaks only of scalar leaves and containers), so a Datalog select of findings by session is unverified. Filter in Go.
+- **How big a read is.** Summing payload bytes in the local facts files, the largest type is `activity.flight.betaflight` at about 72 KiB, `activity.flight.edgetx` about 68 KiB, `record.finding` about 49 KiB, and all types together about 319 KiB over six session days. These are upper bounds, since a resent fact counts twice. Against the 512 KiB default bound, one unwindowed read per type is fine today. At roughly 12 KiB per session for the blackbox type, it would cross after something like 40 more sessions. That is a rough extrapolation, and it is why the 413 window split in the earlier text is insurance now and a need later.
+
+### A decision to confirm, not one I should make
+
+`docs/ARCHITECTURE.md:130` records Matt's "reuse anam if possible" with a preference for an export and "a small /v1 reader only if anam cannot export one". Anam can export one, but not as it stands and not cheaply (a new leaf package, a tag scheme it does not have, a change on anam's board and gate). This research recommends B because the rung 1.4 condition, a leaf package with tagged versions, is not met today. That departs from the letter of Matt's preference, so the DA should tell him so plainly and let him choose between B now with the anam card filed for later, and A first. The draft card above serves either.
+
+### Not verified
+
+- I did not call the daemon and did not read any token or `.env`, so the live behaviour of the fpv reader token (plain or recording) and the fpv daemon's `max_read_bytes` are not confirmed.
+- I did not build a leaf package or a generated client, so every size for A and B outside the two probe binaries is an estimate from line counts.
+- I did not read `definitions/activity.flight-event.json`, so question 3 stays as the earlier text left it.
