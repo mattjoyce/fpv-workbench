@@ -302,6 +302,20 @@ func TestAnUnreadableLogIsReportedAndTheRestKept(t *testing.T) {
 	}
 }
 
+func TestDecoderKilledFromOutsideIsRetryable(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Mode: "signal"})
+	r := w.run(Options{})
+	bad := find(t, r, "btfl_001.bbl")
+	if bad.Status != StatusFailed || !bad.RetryMayHelp || !strings.Contains(bad.Reason, "killed") {
+		t.Fatalf("%+v", bad)
+	}
+	// A retryable failure is derived again, never served from the cache.
+	if again := find(t, w.run(Options{}), "btfl_001.bbl"); again.Cached {
+		t.Fatalf("%+v", again)
+	}
+}
+
 func TestMissingDecoderSkipsItsJobsAndExits3(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, fakedecoder.Options{})

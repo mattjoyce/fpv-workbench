@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -209,9 +210,18 @@ func Transient(err error) error {
 }
 
 // retryable says whether a failure belongs to the environment: a job that ran out
-// of time or disk, or one that marked its error Transient.
+// of time or disk, one that marked its error Transient, or a tool that a signal
+// ended. The workbench stops a tool only when the job times out or the caller
+// cancels, and both are reported before this is asked, so a tool that died of a
+// signal was killed from outside, as the out-of-memory killer does.
 func retryable(err error) bool {
 	var t transientError
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return true
+		}
+	}
 	return errors.As(err, &t) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }

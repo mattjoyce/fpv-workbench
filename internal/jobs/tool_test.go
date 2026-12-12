@@ -52,6 +52,34 @@ func TestTimeoutKillsGroup(t *testing.T) {
 	}
 }
 
+// A tool that a signal ended was killed from outside, by the out-of-memory
+// killer for one, so the input is not to blame. A tool that exits with an error
+// is the input's.
+func TestSignalledToolIsRetryable(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		script    string
+		retryable bool
+	}{
+		"killed":       {"kill -KILL $$", true},
+		"terminated":   {"kill -TERM $$", true},
+		"exits failed": {"exit 3", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, q := fixture(t, policy())
+			j := job()
+			j.Run = func(ctx context.Context, _ *os.File) error {
+				return RunTool(ctx, exec.Command("sh", "-c", tc.script))
+			}
+			m := mustRun(t, q, j, false)
+			if m.Result != "failed" || m.Retryable != tc.retryable {
+				t.Fatalf("%+v", m)
+			}
+		})
+	}
+}
+
 type blockedWriter struct{ release chan struct{} }
 
 func (w blockedWriter) Write(p []byte) (int, error) { <-w.release; return len(p), nil }
