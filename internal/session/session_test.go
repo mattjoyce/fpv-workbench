@@ -30,7 +30,7 @@ func (r recordedReader) ReadSnapshot(_ context.Context, id string) (Snapshot, er
 	}
 	var facts []Fact
 	for _, e := range page.Entries {
-		if e.Status == "admitted" {
+		if e.Status == "admitted" || e.Status == "endorsed" { // the live statuses
 			facts = append(facts, Fact{e.Type, string(e.Payload)})
 		}
 	}
@@ -76,7 +76,7 @@ func TestSession(t *testing.T) {
 		t.Fatal(w, ok)
 	}
 	facts := s.Snapshot().Facts()
-	if len(facts) != 1 || facts[0].Type != "media.recording" || !strings.Contains(facts[0].Payload, `"basis":"bounded"`) || !strings.Contains(facts[0].Payload, "future_field") {
+	if len(facts) != 2 || facts[0].Type != "media.recording" || !strings.Contains(facts[0].Payload, `"basis":"bounded"`) || !strings.Contains(facts[0].Payload, "future_field") {
 		t.Fatal(facts)
 	}
 	files := s.Folder().Evidence()
