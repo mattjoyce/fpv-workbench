@@ -319,28 +319,57 @@ func TestDecoderKilledFromOutsideIsRetryable(t *testing.T) {
 	}
 }
 
-func TestAColdRunReadsEachFileOnce(t *testing.T) {
+func TestADecodeJobNeverGoesBackToTheShare(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, fakedecoder.Options{})
-	// Once a file has been read for its digest it is taken off the share. A job
-	// that went back for it would find nothing.
-	read := map[string]int{}
-	r := w.run(Options{afterRead: func(rel string) {
-		read[rel]++
-		if err := os.Remove(filepath.Join(w.root, filepath.FromSlash(rel))); err != nil {
-			t.Error(err)
-		}
-	}})
-	if r.ExitCode() != 0 || r.Summary.OK != 3 || len(read) != 3 {
-		t.Fatalf("exit %d, %+v, read %v", r.ExitCode(), r.Summary, read)
+	rel := "flights/" + w.session + "/evidence/blackbox/btfl_001.bbl"
+	st, err := stageFile(w.root, filepath.Join(w.cfg.CacheDir, "tmp"), rel)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for rel, n := range read {
-		if n != 1 {
-			t.Errorf("%s read %d times", rel, n)
-		}
+	defer func() { _ = st.Close() }()
+	if st.digest != sum("first log file") || st.size != int64(len("first log file")) {
+		t.Fatalf("%+v", st)
 	}
-	if b := find(t, r, "btfl_001.bbl"); len(b.Logs) != 1 || b.Logs[0].Frames != 6 {
+	// The share's copy is gone once it has been staged, and the job still runs.
+	if err := os.Remove(filepath.Join(w.root, filepath.FromSlash(rel))); err != nil {
+		t.Fatal(err)
+	}
+	e := &extractor{cfg: w.cfg, decoder: w.cfg.BlackboxDecode}
+	out, err := os.Create(filepath.Join(t.TempDir(), "out")) //nolint:gosec,nolintlint // A test file in a temp dir.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	if err := e.decode(t.Context(), rel, st, out); err != nil {
+		t.Fatal(err)
+	}
+	// The staged copy has no name in the scratch directory.
+	if entries, err := os.ReadDir(filepath.Join(w.cfg.CacheDir, "tmp")); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch holds %v (%v)", entries, err)
+	}
+}
+
+// Not parallel: it measures what the whole process allocates, and the parallel
+// tests wait until the sequential ones are done.
+func TestExtractMemoryStaysFlatOnABigLog(t *testing.T) {
+	w := newWorld(t, fakedecoder.Options{})
+	bigFile(t, w.root, "flights/"+w.session+"/evidence/blackbox/big.bbl", 64<<20)
+	var cold, hit Report
+	coldBytes := allocated(func() { cold = w.run(Options{}) })
+	hitBytes := allocated(func() { hit = w.run(Options{}) })
+	if cold.ExitCode() != 0 || hit.ExitCode() != 0 || hit.Summary.Cached != 4 {
+		t.Fatalf("cold %+v, hit %+v", cold.Summary, hit.Summary)
+	}
+	if b := find(t, hit, "big.bbl"); !b.Cached || b.SHA256 == "" {
 		t.Fatalf("%+v", b)
+	}
+	t.Logf("a 64 MB log allocated %d bytes cold and %d on a cache hit", coldBytes, hitBytes)
+	if coldBytes > 16<<20 || hitBytes > 16<<20 {
+		t.Fatalf("a 64 MB log allocated %d bytes cold and %d on a cache hit", coldBytes, hitBytes)
+	}
+	if entries, err := os.ReadDir(filepath.Join(w.cfg.CacheDir, "tmp")); err == nil && len(entries) != 0 {
+		t.Fatalf("scratch left behind: %v", entries)
 	}
 }
 

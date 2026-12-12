@@ -17,11 +17,10 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 )
 
-// bigFile makes a sparse file of n zero bytes under the data root and returns
-// its path relative to the root and its sha256.
-func bigFile(t *testing.T, root string, n int64) (string, string) {
+// bigFile makes a sparse file of n zero bytes at rel under the data root and
+// returns its sha256.
+func bigFile(t *testing.T, root, rel string, n int64) string {
 	t.Helper()
-	rel := "flights/s/evidence/blackbox/big.bbl"
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -38,7 +37,7 @@ func bigFile(t *testing.T, root string, n int64) (string, string) {
 	if err := errors.Join(f.Truncate(n), f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return rel, hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // allocated is the bytes the process allocates while f runs.
@@ -55,7 +54,8 @@ func allocated(f func()) uint64 {
 // tests wait until the sequential ones are done.
 func TestTracesDigestKeepsNoneOfTheBytes(t *testing.T) {
 	root := t.TempDir()
-	rel, want := bigFile(t, root, 64<<20)
+	rel := "flights/s/evidence/blackbox/big.bbl"
+	want := bigFile(t, root, rel, 64<<20)
 	cfg := config.Config{DataRoot: root, CacheDir: filepath.Join(t.TempDir(), "cache"), JobTimeout: time.Minute}
 	tr, err := OpenTraces(cfg)
 	if err != nil {
