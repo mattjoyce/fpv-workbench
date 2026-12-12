@@ -5,6 +5,7 @@
 package align
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -150,6 +151,8 @@ type Result struct {
 	// Warnings say what a reader of the result must know, such as that a file
 	// repeats logs of other files.
 	Warnings []string `json:"warnings,omitempty"`
+
+	code int // the exit code a skipped result asks for
 }
 
 // Options are the caller's choices.
@@ -221,7 +224,18 @@ type loaded struct {
 	status string // empty when the traces were read
 	reason string
 	retry  bool
+	// code is the exit code a skip asks for: exitMissedStep when extract has not
+	// run, and exitDependency when something is not answering.
+	code int
 }
+
+// Exit codes of the CLI contract that a skipped file can ask for. A file with
+// no cached traces is a step the caller missed, a usage problem; a decoder or
+// data root that does not answer is a dependency.
+const (
+	exitMissedStep = 2
+	exitDependency = 3
+)
 
 type loader struct {
 	ctx context.Context
@@ -236,10 +250,10 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 	switch {
 	case err == nil:
 	case errors.Is(err, extract.ErrNotExtracted):
-		out.status, out.reason, out.retry = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true
+		out.status, out.reason, out.retry, out.code = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true, exitMissedStep
 		return out
 	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering):
-		out.status, out.reason, out.retry = StatusSkipped, err.Error(), true
+		out.status, out.reason, out.retry, out.code = StatusSkipped, err.Error(), true, exitDependency
 		return out
 	case errors.As(err, &failed):
 		out.status, out.reason, out.retry = StatusFailed, failed.Error(), failed.RetryMayHelp
@@ -251,7 +265,7 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 	if out.ev.SHA256, err = l.tr.Digest(l.ctx, ev); err != nil {
 		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
 		if errors.Is(err, config.ErrNotAnswering) {
-			out.status = StatusSkipped // a dependency, so the exit code is 3
+			out.status, out.code = StatusSkipped, exitDependency
 		}
 		return out
 	}
@@ -321,12 +335,12 @@ func contentDigest(l traces.Log) string {
 func (r *Report) assemble(in input, files []loaded) {
 	// A radio log with no traces yet could be any of the pairs, so nothing is
 	// placed until extract has run on it. A radio log that failed is left out.
-	blocked := ""
+	blocked, blockedCode := "", 0
 	for _, f := range files {
 		if f.kind == traces.KindRadio {
 			switch f.status {
 			case StatusSkipped:
-				blocked = f.ev.Path + ": " + f.reason
+				blocked, blockedCode = f.ev.Path+": "+f.reason, max(blockedCode, f.code)
 			case StatusFailed:
 				// Its result says so, and the others are still paired.
 			default:
@@ -344,14 +358,14 @@ func (r *Report) assemble(in input, files []loaded) {
 		r.Radio, r.Packs = out.radios, out.packs
 	}
 	for _, f := range files {
-		res := Result{Job: BlackboxJob, File: f.ev.Path, SHA256: f.ev.SHA256, Status: f.status, Reason: f.reason, RetryMayHelp: f.retry}
+		res := Result{Job: BlackboxJob, File: f.ev.Path, SHA256: f.ev.SHA256, Status: f.status, Reason: f.reason, RetryMayHelp: f.retry, code: f.code}
 		if f.kind == traces.KindRadio {
 			res.Job = RadioJob
 		}
 		switch {
 		case f.status != "":
 		case blocked != "" && f.kind != traces.KindRadio:
-			res.Status, res.Reason, res.RetryMayHelp = StatusSkipped, "radio log has no cached traces, so nothing can be paired: "+blocked, true
+			res.Status, res.Reason, res.RetryMayHelp, res.code = StatusSkipped, "a radio log was skipped, so nothing can be paired: "+blocked, true, blockedCode
 		case f.kind == traces.KindRadio:
 			res.Status = StatusOK
 		default:
@@ -392,10 +406,18 @@ func (r *Report) finish() {
 		r.Summary.Duplicates += len(res.Duplicates)
 	}
 	r.OK = r.Error == "" && r.Summary.Failed == 0 && r.Summary.Skipped == 0
+	skip := 0
+	for _, res := range r.Results {
+		if res.Status == StatusSkipped {
+			skip = max(skip, cmp.Or(res.code, exitDependency))
+		}
+	}
+	// A dependency has to answer first, then a missed step has to be taken,
+	// and only then do failures say anything.
 	switch {
 	case r.code != 0: // set when the run stopped early
-	case r.Summary.Skipped > 0:
-		r.code = 3
+	case skip > 0:
+		r.code = skip
 	case r.Summary.Failed > 0:
 		r.code = 1
 	}

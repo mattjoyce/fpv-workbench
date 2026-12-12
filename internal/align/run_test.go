@@ -209,13 +209,24 @@ func TestAlignBeforeExtractIsSkippedAndSaysWhat(t *testing.T) {
 	t.Parallel()
 	w := newE2E(t, []flight{moving(1)}, "")
 	r := w.align()
-	if r.ExitCode() != 3 || r.OK || r.Summary.Skipped != 2 || r.Summary.Placed != 0 {
+	// Nothing is down: a step was missed, which is the contract's usage code.
+	if r.ExitCode() != 2 || r.OK || r.Summary.Skipped != 2 || r.Summary.Placed != 0 {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), r.Summary)
 	}
 	for _, res := range r.Results {
 		if res.Status != StatusSkipped || !res.RetryMayHelp || !strings.Contains(res.Reason, "extract") {
 			t.Errorf("%+v", res)
 		}
+	}
+}
+
+func TestAlignWithoutItsDecoderIsADependencyAndExits3(t *testing.T) {
+	t.Parallel()
+	w := newE2E(t, []flight{moving(1)}, "")
+	w.extract(t)
+	w.cfg.BlackboxDecode = filepath.Join(t.TempDir(), "no-such-decoder")
+	if r := w.align(); r.ExitCode() != 3 || r.Summary.Skipped != 1 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r.Summary)
 	}
 }
 

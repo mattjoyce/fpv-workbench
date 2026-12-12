@@ -112,7 +112,7 @@ func TestNegativeControlOn1209(t *testing.T) {
 	const session = "2026-12-09-yeo-park"
 	cfg := machineConfig(t, session)
 	report := Run(context.Background(), cfg, session, Options{Version: "test"})
-	if report.ExitCode() == 3 {
+	if report.Summary.Skipped > 0 {
 		t.Skipf("12-09 is not extracted in %s (%d files skipped) %s", cfg.CacheDir, report.Summary.Skipped, report.Error)
 	}
 	negativeControl(t, cfg, session, report)
