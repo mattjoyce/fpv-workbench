@@ -1,15 +1,79 @@
 // Package fakedecoder builds a stand-in for blackbox_decode for tests: a shell
 // script that prints a banner for --help and writes small synthetic output for a
 // decode. Nothing in it comes from a real flight.
+//
+// macOS checks each new executable the first time it runs, one at a time, which
+// under a full parallel test run can take seconds. So New runs each script once
+// before it returns, outside any deadline a test measures, and a package whose
+// TestMain calls Main shares one script among the tests that ask for the same
+// one.
 package fakedecoder
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+// shared is the directory Main made for scripts that several tests use, and
+// the scripts already in it, by content. Main sets dir before any test runs
+// and removes it after the last, so the tests only read it.
+var shared struct {
+	dir   string
+	mu    sync.Mutex
+	paths map[string]*script
+}
+
+// script is one shared script, written and run once.
+type script struct {
+	once sync.Once
+	path string
+	err  error
+}
+
+// Main runs a package's tests with one directory of decoder scripts that the
+// tests share, and removes it after them. Call it from TestMain:
+//
+//	func TestMain(m *testing.M) { os.Exit(fakedecoder.Main(m)) }
+func Main(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "fakedecoder-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakedecoder:", err)
+		return 1
+	}
+	shared.dir, shared.paths = dir, map[string]*script{}
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "fakedecoder:", err)
+	}
+	return code
+}
+
+// Warm runs an executable once with args and ignores how it exits, so that the
+// system's check of a new executable is paid here and not inside a deadline a
+// test measures. It waits at most two minutes.
+func Warm(path string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	err := exec.CommandContext(ctx, path, args...).Run() //nolint:gosec // a test's own script
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not start: %w", path, ctx.Err())
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return err
+	}
+	return nil
+}
 
 // Columns are the decoder CSV columns the extract job reads, in decoder order.
 var Columns = []string{
@@ -76,10 +140,10 @@ func (l Log) frames() int {
 	return max(strings.Count(l.CSV, "\n")-1, 0)
 }
 
-// New writes the script into a temp dir and returns its path.
+// New writes the script, runs it once and returns its path. With Main, a test
+// that asks for the same script as another gets the same file.
 func New(t *testing.T, o Options) string {
 	t.Helper()
-	dir := t.TempDir()
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("if [ \"$1\" = \"--help\" ]; then\n  echo 'Blackbox flight log decoder by Nicholas Sherlock (Jan  1 2026 00:00:00)'\n  echo\n  echo 'Usage:'\n  exit 255\nfi\n")
@@ -126,9 +190,40 @@ func New(t *testing.T, o Options) string {
 		}
 		b.WriteString("echo 'Decoded'\n")
 	}
-	path := filepath.Join(dir, "blackbox_decode")
-	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
+	path, err := place(t, b.String())
+	if err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// place writes a script and runs it once with --help, which every mode answers
+// at once. With Main, a script of the same content is written once and shared.
+func place(t *testing.T, body string) (string, error) {
+	if shared.dir == "" {
+		path := filepath.Join(t.TempDir(), "blackbox_decode")
+		return path, write(path, body)
+	}
+	sum := sha256.Sum256([]byte(body))
+	key := hex.EncodeToString(sum[:8])
+	shared.mu.Lock()
+	sc := shared.paths[key]
+	if sc == nil {
+		sc = &script{path: filepath.Join(shared.dir, key, "blackbox_decode")}
+		shared.paths[key] = sc
+	}
+	shared.mu.Unlock()
+	sc.once.Do(func() {
+		if sc.err = os.Mkdir(filepath.Dir(sc.path), 0o700); sc.err == nil {
+			sc.err = write(sc.path, body)
+		}
+	})
+	return sc.path, sc.err
+}
+
+func write(path, body string) error {
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
+		return err
+	}
+	return Warm(path, "--help")
 }
