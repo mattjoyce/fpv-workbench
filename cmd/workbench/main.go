@@ -4,12 +4,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
@@ -19,7 +22,13 @@ import (
 var version = ""
 
 func main() {
-	err := run(os.Args[1:], os.Stdout, os.Stderr)
+	// Ctrl-C and a kill cancel the context. A command that runs a tool closes its
+	// queue on the way out, which stops the tool's process group. A second signal
+	// takes the default action.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() { <-ctx.Done(); stop() }()
+	err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
 	}
@@ -67,6 +76,10 @@ Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not a
 
 // run is the whole program, apart from the process exit, so tests can call it.
 func run(args []string, stdout, stderr io.Writer) error {
+	return runContext(context.Background(), args, stdout, stderr)
+}
+
+func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		_, err := io.WriteString(stdout, usage)
 		return err

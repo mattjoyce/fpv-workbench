@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,4 +29,10 @@ func kindLinux(magic uint32) string {
 	default:
 		return "local"
 	}
+}
+
+// sysProcAttr puts a tool in its own group, and has the kernel kill it if the
+// workbench dies.
+func sysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 }

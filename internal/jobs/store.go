@@ -15,6 +15,10 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
+// slotKey carries the held heavy-slot lock file in a job's context, for RunTool
+// to hand to the tool.
+type slotKey struct{}
+
 // Store holds a rooted handle to the machine cache.
 type Store struct{ root *os.Root }
 
@@ -93,6 +97,7 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 		return Manifest{}, err
 	}
 	defer func() { err = errors.Join(err, releaseSlot(lock)) }()
+	ctx = context.WithValue(ctx, slotKey{}, lock)
 	if m, hit, err := s.cached(j.Key, retry); hit || err != nil {
 		return m, err
 	}

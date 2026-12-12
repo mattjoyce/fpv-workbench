@@ -7,7 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"syscall"
+	"runtime"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -31,12 +31,27 @@ func releaseSlot(f *os.File) error {
 }
 
 // RunTool starts an unstarted command in its own group and bounds timeout cleanup.
+//
+// A job's context carries the heavy slot's lock file, and the tool inherits it.
+// The lock belongs to the open file description, so it lives as long as any
+// process holds a copy: if the workbench dies while the tool runs, the slot
+// stays taken until the tool is gone. On Linux the kernel also kills the tool
+// when the workbench dies.
 func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	cmd.SysProcAttr = sysProcAttr()
+	if lock, ok := ctx.Value(slotKey{}).(*os.File); ok {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lock)
+	}
+	// Linux signals the child when the thread that started it exits, so the
+	// starting thread must not be one the runtime can retire while the workbench
+	// still runs. Holding it only for Start leaves it a normal pooled thread.
+	runtime.LockOSThread()
+	err := cmd.Start()
+	runtime.UnlockOSThread()
+	if err != nil {
 		return err
 	}
 	done := make(chan error, 1)

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,3 +22,7 @@ func kindDarwin(name string, flags uint32) string {
 	}
 	return name
 }
+
+// sysProcAttr puts a tool in its own group. macOS has no parent-death signal;
+// the inherited lock keeps the slot taken while the tool runs instead.
+func sysProcAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setpgid: true} }
