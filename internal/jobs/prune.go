@@ -18,6 +18,9 @@ type Summary struct {
 	// Damaged counts manifests that cannot be read. The next run of the job
 	// replaces them.
 	Damaged int `json:"damaged,omitempty"`
+	// Filesystem names what the cache directory is on. A Linux filesystem the
+	// program does not know is shown with its statfs magic number.
+	Filesystem string `json:"filesystem"`
 	// Wedged is why the heavy slot is refusing work. Remove heavy.wedged
 	// from the cache directory once the stuck tool is gone.
 	Wedged string `json:"wedged,omitempty"`
@@ -31,6 +34,9 @@ func (s *Store) Show() (Summary, error) {
 		return r, err
 	}
 	r.Wedged = wedged
+	if r.Filesystem, err = s.filesystemName(); err != nil {
+		return r, err
+	}
 	err = fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -105,4 +111,13 @@ func (s *Store) Prune(cutoff time.Time) (err error) {
 		}
 		return fs.SkipDir
 	})
+}
+
+func (s *Store) filesystemName() (string, error) {
+	f, err := s.root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	kind, err := filesystem(f)
+	return kind, errors.Join(err, f.Close())
 }

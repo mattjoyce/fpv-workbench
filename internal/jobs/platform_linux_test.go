@@ -20,10 +20,24 @@ func TestStatfsLinux(t *testing.T) {
 		{unix.SMB2_SUPER_MAGIC, true},
 		{unix.CIFS_SUPER_MAGIC, true},
 		{unix.FUSE_SUPER_MAGIC, true},
+		{unix.V9FS_MAGIC, true},
+		{unix.CEPH_SUPER_MAGIC, true},
+		{unix.AFS_SUPER_MAGIC, true},
+		{unix.BTRFS_SUPER_MAGIC, false},
+		{0x12345678, false}, // unknown stays local
 	} {
 		err := checkLocal("/cache", kindLinux(c.magic))
 		if (err != nil) != c.refuse {
 			t.Errorf("magic %#x: refused %v, want %v", c.magic, err != nil, c.refuse)
 		}
+	}
+}
+
+// A filesystem this program does not know is allowed, and its magic number is
+// named so that cache show can report it.
+func TestUnknownLinuxFilesystemIsReported(t *testing.T) {
+	t.Parallel()
+	if got := kindLinux(0x12345678); got != "unknown (magic 0x12345678)" {
+		t.Fatal(got)
 	}
 }

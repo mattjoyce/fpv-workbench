@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -17,7 +18,8 @@ func filesystem(f *os.File) (string, error) {
 	return kindLinux(uint32(stat.Type)), nil //nolint:gosec // Linux filesystem magic numbers occupy the low 32 bits.
 }
 
-// kindLinux names a filesystem from its statfs magic number.
+// kindLinux names a filesystem from its statfs magic number. A magic number
+// this list does not know is reported as it is and treated as local.
 func kindLinux(magic uint32) string {
 	switch magic {
 	case unix.NFS_SUPER_MAGIC:
@@ -28,8 +30,26 @@ func kindLinux(magic uint32) string {
 		return "cifs"
 	case unix.FUSE_SUPER_MAGIC:
 		return "fuse"
+	case unix.V9FS_MAGIC:
+		return "9p"
+	case unix.CEPH_SUPER_MAGIC:
+		return "ceph"
+	case unix.AFS_SUPER_MAGIC:
+		return "afs"
+	case unix.EXT4_SUPER_MAGIC:
+		return "ext4"
+	case unix.XFS_SUPER_MAGIC:
+		return "xfs"
+	case unix.BTRFS_SUPER_MAGIC:
+		return "btrfs"
+	case unix.F2FS_SUPER_MAGIC:
+		return "f2fs"
+	case unix.TMPFS_MAGIC:
+		return "tmpfs"
+	case unix.OVERLAYFS_SUPER_MAGIC:
+		return "overlayfs"
 	default:
-		return "local"
+		return fmt.Sprintf("unknown (magic %#x)", magic)
 	}
 }
 

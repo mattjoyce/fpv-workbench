@@ -62,7 +62,7 @@ func cacheCommand(args []string, out, stderr io.Writer) (err error) {
 	if jsonOutput {
 		return json.NewEncoder(out).Encode(summary)
 	}
-	_, err = fmt.Fprintf(out, "%d bytes, %d entries, %d failures\n", summary.Bytes, summary.Entries, summary.Failures)
+	_, err = fmt.Fprintf(out, "%d bytes, %d entries, %d failures, on %s\n", summary.Bytes, summary.Entries, summary.Failures, summary.Filesystem)
 	if err == nil && summary.Wedged != "" {
 		_, err = fmt.Fprintf(out, "heavy slot wedged: %s\n", summary.Wedged)
 	}

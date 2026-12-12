@@ -606,3 +606,12 @@ func TestPruneOnlyTouchesAMarkedCache(t *testing.T) {
 		t.Fatalf("opened a directory of another layout: %v", err)
 	}
 }
+
+func TestShowNamesTheFilesystem(t *testing.T) {
+	t.Parallel()
+	s, _ := fixture(t, policy())
+	r, err := s.Show()
+	if err != nil || r.Filesystem == "" || r.Filesystem == "remote" {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
