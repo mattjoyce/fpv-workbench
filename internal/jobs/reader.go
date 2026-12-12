@@ -53,6 +53,21 @@ func (s *Store) readable() error {
 // Lookup reads a published result, as Store.Lookup does.
 func (r *Reader) Lookup(k resolver.Key) (Manifest, error) { return r.s.Lookup(k) }
 
+// Verify reads a published result and, for an ok result, checks that its
+// output is the file the manifest describes, as a cached run would before
+// reusing it. A missing, truncated or altered output, like a manifest that
+// cannot be believed, is ErrDamaged. It reads the output once.
+func (r *Reader) Verify(k resolver.Key) (Manifest, error) {
+	m, err := r.s.Lookup(k)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if err := r.s.verified(k, m); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
 // Wedged says why the heavy slot is refusing work, as Store.Wedged does.
 func (r *Reader) Wedged() (string, error) { return r.s.Wedged() }
 

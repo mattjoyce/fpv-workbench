@@ -338,6 +338,33 @@ func TestStatusWithoutACache(t *testing.T) {
 	}
 }
 
+// A manifest whose output was deleted is not extracted: extract would derive
+// it again, so status must not say yes.
+func TestStatusChecksTheCachedOutput(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	key := extract.KeyFor(extract.RadioJob, sum(radio), "")
+	dir, err := key.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(w.cfg.CacheDir, dir, "output")); err != nil {
+		t.Fatal(err)
+	}
+	r := w.status(Options{})
+	if f := file(t, r, "RadioLogs/Model-2026-01-02-100000.csv"); f.Extracted.State != No || !strings.Contains(f.Extracted.Reason, "damaged") || !f.Extracted.RetryMayHelp {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Yes {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if r.ExitCode() != 0 {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}
+
 // An empty cache directory is an empty cache, and status leaves it as it was:
 // it writes no marker, so looking never claims a directory for cache prune.
 func TestStatusLeavesAnEmptyCacheAlone(t *testing.T) {

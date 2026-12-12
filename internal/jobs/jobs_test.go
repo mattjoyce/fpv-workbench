@@ -840,3 +840,47 @@ func TestReaderChangesNothing(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// Verify checks the output as a cached run does: a manifest whose output is
+// gone, truncated or altered is damaged, and a failed result has no output.
+func TestReaderVerifiesTheOutput(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if m, err := r.Verify(j.Key); err != nil || m.Result != "ok" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	for _, damage := range []func() error{
+		func() error { return s.root.WriteFile(filepath.Join(dir, "output"), []byte("DONE"), 0o600) },
+		func() error { return s.root.WriteFile(filepath.Join(dir, "output"), []byte("do"), 0o600) },
+		func() error { return s.root.Remove(filepath.Join(dir, "output")) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Verify(j.Key); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("a damaged output verified: %v", err)
+		}
+		// Lookup reads only the manifest, which still says ok.
+		if m, err := r.Lookup(j.Key); err != nil || m.Result != "ok" {
+			t.Fatalf("%+v %v", m, err)
+		}
+	}
+	failed := job()
+	failed.Version = "failing"
+	failed.Run = func(context.Context, *os.File) error { return errors.New("bad input") }
+	mustRun(t, q, failed, false)
+	if m, err := r.Verify(failed.Key); err != nil || m.Result != "failed" {
+		t.Fatalf("%+v %v", m, err)
+	}
+}

@@ -326,15 +326,17 @@ func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErr
 	return dependency
 }
 
-// lookup reads one cached result. A missing or damaged entry is not extracted:
-// the next extract derives it.
+// lookup reads one cached result and checks its output, as extract does before
+// it reuses one. A missing or damaged entry, or one whose output is gone or
+// altered, is not extracted: the next extract derives it.
 func lookup(store *jobs.Reader, key resolver.Key) Mark {
-	m, err := store.Lookup(key)
+	m, err := store.Verify(key)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return Mark{State: No, RetryMayHelp: true}
+	// A damaged entry first: an output that is gone is damaged and not there.
 	case errors.Is(err, jobs.ErrDamaged):
 		return Mark{State: No, Reason: "the cache entry is damaged; extract derives it again", RetryMayHelp: true}
+	case errors.Is(err, fs.ErrNotExist):
+		return Mark{State: No, RetryMayHelp: true}
 	case err != nil:
 		return Mark{State: Unknown, Reason: "cache: " + err.Error()}
 	case m.Result == extract.StatusOK:
