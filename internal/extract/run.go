@@ -18,8 +18,10 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-// maxRadioLog bounds a radio log read into memory.
-const maxRadioLog = 256 << 20
+// maxHeld bounds a log held in memory between its digest and its job. The files
+// are read one at a time, so this is the most extract holds for one. A larger
+// file is read again by its job.
+const maxHeld = 256 << 20
 
 // openEvidence opens a file below the data root. A read error is marked
 // transient, since the share may answer on the next try.
@@ -42,24 +44,35 @@ func digestMismatch(rel, got, want string) error {
 // decode copies the log to local disk, checks its digest, decodes it there and
 // writes the traces. The copy matters twice: the decoder never touches the data
 // folder, and the digest is checked on the bytes the decoder reads.
-func (e *extractor) decode(ctx context.Context, rel, digest string, out *os.File) (err error) {
+func (e *extractor) decode(ctx context.Context, rel, digest string, data []byte, out *os.File) (err error) {
 	work, err := e.workDir()
 	if err != nil {
 		return jobs.Transient(err)
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
-	src, err := e.openEvidence(rel)
-	if err != nil {
-		return err
+	var src io.Reader = bytes.NewReader(data)
+	var open *os.File
+	if data == nil { // too big to have been held, so read it again
+		if open, err = e.openEvidence(rel); err != nil {
+			return err
+		}
+		src = open
 	}
 	copyPath := filepath.Join(work, "log.bbl")
 	dst, err := os.OpenFile(copyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Inside the job's own work directory.
 	if err != nil {
-		return errors.Join(jobs.Transient(err), src.Close())
+		if open != nil {
+			err = errors.Join(err, open.Close())
+		}
+		return jobs.Transient(err)
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(dst, h), src)
-	if err = errors.Join(err, src.Close(), dst.Close()); err != nil {
+	err = errors.Join(err, dst.Close())
+	if open != nil {
+		err = errors.Join(err, open.Close())
+	}
+	if err != nil {
 		return jobs.Transient(fmt.Errorf("copying %s: %w", rel, err))
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != digest {
@@ -72,18 +85,11 @@ func (e *extractor) decode(ctx context.Context, rel, digest string, out *os.File
 	return traces.Write(out, file)
 }
 
-// parseRadio reads a radio log and writes its traces.
-func (e *extractor) parseRadio(rel, digest string, out *os.File) error {
-	src, err := e.openEvidence(rel)
-	if err != nil {
-		return err
-	}
-	data, err := io.ReadAll(io.LimitReader(src, maxRadioLog+1))
-	if err = errors.Join(err, src.Close()); err != nil {
-		return jobs.Transient(fmt.Errorf("reading %s: %w", rel, err))
-	}
-	if len(data) > maxRadioLog {
-		return fmt.Errorf("%s is larger than %d bytes", rel, maxRadioLog)
+// parseRadio reads a radio log and writes its traces. A radio log is parsed from
+// memory, so a file over maxHeld is refused.
+func (e *extractor) parseRadio(rel, digest string, data []byte, out *os.File) error {
+	if data == nil {
+		return fmt.Errorf("%s is larger than %d bytes", rel, maxHeld)
 	}
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
 		return digestMismatch(rel, hex.EncodeToString(sum[:]), digest)

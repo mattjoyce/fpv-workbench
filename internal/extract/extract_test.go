@@ -316,6 +316,31 @@ func TestDecoderKilledFromOutsideIsRetryable(t *testing.T) {
 	}
 }
 
+func TestAColdRunReadsEachFileOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{})
+	// Once a file has been read for its digest it is taken off the share. A job
+	// that went back for it would find nothing.
+	read := map[string]int{}
+	r := w.run(Options{afterRead: func(rel string) {
+		read[rel]++
+		if err := os.Remove(filepath.Join(w.root, filepath.FromSlash(rel))); err != nil {
+			t.Error(err)
+		}
+	}})
+	if r.ExitCode() != 0 || r.Summary.OK != 3 || len(read) != 3 {
+		t.Fatalf("exit %d, %+v, read %v", r.ExitCode(), r.Summary, read)
+	}
+	for rel, n := range read {
+		if n != 1 {
+			t.Errorf("%s read %d times", rel, n)
+		}
+	}
+	if b := find(t, r, "btfl_001.bbl"); len(b.Logs) != 1 || b.Logs[0].Frames != 6 {
+		t.Fatalf("%+v", b)
+	}
+}
+
 func TestMissingDecoderSkipsItsJobsAndExits3(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, fakedecoder.Options{})

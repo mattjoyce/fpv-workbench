@@ -117,6 +117,9 @@ type Options struct {
 	Log *slog.Logger
 	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
 	Deadline time.Duration
+
+	// afterRead, for tests, runs once a file has been read for its digest.
+	afterRead func(rel string)
 }
 
 type target struct {
@@ -294,7 +297,7 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 	}
 	// The key is the digest of the bytes on disk, never the declared one. A file
 	// that differs from its manifest is refused, and evidence is never fixed.
-	digest, err := e.digest(ctx, t.ev.Path)
+	digest, data, err := e.digest(ctx, t.ev.Path)
 	if err != nil {
 		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, context.Canceled) {
 			return e.refused(res, err)
@@ -308,7 +311,10 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 		return res
 	}
 	res.SHA256 = digest
-	job, ran := e.job(t, res.SHA256)
+	if e.opt.afterRead != nil {
+		e.opt.afterRead(t.ev.Path)
+	}
+	job, ran := e.job(t, res.SHA256, data)
 	start := time.Now()
 	m, err := e.queue.Do(ctx, job, e.opt.Retry)
 	if err != nil {
@@ -366,59 +372,66 @@ func entryPath(k resolver.Key) string {
 
 // job builds the supervised job for one file. The flag it returns is set when
 // the job really runs, and stays clear when the result came from the cache.
-func (e *extractor) job(t target, digest string) (jobs.Job, *atomic.Bool) {
+func (e *extractor) job(t target, digest string, data []byte) (jobs.Job, *atomic.Bool) {
 	ran := &atomic.Bool{}
 	if t.kind == traces.KindRadio {
 		key := resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
 		return jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
 			ran.Store(true)
-			return e.parseRadio(t.ev.Path, digest, out)
+			return e.parseRadio(t.ev.Path, digest, data, out)
 		}}, ran
 	}
 	key := resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": e.decoderVersion}}
 	return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
 		ran.Store(true)
-		return e.decode(ctx, t.ev.Path, digest, out)
+		return e.decode(ctx, t.ev.Path, digest, data, out)
 	}}, ran
 }
 
-// digest hashes a file in the data root. A hung mount blocks a read that no
-// context reaches, so the read runs in a goroutine that is abandoned when the
-// job timeout passes.
-func (e *extractor) digest(ctx context.Context, rel string) (string, error) {
+// digest reads a file in the data root and returns its sha256 and, when the file
+// is small enough to hold, its bytes, so a job that has to run reads the share
+// no second time. A file over maxHeld is hashed as it streams past and its bytes
+// are nil. A hung mount blocks a read that no context reaches, so the read runs
+// in a goroutine that is abandoned when the job timeout passes.
+func (e *extractor) digest(ctx context.Context, rel string) (string, []byte, error) {
 	type outcome struct {
 		digest string
+		data   []byte
 		err    error
 	}
 	done := make(chan outcome, 1)
-	go func() { d, err := e.hashFile(rel); done <- outcome{d, err} }()
+	go func() { d, data, err := e.readFile(rel); done <- outcome{d, data, err} }()
 	timer := time.NewTimer(e.cfg.JobTimeout)
 	defer timer.Stop()
 	select {
 	case o := <-done:
-		return o.digest, o.err
+		return o.digest, o.data, o.err
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
 	case <-timer.C:
-		return "", fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, e.cfg.JobTimeout)
+		return "", nil, fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, e.cfg.JobTimeout)
 	}
 }
 
-func (e *extractor) hashFile(rel string) (string, error) {
+func (e *extractor) readFile(rel string) (string, []byte, error) {
 	src, err := resolver.Evidence(e.cfg.DataRoot, rel)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	f, err := os.Open(src) //nolint:gosec,nolintlint // resolver.Evidence keeps it inside the data root.
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	h := sha256.New()
-	_, err = io.Copy(h, f)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return "", fmt.Errorf("reading %s: %w", rel, err)
+	data, err := io.ReadAll(io.TeeReader(io.LimitReader(f, maxHeld+1), h))
+	if err == nil && len(data) > maxHeld {
+		data = nil // too big to keep, so hash the rest as it goes by
+		_, err = io.Copy(h, f)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", nil, fmt.Errorf("reading %s: %w", rel, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), data, nil
 }
 
 func (e *extractor) summarize(res *Result, key resolver.Key) error {
