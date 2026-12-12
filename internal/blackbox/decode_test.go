@@ -92,6 +92,39 @@ func TestDecodeFailuresSayWhy(t *testing.T) {
 	}
 }
 
+func TestDecodeComparesRowsWithTheDecodersFrameCount(t *testing.T) {
+	t.Parallel()
+	good := okLog(5)
+	short := okLog(5)
+	short.Frames = 6
+	noCount := okLog(3)
+	noCount.NoSummary = true
+	// Only the log with a count that differs fails the file, and the message names it.
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{good, short, noCount}})
+	_, err := Decode(t.Context(), tool, workDir(t))
+	if err == nil || !strings.Contains(err.Error(), "log 2 has 5 rows and the decoder counted 6 frames") || strings.Contains(err.Error(), "log 1") || strings.Contains(err.Error(), "log 3") {
+		t.Fatalf("%v", err)
+	}
+	// A log the decoder printed no count for is kept, with a note.
+	tool = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{good, noCount}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil || len(f.Logs) != 2 || len(f.Logs[0].Notes) != 0 || len(f.Logs[1].Notes) != 1 || !strings.Contains(f.Logs[1].Notes[0], "no frame count") {
+		t.Fatalf("%v %+v", err, f.Logs)
+	}
+}
+
+func TestDecodeRefusesACSVThatStopsInARow(t *testing.T) {
+	t.Parallel()
+	// The last row has all its fields but no newline, so the count cannot tell.
+	cut := okLog(5)
+	cut.CSV = strings.TrimSuffix(cut.CSV, "\n")
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{cut}})
+	_, err := Decode(t.Context(), tool, workDir(t))
+	if err == nil || !strings.Contains(err.Error(), "stops in the middle of a row") {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestDecodeTimeoutKillsTheGroup(t *testing.T) {
 	t.Parallel()
 	tool := fakedecoder.New(t, fakedecoder.Options{Mode: "hang"})

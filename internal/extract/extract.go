@@ -39,7 +39,7 @@ const (
 	radioVer  = "1"
 )
 
-func decodeVersion() string { return fmt.Sprintf("1-m%d", blackbox.ModeTableRevision) }
+func decodeVersion() string { return fmt.Sprintf("2-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
 const (

@@ -76,7 +76,7 @@ func Decode(ctx context.Context, tool, workDir string) (traces.File, error) {
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return traces.File{}, err
 	}
-	var log tail
+	var log output
 	args := append(slices.Clone(Args), "--output-dir", out, filepath.Join(workDir, "log.bbl"))
 	cmd := exec.Command(tool, args...) //nolint:gosec,nolintlint // The machine config names the decoder.
 	cmd.Dir = workDir
@@ -94,7 +94,35 @@ func Decode(ctx context.Context, tool, workDir string) (traces.File, error) {
 	if len(logs) == 0 {
 		return traces.File{}, fmt.Errorf("blackbox_decode wrote no logs: %s", log.String())
 	}
+	if err := checkFrames(logs, log.frames); err != nil {
+		return traces.File{}, err
+	}
 	return traces.File{Schema: traces.Schema, Kind: traces.KindBlackbox, Logs: logs}, nil
+}
+
+// checkFrames compares each log's rows with the frame count the decoder printed
+// for it. The decoder writes one CSV row for every valid main frame and counts the
+// same frames in its summary, so the two agree on every log of the 12-12 set. A
+// short CSV means the decoder could not finish writing, for instance on a full
+// disk, since it does not check its writes and still exits 0. That is the
+// environment's doing, so the error is transient and nothing is stored as ok.
+// A log the decoder printed no count for is kept with a note.
+func checkFrames(logs []traces.Log, frames map[int]int) error {
+	var short []string
+	for i := range logs {
+		l := &logs[i]
+		want, ok := frames[l.Index]
+		switch {
+		case !ok:
+			l.Notes = append(l.Notes, "the decoder printed no frame count for this log, so its rows are not checked")
+		case want != l.Rows:
+			short = append(short, fmt.Sprintf("log %d has %d rows and the decoder counted %d frames", l.Index, l.Rows, want))
+		}
+	}
+	if len(short) > 0 {
+		return jobs.Transient(fmt.Errorf("blackbox_decode output is incomplete (a full disk?): %s", strings.Join(short, "; ")))
+	}
+	return nil
 }
 
 var csvName = regexp.MustCompile(`^log\.(\d+)\.csv$`)
@@ -149,6 +177,9 @@ func readLog(dir string, n int) (log traces.Log, err error) {
 	if d.CSV, err = open(stem+".csv", true); err != nil {
 		return traces.Log{}, err
 	}
+	if err = endsInNewline(d.CSV.(*os.File)); err != nil {
+		return traces.Log{}, err
+	}
 	if d.Headers, err = open(stem+".headers.csv", false); err != nil {
 		return traces.Log{}, err
 	}
@@ -156,6 +187,81 @@ func readLog(dir string, n int) (log traces.Log, err error) {
 		return traces.Log{}, err
 	}
 	return Parse(d)
+}
+
+// endsInNewline refuses a CSV whose last row is cut. The decoder ends every row
+// with a newline, so a file that stops anywhere else did not finish.
+func endsInNewline(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+		return err
+	}
+	if last[0] != '\n' {
+		return jobs.Transient(errors.New("a decoded CSV stops in the middle of a row (a full disk?)"))
+	}
+	return nil
+}
+
+// output keeps what the decoder prints, for an error message, and reads its
+// per-log summaries as they go by.
+type output struct {
+	tail
+	stats
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	_, _ = o.tail.Write(p)
+	return o.stats.Write(p)
+}
+
+var (
+	logLine    = regexp.MustCompile(`^Log (\d+) of \d+`)
+	framesLine = regexp.MustCompile(`^Frames\s+(\d+)`)
+)
+
+// stats reads the summary the decoder prints on stderr after each log it
+// decodes: "Log 3 of 20, start ..." and, a few lines on, "Frames 1452 ...". The
+// count is of valid I and P frames, which are the rows of the CSV.
+type stats struct {
+	line   []byte
+	log    int
+	frames map[int]int
+}
+
+func (s *stats) Write(p []byte) (int, error) {
+	for _, c := range p {
+		if c != '\n' {
+			if len(s.line) < 256 {
+				s.line = append(s.line, c)
+			}
+			continue
+		}
+		s.read(string(s.line))
+		s.line = s.line[:0]
+	}
+	return len(p), nil
+}
+
+func (s *stats) read(line string) {
+	if m := logLine.FindStringSubmatch(line); m != nil {
+		s.log, _ = strconv.Atoi(m[1])
+		return
+	}
+	if m := framesLine.FindStringSubmatch(line); m != nil && s.log > 0 {
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			return
+		}
+		if s.frames == nil {
+			s.frames = map[int]int{}
+		}
+		s.frames[s.log] = n
+		s.log = 0
+	}
 }
 
 // head keeps the first bytes written to it.

@@ -261,6 +261,30 @@ func TestDecoderFailureIsAResultAndANewToolRetries(t *testing.T) {
 	}
 }
 
+func TestShortDecoderOutputIsNotStoredAsOK(t *testing.T) {
+	t.Parallel()
+	// The decoder counted seven frames and wrote six rows, and exited 0. This is
+	// what a full disk leaves behind, since the decoder does not check its writes.
+	short := okLog(6)
+	short.Frames = 7
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{short}})
+	for range 2 {
+		r := w.run(Options{})
+		bad := find(t, r, "btfl_001.bbl")
+		if bad.Status != StatusFailed || !bad.RetryMayHelp || bad.Cached || !strings.Contains(bad.Reason, "log 1 has 6 rows and the decoder counted 7 frames") {
+			t.Fatalf("%+v", bad)
+		}
+		if r.ExitCode() != 1 {
+			t.Fatalf("exit %d", r.ExitCode())
+		}
+	}
+	// With the disk back the decoder's count and the rows agree, and the file is ok.
+	w.cfg.BlackboxDecode = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6)}})
+	if r := w.run(Options{}); r.ExitCode() != 0 {
+		t.Fatalf("%+v", r.Summary)
+	}
+}
+
 func TestMissingDecoderSkipsItsJobsAndExits3(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, fakedecoder.Options{})
