@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -21,7 +22,9 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 const (
@@ -338,6 +341,93 @@ func TestAColdRunReadsEachFileOnce(t *testing.T) {
 	}
 	if b := find(t, r, "btfl_001.bbl"); len(b.Logs) != 1 || b.Logs[0].Frames != 6 {
 		t.Fatalf("%+v", b)
+	}
+}
+
+func TestTracesReadsWhatExtractLeft(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6), okLog(4)}})
+	folder, err := session.ReadFolder(w.root, w.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(suffix string) (traces.File, error) {
+		t.Helper()
+		tr, err := OpenTraces(w.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tr.Close() }()
+		for _, ev := range folder.Evidence() {
+			if strings.HasSuffix(ev.Path, suffix) {
+				return tr.Read(t.Context(), ev)
+			}
+		}
+		t.Fatalf("no evidence %s", suffix)
+		return traces.File{}, nil
+	}
+	if _, err := read("btfl_001.bbl"); !errors.Is(err, ErrNotExtracted) {
+		t.Fatalf("before extract: %v", err)
+	}
+	if r := w.run(Options{}); r.ExitCode() != 0 {
+		t.Fatalf("%+v", r)
+	}
+	f, err := read("btfl_001.bbl")
+	if err != nil || f.Kind != traces.KindBlackbox || len(f.Logs) != 2 || f.Logs[0].Rows != 6 || len(f.Logs[0].Columns[0].Data) != 6 {
+		t.Fatalf("%v %+v", err, f)
+	}
+	rad, err := read("Model-2026-01-02-100000.csv")
+	if err != nil || rad.Kind != traces.KindRadio || rad.Logs[0].Rows != 2 {
+		t.Fatalf("%v %+v", err, rad)
+	}
+	// A file the manifest does not list is found by its own digest.
+	write(t, filepath.Join(w.root, "flights", w.session, "evidence", "RadioLogs", "SHA256SUMS"), "")
+	if folder, err = session.ReadFolder(w.root, w.session); err != nil {
+		t.Fatal(err)
+	}
+	if rad, err = read("Model-2026-01-02-100000.csv"); err != nil || rad.Logs[0].Rows != 2 {
+		t.Fatalf("undeclared: %v %+v", err, rad)
+	}
+	if _, err := read("weather.csv"); err == nil {
+		t.Error("a file extract does not take was read")
+	}
+}
+
+func TestTracesSaysWhyAFileHasNone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Mode: "signal"})
+	if r := w.run(Options{}); r.ExitCode() != 1 {
+		t.Fatalf("%+v", r.Summary)
+	}
+	folder, err := session.ReadFolder(w.root, w.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := OpenTraces(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr.Close() }()
+	var failed *FailedError
+	for _, ev := range folder.Evidence() {
+		if strings.HasSuffix(ev.Path, "btfl_001.bbl") {
+			if _, err := tr.Read(t.Context(), ev); !errors.As(err, &failed) || !failed.RetryMayHelp || !strings.Contains(failed.Reason, "killed") {
+				t.Fatalf("%v", err)
+			}
+		}
+	}
+	w.cfg.BlackboxDecode = filepath.Join(t.TempDir(), "no-such-decoder")
+	tr2, err := OpenTraces(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr2.Close() }()
+	for _, ev := range folder.Evidence() {
+		if strings.HasSuffix(ev.Path, "btfl_001.bbl") {
+			if _, err := tr2.Read(t.Context(), ev); !errors.Is(err, ErrNoDecoder) {
+				t.Fatalf("%v", err)
+			}
+		}
 	}
 }
 

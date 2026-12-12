@@ -39,6 +39,16 @@ const (
 	radioVer  = "1"
 )
 
+// cacheKey names the cache entry of a file's traces. Both extract and the
+// commands that read its output build the key here, so they cannot disagree.
+// The decoder version matters only to a blackbox log.
+func cacheKey(kind, digest, decoderVersion string) resolver.Key {
+	if kind == traces.KindRadio {
+		return resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
+	}
+	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
+}
+
 func decodeVersion() string { return fmt.Sprintf("2-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
@@ -132,14 +142,24 @@ type target struct {
 func plan(folder session.Folder) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
-		switch ext := strings.ToLower(path.Ext(ev.Path)); {
-		case ext == ".bbl" || ext == ".bfl":
-			out = append(out, target{ev, traces.KindBlackbox})
-		case ext == ".csv" && inRadioLogs(ev.Path):
-			out = append(out, target{ev, traces.KindRadio})
+		if kind, ok := Kind(ev); ok {
+			out = append(out, target{ev, kind})
 		}
 	}
 	return out
+}
+
+// Kind says what extract makes of an evidence file: traces.KindBlackbox for a
+// .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder, and
+// false for anything else.
+func Kind(ev session.Evidence) (string, bool) {
+	switch ext := strings.ToLower(path.Ext(ev.Path)); {
+	case ext == ".bbl" || ext == ".bfl":
+		return traces.KindBlackbox, true
+	case ext == ".csv" && inRadioLogs(ev.Path):
+		return traces.KindRadio, true
+	}
+	return "", false
 }
 
 func inRadioLogs(p string) bool {
@@ -374,14 +394,13 @@ func entryPath(k resolver.Key) string {
 // the job really runs, and stays clear when the result came from the cache.
 func (e *extractor) job(t target, digest string, data []byte) (jobs.Job, *atomic.Bool) {
 	ran := &atomic.Bool{}
+	key := cacheKey(t.kind, digest, e.decoderVersion)
 	if t.kind == traces.KindRadio {
-		key := resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
 		return jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
 			ran.Store(true)
 			return e.parseRadio(t.ev.Path, digest, data, out)
 		}}, ran
 	}
-	key := resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": e.decoderVersion}}
 	return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
 		ran.Store(true)
 		return e.decode(ctx, t.ev.Path, digest, data, out)
@@ -400,7 +419,7 @@ func (e *extractor) digest(ctx context.Context, rel string) (string, []byte, err
 		err    error
 	}
 	done := make(chan outcome, 1)
-	go func() { d, data, err := e.readFile(rel); done <- outcome{d, data, err} }()
+	go func() { d, data, err := readFile(e.cfg.DataRoot, rel); done <- outcome{d, data, err} }()
 	timer := time.NewTimer(e.cfg.JobTimeout)
 	defer timer.Stop()
 	select {
@@ -413,8 +432,8 @@ func (e *extractor) digest(ctx context.Context, rel string) (string, []byte, err
 	}
 }
 
-func (e *extractor) readFile(rel string) (string, []byte, error) {
-	src, err := resolver.Evidence(e.cfg.DataRoot, rel)
+func readFile(dataRoot, rel string) (string, []byte, error) {
+	src, err := resolver.Evidence(dataRoot, rel)
 	if err != nil {
 		return "", nil, err
 	}

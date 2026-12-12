@@ -128,7 +128,7 @@ The local inventory lists regular files under `evidence/` by data-root-relative 
 
 The session reader takes an Anam session ID and returns its admitted facts, including indirectly linked facts, at one watermark. The adapter preserves payload JSON, including timing bounds. An offline session has no watermark. An empty read at W = 0 has one. Building a session joins these inputs without writing to them.
 
-**Cache keys.** Content keys only, the source's sha256 plus the job version plus the version of any external tool. A cache entry is never stale, only present or absent; old entries are garbage for `workbench cache` to prune.
+**Cache keys.** Content keys only, the source's sha256 plus the job version plus the version of any external tool. A cache entry is never stale, only present or absent; old entries are garbage for `workbench cache` to prune. A command that reads cached traces asks `extract.Traces` for an evidence file. That builds the key, from the digest the manifest declares and the decoder version, so no reader holds key logic of its own, and it says whether the file was never extracted or its job failed.
 
 **The cache directory** holds a marker file, `.fpv-workbench-cache`, whose text names the layout (`fpv-workbench cache layout 1`). The store writes it into an empty directory, or into one that holds only what the workbench makes, and refuses any other directory. `workbench cache prune` refuses a directory without the marker, since it deletes what lies below `v1`.
 
