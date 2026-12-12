@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
 // ReportSchema names the config check report in the CLI contract.
@@ -126,7 +128,7 @@ func probe(key string, c Config) Item {
 		})
 		return result(key, "reachable", err)
 	case "cache_dir":
-		_, err := bounded("cache", func() (struct{}, error) { return struct{}{}, checkCache(c.CacheDir) })
+		_, err := bounded("cache", func() (struct{}, error) { return struct{}{}, checkCache(c.CacheDir, jobs.CheckLocal) })
 		return result(key, "writable", err)
 	case "token_file":
 		name := filepath.Base(c.TokenFile)
@@ -167,8 +169,13 @@ func checkToken(path string) string {
 
 // checkCache makes the cache directory if it is missing, as the job store does,
 // and proves a file can be written there. Config.Load has already refused a
-// directory that resolves into the data root.
-func checkCache(path string) error {
+// directory that resolves into the data root. The local-disk rule runs first,
+// on the nearest existing directory, so a cache on the NAS is refused before a
+// folder or a probe file is written there.
+func checkCache(path string, local func(string) error) error {
+	if err := local(path); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}

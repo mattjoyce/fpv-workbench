@@ -435,3 +435,31 @@ func TestTimeoutIsRetryableAndCancelStoresNothing(t *testing.T) {
 		t.Fatalf("a cancelled job stored a result: %v", err)
 	}
 }
+
+// The filesystem is asked about the nearest directory that exists, before
+// anything is made, so a cache on the NAS is refused and left untouched.
+func TestRemoteCacheIsRefusedBeforeAnythingIsCreated(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	path := filepath.Join(base, "a", "b")
+	var asked string
+	kind := "smbfs"
+	kindOf := func(dir string) (string, error) { asked = dir; return kind, nil }
+	if s, err := open(path, kindOf); err == nil || !strings.Contains(err.Error(), "requires local disk") {
+		t.Fatalf("a cache on smbfs was opened: %v %v", s, err)
+	}
+	if asked != base {
+		t.Fatalf("asked about %q, want the nearest existing directory %q", asked, base)
+	}
+	if _, err := os.Stat(filepath.Join(base, "a")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused cache was created: %v", err)
+	}
+	kind = "apfs"
+	s, err := open(path, kindOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

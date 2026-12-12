@@ -151,7 +151,7 @@ func TestBoundedGivesUp(t *testing.T) {
 func TestCacheIsCreated(t *testing.T) {
 	t.Parallel()
 	fresh := filepath.Join(t.TempDir(), "a", "b", "cache")
-	if err := checkCache(fresh); err != nil {
+	if err := checkCache(fresh, func(string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	left, err := os.ReadDir(fresh)
@@ -208,4 +208,16 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestRemoteCacheIsRefusedBeforeItIsCreated(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "nas", "cache")
+	refuse := func(string) error { return errors.New("requires local disk, found smbfs") }
+	if err := checkCache(path, refuse); err == nil || !strings.Contains(err.Error(), "local disk") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); err == nil {
+		t.Fatal("a refused cache left a folder behind")
+	}
 }

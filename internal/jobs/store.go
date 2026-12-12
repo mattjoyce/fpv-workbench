@@ -27,8 +27,14 @@ type Store struct {
 	env toolEnv
 }
 
-// Open creates a cache on local disk.
-func Open(path string) (*Store, error) {
+// Open creates a cache on local disk. The filesystem is checked before anything
+// is created, so a cache on the NAS is refused and left untouched.
+func Open(path string) (*Store, error) { return open(path, dirKind) }
+
+func open(path string, kindOf func(dir string) (string, error)) (*Store, error) {
+	if err := checkLocalDir(path, kindOf); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(path, 0700); err != nil { //nolint:gosec // The machine config selects the cache root.
 		return nil, err
 	}
@@ -36,19 +42,43 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := root.Open(".")
-	if err == nil {
-		kind, e := filesystem(f)
-		err = errors.Join(e, f.Close())
-		if err == nil {
-			err = checkLocal(path, kind)
-		}
-	}
-	if err != nil {
-		return nil, errors.Join(err, root.Close())
-	}
 	return &Store{root: root, env: toolEnv{bound: defaultBound}}, nil
 }
+
+// CheckLocal refuses a cache directory on a remote filesystem. It asks about the
+// directory, or about the nearest ancestor that exists when the directory is not
+// made yet, and creates nothing. Callers run it before any MkdirAll.
+func CheckLocal(path string) error { return checkLocalDir(path, dirKind) }
+
+func checkLocalDir(path string, kindOf func(dir string) (string, error)) error {
+	dir := filepath.Clean(path)
+	for {
+		if _, err := os.Stat(dir); err == nil { //nolint:gosec // The machine config selects the cache root.
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	kind, err := kindOf(dir)
+	if err != nil {
+		return err
+	}
+	return checkLocal(path, kind)
+}
+
+// dirKind names the filesystem a directory is on.
+func dirKind(dir string) (string, error) {
+	f, err := os.Open(dir) //nolint:gosec // The machine config selects the cache root.
+	if err != nil {
+		return "", err
+	}
+	kind, err := filesystem(f)
+	return kind, errors.Join(err, f.Close())
+}
+
 func checkLocal(path, kind string) error {
 	if strings.Contains(kind, "fuse") || kind == "nfs" || kind == "smbfs" || kind == "cifs" || kind == "afpfs" || kind == "remote" {
 		return fmt.Errorf("cache %q requires local disk, found %s", path, kind)
