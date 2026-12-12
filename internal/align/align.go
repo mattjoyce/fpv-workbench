@@ -223,7 +223,7 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 	case errors.Is(err, extract.ErrNotExtracted):
 		out.status, out.reason, out.retry = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true
 		return out
-	case errors.Is(err, extract.ErrNoDecoder):
+	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering):
 		out.status, out.reason, out.retry = StatusSkipped, err.Error(), true
 		return out
 	case errors.As(err, &failed):
@@ -233,8 +233,11 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
 		return out
 	}
-	if out.ev.SHA256, err = l.tr.Digest(ev); err != nil {
+	if out.ev.SHA256, err = l.tr.Digest(l.ctx, ev); err != nil {
 		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
+		if errors.Is(err, config.ErrNotAnswering) {
+			out.status = StatusSkipped // a dependency, so the exit code is 3
+		}
 		return out
 	}
 	switch kind {

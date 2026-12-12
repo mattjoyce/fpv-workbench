@@ -410,26 +410,70 @@ func (e *extractor) job(t target, digest string, data []byte) (jobs.Job, *atomic
 // digest reads a file in the data root and returns its sha256 and, when the file
 // is small enough to hold, its bytes, so a job that has to run reads the share
 // no second time. A file over maxHeld is hashed as it streams past and its bytes
-// are nil. A hung mount blocks a read that no context reaches, so the read runs
-// in a goroutine that is abandoned when the job timeout passes.
+// are nil.
 func (e *extractor) digest(ctx context.Context, rel string) (string, []byte, error) {
-	type outcome struct {
+	type read struct {
 		digest string
 		data   []byte
-		err    error
+	}
+	r, err := bounded(ctx, e.cfg.JobTimeout, rel, func() (read, error) {
+		d, data, err := readFile(e.cfg.DataRoot, rel)
+		return read{d, data}, err
+	}, nil)
+	return r.digest, r.data, err
+}
+
+// bounded runs read in a goroutine and returns what it returns, or gives up
+// when the context ends or the timeout passes. A hung mount blocks a read that
+// no context reaches, so a read that does not answer is abandoned rather than
+// waited for. If an abandoned read does finish, release, when set, frees what it
+// returned, since nobody else will.
+func bounded[T any](ctx context.Context, timeout time.Duration, rel string, read func() (T, error), release func(T)) (T, error) {
+	type outcome struct {
+		v   T
+		err error
 	}
 	done := make(chan outcome, 1)
-	go func() { d, data, err := readFile(e.cfg.DataRoot, rel); done <- outcome{d, data, err} }()
-	timer := time.NewTimer(e.cfg.JobTimeout)
+	go func() { v, err := read(); done <- outcome{v, err} }()
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	var err error
 	select {
 	case o := <-done:
-		return o.digest, o.data, o.err
+		return o.v, o.err
 	case <-ctx.Done():
-		return "", nil, ctx.Err()
+		err = ctx.Err()
 	case <-timer.C:
-		return "", nil, fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, e.cfg.JobTimeout)
+		err = fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, timeout)
 	}
+	if release != nil {
+		go func() {
+			if o := <-done; o.err == nil {
+				release(o.v)
+			}
+		}()
+	}
+	var zero T
+	return zero, err
+}
+
+// hashFile returns the sha256 of a file in the data root. It hashes the bytes as
+// they stream past and keeps none of them.
+func hashFile(dataRoot, rel string) (string, error) {
+	src, err := resolver.Evidence(dataRoot, rel)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(src) //nolint:gosec,nolintlint // resolver.Evidence keeps it inside the data root.
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", fmt.Errorf("reading %s: %w", rel, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func readFile(dataRoot, rel string) (string, []byte, error) {

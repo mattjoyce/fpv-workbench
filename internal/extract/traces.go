@@ -70,7 +70,7 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	if !ok {
 		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
 	}
-	digest, err := t.Digest(ev)
+	digest, err := t.Digest(ctx, ev)
 	if err != nil {
 		return traces.File{}, err
 	}
@@ -103,9 +103,12 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 }
 
 // Digest is the sha256 the cache key of a file uses: the one its manifest
-// declares, and for a file the manifests do not list, the one of its bytes,
-// which is read once.
-func (t *Traces) Digest(ev session.Evidence) (string, error) {
+// declares, and for a file the manifests do not list, the one of its bytes. Those
+// are read once, hashed as they stream past and not kept, and the read is
+// abandoned after the job timeout, as extract's is, since a hung mount blocks a
+// read that no context reaches. A data root that does not answer is
+// config.ErrNotAnswering.
+func (t *Traces) Digest(ctx context.Context, ev session.Evidence) (string, error) {
 	if ev.SHA256 != "" {
 		return ev.SHA256, nil
 	}
@@ -115,7 +118,7 @@ func (t *Traces) Digest(ev session.Evidence) (string, error) {
 	if ok {
 		return d, nil
 	}
-	d, _, err := readFile(t.cfg.DataRoot, ev.Path)
+	d, err := bounded(ctx, t.cfg.JobTimeout, ev.Path, func() (string, error) { return hashFile(t.cfg.DataRoot, ev.Path) }, nil)
 	if err != nil {
 		return "", err
 	}
