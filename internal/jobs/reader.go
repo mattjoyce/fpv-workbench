@@ -79,11 +79,17 @@ func (r *Reader) Close() error { return r.s.Close() }
 
 // ShowAt totals the cache at path without changing it. A cache directory that
 // is not made yet is an empty cache, on the filesystem of the nearest
-// directory above it that exists, where Open would make it.
-func ShowAt(path string) (summary Summary, err error) {
+// directory above it that exists, where Open would make it; a remote one is
+// refused there, as Open would refuse it.
+func ShowAt(path string) (Summary, error) { return showAt(path, dirKind) }
+
+func showAt(path string, kindOf func(dir string) (string, error)) (summary Summary, err error) {
 	r, err := OpenReader(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		kind, err := dirKind(nearest(path))
+		kind, err := kindOf(nearest(path))
+		if err == nil {
+			err = checkLocal(path, kind)
+		}
 		return Summary{Schema: ShowSchema, Filesystem: kind}, err
 	}
 	if err != nil {

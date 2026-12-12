@@ -938,3 +938,22 @@ func TestVerifyNamesAnOlderManifest(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// Showing a cache that is not made yet applies the local-disk rule to where it
+// would be made, so a missing cache on NFS is refused as extract would refuse
+// it, and nothing is created.
+func TestShowOfAMissingRemoteCacheIsRefused(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	path := filepath.Join(base, "cache")
+	nfs := func(string) (string, error) { return "nfs", nil }
+	if sum, err := showAt(path, nfs); err == nil || !strings.Contains(err.Error(), "requires local disk") || sum.Filesystem != "nfs" {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("showing made the cache: %v", err)
+	}
+	if sum, err := showAt(path, dirKind); err != nil || sum.Entries != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+}
