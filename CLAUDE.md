@@ -2,6 +2,7 @@
 
 Follow docs/LADDER.md. Use one card per rung and claim it before starting.
 Append narrative entries as `- YYYY-MM-DD [agent] ...`. Preserve earlier entries.
+A card's "Done when" is never rewritten. It is only ticked, or changed by Matt.
 Commit often. Each rung ends with working code and a commit.
 Use the Hickey and Armstrong questions before design and review the code after.
 A rung is done when `~/Projects/go-quality/check.sh .` exits 0.
