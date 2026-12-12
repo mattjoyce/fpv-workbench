@@ -45,7 +45,7 @@ func fixture(t *testing.T, p Policy) (*Store, *Queue) {
 }
 func policy() Policy { return Policy{3 * time.Second, 1, time.Minute} }
 func job() Job {
-	return Job{resolver.Key{Source: strings.Repeat("a", 64), Job: "noop", Version: "1", Tools: map[string]string{"tool": "release 1/2"}}, func(_ context.Context, f *os.File) error { _, err := f.WriteString("done"); return err }}
+	return Job{Key: resolver.Key{Source: strings.Repeat("a", 64), Job: "noop", Version: "1", Tools: map[string]string{"tool": "release 1/2"}}, Run: func(_ context.Context, f *os.File) error { _, err := f.WriteString("done"); return err }}
 }
 func mustRun(t *testing.T, q *Queue, j Job, retry bool) Manifest {
 	t.Helper()
@@ -698,5 +698,56 @@ func TestRemoteKindsAreRefused(t *testing.T) {
 		if err := checkLocal("/cache", kind); err != nil {
 			t.Error(kind, err)
 		}
+	}
+}
+
+// A caller that leaves while its job is copying its input must not take the
+// input away: the queue holds the job's Release until Run has returned.
+func TestTheQueueOwnsAJobsInputUntilRunReturns(t *testing.T) {
+	t.Parallel()
+	_, q := fixture(t, policy())
+	input, err := os.CreateTemp(t.TempDir(), "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.WriteString("the staged log"); err != nil {
+		t.Fatal(err)
+	}
+	copying, proceed, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releases atomic.Int32
+	j := job()
+	j.Release = func() {
+		releases.Add(1)
+		_ = input.Close()
+		close(released)
+	}
+	copied := make(chan error, 1)
+	j.Run = func(_ context.Context, out *os.File) error {
+		close(copying)
+		<-proceed // the caller is cancelled in the middle of the copy
+		_, err := io.Copy(out, io.NewSectionReader(input, 0, 14))
+		copied <- err
+		return err
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-copying; cancel() }()
+	if _, err := q.Do(ctx, j, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	select {
+	case <-released:
+		t.Fatal("the input was released while the job was still copying it")
+	default:
+	}
+	close(proceed)
+	if err := <-copied; err != nil {
+		t.Fatalf("the copy failed: %v", err)
+	}
+	<-released
+	// The finished job is cached, and a cache hit releases its input at once.
+	again := job()
+	again.Release = func() { releases.Add(1) }
+	if m := mustRun(t, q, again, false); m.Result != "ok" || releases.Load() != 2 {
+		t.Fatalf("%+v, %d releases", m, releases.Load())
 	}
 }

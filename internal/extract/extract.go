@@ -322,15 +322,17 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 		res.Status, res.Reason, res.RetryMayHelp = StatusFailed, err.Error(), true
 		return res
 	}
-	// The copy has no name, so closing it frees it, cached or not. A job the
-	// queue has abandoned may still hold it, and then only fails to read it.
-	defer func() { _ = st.Close() }()
 	res.SHA256 = st.digest
 	if declared := t.ev.SHA256; declared != "" && declared != st.digest {
+		_ = st.Close() // an unlinked copy; closing frees it, and nothing was written
 		res.Status, res.Reason = StatusFailed, digestMismatch(t.ev.Path, st.digest, declared).Error()
 		return res
 	}
+	// The copy has no name, so closing it frees it. The queue owns it from here
+	// and closes it once the job is done with it, which may be after this
+	// caller has gone, as when it is cancelled during the copy.
 	job, ran := e.job(t, st)
+	job.Release = func() { _ = st.Close() }
 	start := time.Now()
 	m, err := e.queue.Do(ctx, job, e.opt.Retry)
 	if err != nil {
