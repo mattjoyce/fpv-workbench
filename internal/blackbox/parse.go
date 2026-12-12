@@ -193,6 +193,7 @@ type parser struct {
 	labels  map[string]int
 	bad     []int
 	skipped int
+	noClock int // rows skipped for a time that could not be read
 }
 
 func newParser(head []string) (*parser, error) {
@@ -241,6 +242,13 @@ func (p *parser) readRows(cr *csv.Reader) error {
 			p.skipped++ // a cut-off last line, as the legacy scripts did
 			continue
 		}
+		// A row without a time has no place on any clock. Its other cells are not
+		// worth keeping, and the time column is 64 bits wide, so a Missing there
+		// would be a time of its own.
+		if _, ok := number(strings.TrimSpace(rec[p.at[p.time]]), 0, traces.I64); !ok {
+			p.noClock++
+			continue
+		}
 		for ci := range p.cols {
 			p.add(ci, strings.TrimSpace(rec[p.at[ci]]))
 		}
@@ -280,6 +288,9 @@ func (p *parser) log(index int, info map[string]string) traces.Log {
 	}
 	if p.skipped > 0 {
 		log.Notes = append(log.Notes, fmt.Sprintf("%d incomplete rows skipped", p.skipped))
+	}
+	if p.noClock > 0 {
+		log.Notes = append(log.Notes, fmt.Sprintf("%d rows skipped because their time could not be read", p.noClock))
 	}
 	for ci, n := range p.bad {
 		if n > 0 {

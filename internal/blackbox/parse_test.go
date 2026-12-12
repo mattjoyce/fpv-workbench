@@ -173,6 +173,26 @@ func TestParseRefusesWhatIsNotADecoderCSV(t *testing.T) {
 	}
 }
 
+func TestARowWithAnUnreadableTimeIsSkippedAndCounted(t *testing.T) {
+	t.Parallel()
+	// Lines are the header and four rows with times 1000000, 1005000, 1010000 and
+	// 1015000. The second row gets a time that is not a number and the third none.
+	lines := strings.SplitAfter(fakedecoder.CSV(4, func(int) string { return "0" }), "\n")
+	lines[2] = strings.Replace(lines[2], "1005000", "12x4", 1)
+	lines[3] = strings.Replace(lines[3], "1010000", "", 1)
+	l := parse(t, strings.Join(lines, ""), "", "")
+	tm := col(t, l, "time_us")
+	if l.Rows != 2 || !slices.Equal(tm.Data, []int64{1_000_000, 1_015_000}) {
+		t.Fatalf("rows %d, times %v", l.Rows, tm.Data)
+	}
+	if !slices.Contains(l.Notes, "2 rows skipped because their time could not be read") {
+		t.Fatalf("notes %v", l.Notes)
+	}
+	if l.DurationUs != 15000 {
+		t.Fatalf("duration %d", l.DurationUs)
+	}
+}
+
 func TestAnEmptyCSVIsALogWithNoRows(t *testing.T) {
 	t.Parallel()
 	l, err := Parse(Decoded{Index: 4, CSV: strings.NewReader(""), Headers: strings.NewReader(fakedecoder.Headers(alpha))})
