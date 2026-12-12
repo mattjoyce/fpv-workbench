@@ -693,3 +693,26 @@ func TestConfidenceComparesTheCorrelationBeforeRounding(t *testing.T) {
 		t.Fatalf("a roll under 0.9 before rounding gave %s", got)
 	}
 }
+
+func TestATimeColumnWithNoRowsIsNotReportedMissing(t *testing.T) {
+	t.Parallel()
+	flat := synthRadio(moving(1), 1_797_053_853_450, 5, true)
+	// Take the rows out of the clock column and leave the column in the log.
+	empty := flat
+	empty.Columns = slices.Clone(flat.Columns)
+	for i, c := range empty.Columns {
+		if c.Name == "time_ms" {
+			c.Data = nil
+			empty.Columns[i] = c
+		}
+	}
+	_, err := newPair(empty, synthBox(moving(1), 1, 0, 0, 5))
+	if err == nil || !strings.Contains(err.Error(), "time_ms column has no rows") || strings.Contains(err.Error(), "no time_ms column") {
+		t.Errorf("a clock column with no rows: %v", err)
+	}
+	gone := flat
+	gone.Columns = slices.DeleteFunc(slices.Clone(flat.Columns), func(c traces.Column) bool { return c.Name == "time_ms" })
+	if _, err = newPair(gone, synthBox(moving(1), 1, 0, 0, 5)); err == nil || !strings.Contains(err.Error(), "no time_ms column") {
+		t.Errorf("a missing clock column: %v", err)
+	}
+}

@@ -17,8 +17,11 @@ var (
 // zero, whether or not that row is kept, since placements count from row zero.
 func sticks(l traces.Log, clock string, names [axes]string, scale float64) (t []float64, v [axes][]float64, origin float64, err error) {
 	tc, ok := l.Column(clock)
-	if !ok || len(tc.Data) == 0 {
+	switch {
+	case !ok:
 		return nil, v, 0, fmt.Errorf("no %s column", clock)
+	case len(tc.Data) == 0:
+		return nil, v, 0, fmt.Errorf("the %s column has no rows", clock)
 	}
 	origin = float64(tc.Data[0]) / scale
 	var cols [axes]traces.Column
