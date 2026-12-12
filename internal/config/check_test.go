@@ -148,30 +148,64 @@ func TestBoundedGivesUp(t *testing.T) {
 	}
 }
 
-func TestCacheIsCreatedButNeverInsideTheDataRoot(t *testing.T) {
+func TestCacheIsCreated(t *testing.T) {
+	t.Parallel()
+	fresh := filepath.Join(t.TempDir(), "a", "b", "cache")
+	if err := checkCache(fresh); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(fresh)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("the probe file stayed behind: %v %v", left, err)
+	}
+}
+
+// The cache is compared with the data root by file identity, so a spelling the
+// strings do not match still counts: a symlink, a symlink to a place below it,
+// and a case difference on a case-insensitive disk.
+func TestCacheNeverResolvesIntoTheDataRoot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")
-	if err := os.Mkdir(data, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(data, "flights"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	fresh := filepath.Join(dir, "a", "b", "cache")
-	if err := checkCache(fresh, data); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(fresh); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(data, link); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{data, filepath.Join(data, "new"), filepath.Join(link, "new")} {
-		if err := checkCache(bad, data); err == nil || !strings.Contains(err.Error(), "inside the data root") {
-			t.Errorf("%s: %v", bad, err)
+	toData := filepath.Join(dir, "to-data")
+	toFlights := filepath.Join(dir, "to-flights")
+	for link, target := range map[string]string{toData: data, toFlights: filepath.Join(data, "flights")} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(data, "new")); err == nil {
-		t.Error("a refused cache was created in the data root")
+	bad := []string{data, filepath.Join(data, "new"), toData, filepath.Join(toData, "new", "deeper"), toFlights, filepath.Join(toFlights, "cache")}
+	if info, err := os.Stat(filepath.Join(dir, "DATA")); err == nil && os.SameFile(info, mustStat(t, data)) {
+		bad = append(bad, filepath.Join(dir, "DATA", "cachecase"))
 	}
+	for _, path := range bad {
+		if err := cacheInData(path, data); err == nil || !strings.Contains(err.Error(), "inside data_root") {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	for _, good := range []string{filepath.Join(dir, "cache"), filepath.Join(dir, "x", "y", "cache"), filepath.Join(dir, "data-cache")} {
+		if err := cacheInData(good, data); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+	if err := cacheInData(filepath.Join(dir, "cache"), filepath.Join(dir, "missing")); err != nil {
+		t.Errorf("a data root that is not there refused the cache: %v", err)
+	}
+	for _, path := range bad {
+		if _, err := os.Stat(filepath.Join(path, "heavy.lock")); err == nil {
+			t.Errorf("%s: the check created a file", path)
+		}
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
 }

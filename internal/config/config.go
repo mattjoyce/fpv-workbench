@@ -118,7 +118,50 @@ func Load(path string, flags map[string]string) (Config, error) {
 	if within(c.DataRoot, c.CacheDir) {
 		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
 	}
+	// Every command loads the config, so every command refuses a cache that only
+	// resolves into the data root: through a symlink, or by letter case.
+	if _, err := bounded("data root", func() (struct{}, error) { return struct{}{}, cacheInData(c.CacheDir, c.DataRoot) }); err != nil {
+		return Config{}, err
+	}
 	return c, nil
+}
+
+// cacheInData refuses a cache directory that is the data root or lies below it,
+// found by file identity and not by spelling. It walks up from the nearest
+// existing ancestor of the cache directory, after symlinks are resolved, and
+// compares each directory with the data root using os.SameFile. That sees a
+// symlink into the data root, and a path that differs from it only in letter
+// case on a case-insensitive disk. It creates nothing. A data root that is not
+// there holds nothing, so there is nothing to be inside.
+func cacheInData(cacheDir, dataRoot string) error {
+	root, err := os.Stat(dataRoot)
+	if err != nil {
+		return nil //nolint:nilerr // The data root check reports a missing root.
+	}
+	dir := filepath.Clean(cacheDir)
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	for {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
+			return fmt.Errorf("cache_dir %s is inside data_root %s (it resolves to %s); the cache is derived and must stay out of the evidence", cacheDir, dataRoot, dir)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }
 
 // typed reads every setting from the resolved tree, resolves file paths against

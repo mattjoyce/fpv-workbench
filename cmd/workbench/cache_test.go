@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,5 +49,32 @@ func TestCacheCommands(t *testing.T) {
 		if err = call(args...); err == nil {
 			t.Fatal(args)
 		}
+	}
+}
+
+// Every command loads the config, so every command refuses a cache that resolves
+// into the data root, and nothing is created there.
+func TestCacheInsideTheDataRootIsRefusedByEveryCommand(t *testing.T) {
+	clearMachineEnv(t)
+	dir := t.TempDir()
+	flights := filepath.Join(dir, "data", "flights")
+	if err := os.MkdirAll(flights, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "cache")
+	if err := os.Symlink(flights, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	writeFixture(t, path, "data_root: data\nanam_url: http://localhost\nlisten_address: localhost:8810\ncache_dir: cache\n")
+	for _, args := range [][]string{{"cache", "prune", "--all"}, {"cache", "show"}, {"extract", "none"}, {"config", "check"}} {
+		var out bytes.Buffer
+		err := run(append(args, "--config", path), &out, io.Discard)
+		if err == nil || exitCode(err) != 2 || !strings.Contains(err.Error()+out.String(), "inside data_root") {
+			t.Errorf("%v: %v (exit %d)\n%s", args, err, exitCode(err), &out)
+		}
+	}
+	if left, err := os.ReadDir(flights); err != nil || len(left) != 0 {
+		t.Fatalf("a refused cache left files in the data root: %v %v", left, err)
 	}
 }
