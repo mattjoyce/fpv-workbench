@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -251,14 +252,34 @@ func anamDaemon(ctx context.Context, cfg config.Dependencies, d time.Duration) C
 	case err != nil:
 		return Check{Name: name, Detail: "daemon up, " + err.Error()}
 	}
+	// The answer came back to a call that carried the token, so no text from it
+	// is printed unless it is a value the workbench knows: the subject only when
+	// it is ours, the version only in a version's shape.
+	version := daemonVersion(st.Version)
 	subject := st.Subject
 	if subject == "" {
 		subject = st.Person
 	}
 	if subject != Subject {
-		return Check{Name: name, Version: st.Version, Detail: fmt.Sprintf("daemon up, but it holds subject %q, not %q", subject, Subject)}
+		return Check{Name: name, Version: version, Detail: "daemon up, but its subject is not " + Subject}
 	}
-	return Check{Name: name, OK: true, Version: st.Version, Detail: fmt.Sprintf("answering, subject %s, W %d, daemon %s", subject, st.W, st.Version)}
+	shown := version
+	if shown == "" {
+		shown = "of an unrecognised version"
+	}
+	return Check{Name: name, OK: true, Version: version, Detail: fmt.Sprintf("answering, subject %s, W %d, daemon %s", Subject, st.W, shown)}
+}
+
+// versionShape is what a daemon version looks like, such as v0.840-1cfaf62.
+var versionShape = regexp.MustCompile(`^v[0-9][0-9A-Za-z.+-]{0,40}$`)
+
+// daemonVersion is the version the daemon gave, or "" when it does not look
+// like one and so may be anything the answer chose to echo.
+func daemonVersion(v string) string {
+	if versionShape.MatchString(v) {
+		return v
+	}
+	return ""
 }
 
 // late says a call ran out of the probe's deadline, rather than the longer

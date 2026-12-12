@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -161,6 +162,8 @@ type invented struct {
 	refuse bool
 	hang   bool // every call waits until the caller gives up
 	echo   bool // every /v1 call is a 503 whose body echoes the Authorization header
+	// reflect names /v1/status fields that echo the Authorization header.
+	reflect []string
 }
 
 func newInvented(t *testing.T) *invented {
@@ -187,7 +190,14 @@ func newInvented(t *testing.T) *invented {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 		case r.URL.Path == "/v1/status":
-			_ = json.NewEncoder(w).Encode(a.status)
+			answer := map[string]any{}
+			for k, v := range a.status {
+				answer[k] = v
+			}
+			for _, field := range a.reflect {
+				answer[field] = r.Header.Get("Authorization")
+			}
+			_ = json.NewEncoder(w).Encode(answer)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -298,6 +308,58 @@ func TestDoctorNeverPrintsAnEchoedToken(t *testing.T) {
 	}
 }
 
+// A /v1/status answer that echoes the request in its subject, person or
+// version never puts the token in the report: the subject is printed only when
+// it is ours, and the version only in a version's shape.
+func TestDoctorNeverPrintsAReflectedStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		fields []string
+		ok     bool
+		detail string
+	}{
+		{[]string{"subject"}, false, "daemon up, but its subject is not matt-fpv"},
+		{[]string{"subject", "person", "version"}, false, "daemon up, but its subject is not matt-fpv"},
+		{[]string{"version"}, true, "answering, subject matt-fpv, W 42, daemon of an unrecognised version"},
+	} {
+		m := newMachine(t)
+		m.anam.set(func(a *invented) {
+			a.reflect = tc.fields
+			if slices.Contains(tc.fields, "subject") {
+				delete(a.status, "person")
+			}
+		})
+		r := m.run(Options{})
+		c := check(t, r, "anam")
+		version := "v0-test"
+		if slices.Contains(tc.fields, "version") {
+			version = ""
+		}
+		if c.OK != tc.ok || c.Detail != tc.detail || c.Version != version {
+			t.Errorf("%v: %+v", tc.fields, c)
+		}
+		var text, doc strings.Builder
+		if err := r.Write(&text, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Write(&doc, true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text.String()+doc.String(), token) {
+			t.Errorf("%v: the report holds the token", tc.fields)
+		}
+	}
+	// A version in its shape is printed.
+	if v := daemonVersion("v0.840-1cfaf62"); v != "v0.840-1cfaf62" {
+		t.Fatal(v)
+	}
+	for _, bad := range []string{"", "Bearer abc", "v", "0.840", "v0.840 1cfaf62", "v1" + strings.Repeat("a", 41)} {
+		if v := daemonVersion(bad); v != "" {
+			t.Errorf("%q passed as %q", bad, v)
+		}
+	}
+}
+
 func TestDoctorTokenMissing(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
@@ -315,7 +377,7 @@ func TestDoctorChecksTheSubject(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
 	m.anam.set(func(a *invented) { a.status["subject"], a.status["person"] = "matt-health", "matt-health" })
-	if c := check(t, m.run(Options{}), "anam"); c.OK || !strings.Contains(c.Detail, `holds subject "matt-health", not "matt-fpv"`) {
+	if c := check(t, m.run(Options{}), "anam"); c.OK || c.Detail != "daemon up, but its subject is not matt-fpv" {
 		t.Fatal(c)
 	}
 	// An older daemon names the subject only as the person.
