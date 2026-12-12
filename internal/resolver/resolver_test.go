@@ -39,7 +39,8 @@ func TestEvidence(t *testing.T) {
 	}
 }
 
-func TestCache(t *testing.T) {
+// The job and its version are path components, so each is checked.
+func TestKeyPathChecksNames(t *testing.T) {
 	t.Parallel()
 	hash := strings.Repeat("AD", 32)
 	for _, tc := range []struct {
@@ -50,10 +51,9 @@ func TestCache(t *testing.T) {
 		{strings.Repeat("G0", 32), "decode", "1", false}, {hash, "../decode", "1", false}, {hash, "decode", "..", false},
 		{hash, "decode", "a/b", false}, {hash, "", "1", false}, {hash, "decode", "", false},
 	} {
-		got, err := Cache("cache", tc.hash, tc.job, tc.version)
-		want := filepath.Join("cache", strings.ToLower(tc.hash), tc.job, tc.version)
-		if (err == nil) != tc.valid || (tc.valid && got != want) {
-			t.Errorf("Cache(%+v) = %q, %v", tc, got, err)
+		got, err := Key{Source: tc.hash, Job: tc.job, Version: tc.version}.Path()
+		if (err == nil) != tc.valid || (tc.valid && !strings.HasPrefix(got, filepath.Join("v1", tc.job)+string(filepath.Separator))) {
+			t.Errorf("Key(%+v).Path() = %q, %v", tc, got, err)
 		}
 	}
 }

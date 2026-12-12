@@ -88,23 +88,6 @@ func validPart(s string) bool {
 	return component.MatchString(s) && !strings.HasSuffix(s, ".") && filepath.IsLocal(s)
 }
 
-// Cache returns the legacy unversioned path.
-func Cache(root, digest, job, version string) (string, error) {
-	digest, err := Digest(digest)
-	if err != nil {
-		return "", err
-	}
-	for _, part := range []string{job, version} {
-		if !validPart(part) {
-			return "", errors.New("invalid job name or version")
-		}
-	}
-	if root == "" {
-		return "", errors.New("empty cache root")
-	}
-	return filepath.Join(root, digest, job, version), nil
-}
-
 // Digest validates and normalizes a SHA256 content key.
 func Digest(digest string) (string, error) {
 	if len(digest) != 2*sha256.Size {
