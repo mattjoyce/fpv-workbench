@@ -150,7 +150,16 @@ The session reader takes an Anam session ID and returns its admitted facts, incl
 - Events: "use the events we have in anam, and suggest new if needed". The events already on Anam are the reference set the workbench matches and builds on; it proposes new ones when it finds them. A new kind is a written suggestion to Matt, never a facts line, since a type change needs his say.
 - Anam client: "reuse anam if possible". Prefer a public reader package exported from anam over a second client here; a small /v1 reader only if anam cannot export one. Rung 1.4 adds one condition. Import the export only if it is a leaf package (standard library only, no ledger or daemon code behind it) with tagged versions. Either way the workbench defines the reader interface where it is used, so the choice is one adapter. The live reader is rung 2.15.
 
+- Test data (review Q1): small derived oracles from real sessions (placements, events, counts, a few trimmed CSV rows) may live in `testdata/`. Raw evidence, photos and GPS never do. Tests that need the full data skip without the data root. The gate fails on coordinate-shaped numbers under `testdata/`.
+- Branch protection: the `quality / gate` check binds admins too. Work reaches `main` through a pull request per rung, merged when CI is green.
+- A combined blackbox file (such as `btfl_all.bbl`) is found by content. Logs whose sha256 matches logs already in the session are noted as duplicates and not decoded twice. The file name is never the test.
+- `radio_bbl_match.py` in fpv is marked deprecated, pointing at `workbench align`, once 3.1 matches. It is deleted after a few real sessions go through `workbench align` without surprises.
+- Measured facts (review Q2): `workbench propose` takes over the blackbox, radio log and recording types from `anam_measure.py` at rung 3.3. `anam_measure.py` keeps weather and configs. `anam_submit.py` stays the only writer to Anam.
+- Mentoring luminaries (review Q5): Hickey x Armstrong on every rung, plus one extra pair where the rung's seam calls for it. Rung 3.3 adds Brooker x Helland.
+- Event ids (review Q3): existing ids stay. A new event's id is `event:<date>-<log 12 hex>-<offset ms>`, from evidence only, and the pack is a field, so a corrected pack is an ordinary supersession. Anam's definition allows it (`^event:[a-z0-9][a-z0-9-]*$`, read live at W 453).
+- Review gate (review Q4): measured facts and events marked `inferred: true` go to Anam as they surface, and Matt corrects by supersession. His OK is needed first only for a new event kind, a retraction, or a judged title or summary in his name.
+- Anam on the Mac: the reader token lives at `~/.config/secrets/anam_fpv/reader.token`, and agents here may read the live daemon.
+
 ## Open
 
-- Review gate, as a rule: do proposed events and titles wait for Matt's OK each session, or go straight to Anam and get corrected later? The answer above covers what to propose, not when it is submitted. Recommended in the review (Q4).
-- Questions from the 1.4 review for Matt. Test data in the public repo (Q1, before 2.1), who produces the measured facts (Q2, before 3.3), the form of new event ids (Q3, before 4.2), mentoring luminaries (Q5).
+- A placement's residual. Anam's flight and recording types have no number field for it, only `timing.basis` and a free-text `timing.note`. Rung 3.3 decides how a residual travels, and a new field is a definition change that needs Matt's say.
