@@ -118,6 +118,27 @@ func TestNothingToFitFallsBackToTheFirstRow(t *testing.T) {
 	}
 }
 
+func TestARadioLogOfAnotherFlightFitsNothingAndSaysSo(t *testing.T) {
+	t.Parallel()
+	// The radio log and the blackbox log are of different flights.
+	rl := synthRadio(moving(1), 1_797_053_853_450, 30, true)
+	bl := synthBox(moving(7), 1, 0.04, 80, 30)
+	in := input{radios: []*radio{radioOf("r.csv", rl)}, boxes: []*box{boxOf("b.bbl", true, bl)}}
+	pl := place(t, compute(in), in, 0)
+	if pl.Method != MethodFirstRow || pl.Confidence != Low {
+		t.Fatalf("%+v", pl)
+	}
+	var weak int
+	for _, n := range pl.Notes {
+		if strings.Contains(n, "does not place the log") || strings.Contains(n, "do not place the log") {
+			weak++
+		}
+	}
+	if weak != 2 {
+		t.Errorf("notes %v", pl.Notes)
+	}
+}
+
 func TestAFlatLogJoinsThePackItsPowerOnIsNear(t *testing.T) {
 	t.Parallel()
 	// Two packs, and a still arm between flights of the second.

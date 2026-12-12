@@ -224,7 +224,9 @@ type arm struct {
 	// thr is the throttle fit and sticks the stick fit, when they place the log.
 	thr, stk     *fit
 	thrOK, stkOK bool
-	pack         int // index into the packs, -1 for none
+	// weak says why a fit did not place the log, when one was tried.
+	weak []string
+	pack int // index into the packs, -1 for none
 }
 
 // startMs is the first frame on the radio clock for a fit.
@@ -332,13 +334,21 @@ func compute(in input) outcome {
 // fits tries the two fits that can place a log on their own.
 func (a *arm) fits() {
 	if a.p.moving[throttle] {
-		if f, ok := a.p.search([]int{throttle}); ok && f.score >= minThrottleCorr {
+		f, ok := a.p.search([]int{throttle})
+		switch {
+		case ok && f.score >= minThrottleCorr:
 			a.thr, a.thrOK = &f, true
+		case ok:
+			a.weak = append(a.weak, fmt.Sprintf("the throttle moved but its best fit correlates at %.2f, under %.2f, so it does not place the log", f.score, minThrottleCorr))
 		}
 	}
 	if a.p.moving[roll] || a.p.moving[pitch] || a.p.moving[yaw] {
-		if f, ok := a.p.search([]int{roll, pitch, yaw}); ok && f.score >= minStickCorr {
+		f, ok := a.p.search([]int{roll, pitch, yaw})
+		switch {
+		case ok && f.score >= minStickCorr:
 			a.stk, a.stkOK = &f, true
+		case ok:
+			a.weak = append(a.weak, fmt.Sprintf("the sticks that moved fit at %.2f, under %.2f, so they do not place the log", f.score, minStickCorr))
 		}
 	}
 }
@@ -440,6 +450,7 @@ func (in input) place(a *arm, packs []*pack) Placement {
 	pk := packs[a.pack]
 	pl := Placement{Schema: PlacementSchema, Kind: "blackbox", File: a.box.file, SHA256: a.box.sha, Log: a.box.index,
 		RadioFile: a.radio.file, Pack: a.pack + 1, Notes: []string{}}
+	pl.Notes = append(pl.Notes, a.weak...)
 	var shiftFit fit
 	var axesFitted []int
 	switch {
