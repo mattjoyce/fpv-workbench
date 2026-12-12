@@ -52,18 +52,24 @@ func TestTimeoutKillsGroup(t *testing.T) {
 	}
 }
 
-// A tool that a signal ended was killed from outside, by the out-of-memory
-// killer for one, so the input is not to blame. A tool that exits with an error
-// is the input's.
+// A tool ended by SIGKILL, SIGTERM or SIGHUP was killed from outside, by the
+// out-of-memory killer for one, so the input is not to blame. A tool that
+// crashed, or that exits with an error, failed on its input.
 func TestSignalledToolIsRetryable(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		script    string
 		retryable bool
 	}{
-		"killed":       {"kill -KILL $$", true},
-		"terminated":   {"kill -TERM $$", true},
-		"exits failed": {"exit 3", false},
+		"killed":          {"kill -KILL $$", true},
+		"terminated":      {"kill -TERM $$", true},
+		"hung up":         {"kill -HUP $$", true},
+		"segfault":        {"kill -SEGV $$", false},
+		"bus error":       {"kill -BUS $$", false},
+		"aborted":         {"kill -ABRT $$", false},
+		"float exception": {"kill -FPE $$", false},
+		"illegal op":      {"kill -ILL $$", false},
+		"exits failed":    {"exit 3", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
