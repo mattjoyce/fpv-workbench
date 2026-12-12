@@ -458,6 +458,44 @@ func TestStatusWithAnUnreadableOutput(t *testing.T) {
 	}
 }
 
+// An entry an older version wrote has no output digest: status says so and
+// how to rebuild it, and keeps "damaged" for an output that does not match.
+func TestStatusNamesAnOlderCacheEntry(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	dir, err := extract.KeyFor(extract.RadioJob, sum(radio), "").Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(w.cfg.CacheDir, dir, "manifest.json")
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	delete(m, "output_bytes")
+	delete(m, "output_sha256")
+	if data, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := w.status(Options{})
+	f := file(t, r, "RadioLogs/Model-2026-01-02-100000.csv")
+	if f.Extracted.State != No || f.Extracted.Reason != "older cache entry has no output digest; run extract to rebuild" || !f.Extracted.RetryMayHelp {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if r.ExitCode() != 0 {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}
+
 // An empty cache directory is an empty cache, and status leaves it as it was:
 // it writes no marker, so looking never claims a directory for cache prune.
 func TestStatusLeavesAnEmptyCacheAlone(t *testing.T) {

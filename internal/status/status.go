@@ -400,12 +400,14 @@ func markExtracted(files []File, hashErrs map[string]error, read outcome[extract
 
 // lookup reads one cached result and checks its output, as extract does before
 // it reuses one. A missing or damaged entry, or one whose output is gone or
-// altered, is not extracted: the next extract derives it. An entry the cache
-// could not read, its manifest or its output, is unknown, and unread says so,
+// altered, or an older entry whose output cannot be checked, is not extracted:
+// the next extract derives it. An entry the cache could not read, its manifest or its output, is unknown, and unread says so,
 // since the cache is then a dependency that failed.
 func lookup(store *jobs.Reader, key resolver.Key) (m Mark, unread bool) {
 	got, err := store.Verify(key)
 	switch {
+	case errors.Is(err, jobs.ErrNoOutputDigest):
+		return Mark{State: No, Reason: "older cache entry has no output digest; run extract to rebuild", RetryMayHelp: true}, false
 	// A damaged entry before a missing one: an output that is gone is both.
 	case errors.Is(err, jobs.ErrDamaged):
 		return Mark{State: No, Reason: "the cache entry is damaged; extract derives it again", RetryMayHelp: true}, false

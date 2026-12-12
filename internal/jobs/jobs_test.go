@@ -913,3 +913,28 @@ func TestVerifyKeepsAFilesystemFailure(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A manifest an older version wrote records no output digest. Its output cannot
+// be checked, so it is derived again, and the error says why.
+func TestVerifyNamesAnOlderManifest(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(Manifest{Key: j.Key, Result: "ok"})
+	if err := s.root.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := r.Verify(j.Key); !errors.Is(err, ErrNoOutputDigest) || !errors.Is(err, ErrDamaged) {
+		t.Fatalf("%v", err)
+	}
+}

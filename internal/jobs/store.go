@@ -287,6 +287,11 @@ func normalized(k resolver.Key) string {
 	return p
 }
 
+// ErrNoOutputDigest means an ok manifest records no output size and digest, as
+// those an older version wrote do. Its output cannot be checked, so the entry
+// is damaged and derived again; the error matches ErrDamaged too.
+var ErrNoOutputDigest = errors.New("the manifest records no output digest")
+
 // verified checks that an ok result's output is the file the manifest describes.
 // It reads the output once. A failed result has no output. An output that is
 // gone, or not the one recorded, is ErrDamaged. An output the filesystem fails
@@ -295,6 +300,9 @@ func normalized(k resolver.Key) string {
 func (s *Store) verified(k resolver.Key, m Manifest) error {
 	if m.Result != "ok" {
 		return nil
+	}
+	if m.OutputSHA256 == "" {
+		return fmt.Errorf("%w: %w", ErrDamaged, ErrNoOutputDigest)
 	}
 	path, err := k.Path()
 	if err != nil {
