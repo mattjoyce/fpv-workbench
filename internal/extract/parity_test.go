@@ -72,7 +72,7 @@ func TestParityWithTheMeasuredAnalysis(t *testing.T) {
 	defer func() { _ = oracle.Close() }()
 	cfg.CacheDir = t.TempDir()
 
-	report := Run(context.Background(), cfg, paritySession, Options{Version: "test"})
+	report := Run(context.Background(), cfg, paritySession, Options{Version: "test", WithoutVideo: true})
 	if report.ExitCode() != 0 {
 		t.Fatalf("exit %d: %s", report.ExitCode(), mustJSON(t, report))
 	}

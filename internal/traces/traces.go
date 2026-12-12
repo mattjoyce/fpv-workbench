@@ -33,6 +33,8 @@ const Missing = math.MinInt32
 const (
 	KindBlackbox = "blackbox"
 	KindRadio    = "radio"
+	// KindVideo is one clip's camera motion, a sample for each pair of frames.
+	KindVideo = "video"
 )
 
 // maxRows bounds what a reader will allocate for one log.

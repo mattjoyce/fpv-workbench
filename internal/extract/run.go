@@ -11,12 +11,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 // maxRadio bounds a radio log, which is parsed in memory. A real one is tens of
@@ -115,6 +117,37 @@ func (e *extractor) decode(ctx context.Context, rel string, st *staged, out *os.
 		return err
 	}
 	return traces.Write(out, file)
+}
+
+// measure copies the staged clip into the job's work directory, checks its
+// digest, and measures the camera's motion in it there, one frame at a time
+// through ffmpeg, which runs under the job's supervision and is killed with it.
+// The clip is never read whole into memory. The staged copy is the workbench's
+// own, so a failure to read it is transient.
+func (e *extractor) measure(ctx context.Context, rel string, st *staged, out *os.File) (err error) {
+	work, err := e.workDir()
+	if err != nil {
+		return jobs.Transient(err)
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
+	name := filepath.Join(work, "clip"+strings.ToLower(filepath.Ext(rel)))
+	dst, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Inside the job's own work directory.
+	if err != nil {
+		return jobs.Transient(err)
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(dst, h), st.reader())
+	if err = errors.Join(err, dst.Close()); err != nil {
+		return jobs.Transient(fmt.Errorf("copying %s: %w", rel, err))
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != st.digest {
+		return jobs.Transient(digestMismatch(rel, got, st.digest))
+	}
+	s, err := video.Measure(ctx, video.Tools{FFmpeg: e.ffmpeg, FFprobe: e.ffprobe}, name)
+	if err != nil {
+		return err
+	}
+	return traces.Write(out, s.File())
 }
 
 // parseRadio reads a staged radio log and writes its traces. A radio log is

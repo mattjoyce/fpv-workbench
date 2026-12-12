@@ -76,6 +76,9 @@ type box struct {
 	log       traces.Log
 	single    bool // its file holds only this log
 	duration  float64
+	// gyro is the log's turning, for placing a clip, and gyroErr why there is none.
+	gyro    gyro
+	gyroErr error
 }
 
 type boxKey struct {

@@ -1,0 +1,99 @@
+package dsp
+
+import (
+	"math"
+	"math/cmplx"
+	"math/rand/v2"
+	"testing"
+)
+
+func naiveDFT(x []complex128) []complex128 {
+	n := len(x)
+	out := make([]complex128, n)
+	for k := range out {
+		for j, v := range x {
+			out[k] += v * cmplx.Exp(complex(0, -2*math.Pi*float64(j*k)/float64(n)))
+		}
+	}
+	return out
+}
+
+func randomSignal(n int, seed uint64) []complex128 {
+	r := rand.New(rand.NewPCG(seed, 1))
+	x := make([]complex128, n)
+	for i := range x {
+		x[i] = complex(r.NormFloat64(), r.NormFloat64())
+	}
+	return x
+}
+
+func TestTransformMatchesTheDefinition(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{1, 2, 8, 64} {
+		x := randomSignal(n, uint64(n))
+		want := naiveDFT(x)
+		got := append([]complex128(nil), x...)
+		NewPlan(n).Transform(got, false)
+		for i := range want {
+			if cmplx.Abs(got[i]-want[i]) > 1e-9 {
+				t.Fatalf("n=%d bin %d: %v, want %v", n, i, got[i], want[i])
+			}
+		}
+	}
+}
+
+func TestInverseUndoesTheTransform(t *testing.T) {
+	t.Parallel()
+	x := randomSignal(1024, 7)
+	y := append([]complex128(nil), x...)
+	p := NewPlan(1024)
+	p.Transform(y, false)
+	p.Transform(y, true)
+	for i := range x {
+		if cmplx.Abs(x[i]-y[i]) > 1e-9 {
+			t.Fatalf("sample %d: %v, want %v", i, y[i], x[i])
+		}
+	}
+}
+
+func TestTheTwoDimensionalTransformIsInvertibleAndSeparable(t *testing.T) {
+	t.Parallel()
+	const rows, cols = 8, 16
+	x := randomSignal(rows*cols, 3)
+	y := append([]complex128(nil), x...)
+	p := NewPlan2D(rows, cols)
+	p.Transform(y, false)
+	// A transform of rows then columns has its zero frequency at the sum.
+	var sum complex128
+	for _, v := range x {
+		sum += v
+	}
+	if cmplx.Abs(y[0]-sum) > 1e-9 {
+		t.Errorf("DC %v, want %v", y[0], sum)
+	}
+	p.Transform(y, true)
+	for i := range x {
+		if cmplx.Abs(x[i]-y[i]) > 1e-9 {
+			t.Fatalf("sample %d: %v, want %v", i, y[i], x[i])
+		}
+	}
+}
+
+func TestNextPow2(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[int]int{-3: 1, 0: 1, 1: 1, 2: 2, 3: 4, 1000: 1024, 1024: 1024, 1025: 2048} {
+		if got := NextPow2(in); got != want {
+			t.Errorf("NextPow2(%d) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestAPlanRefusesALengthThatIsNotAPowerOfTwo(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("NewPlan(12) did not panic")
+		}
+	}()
+	NewPlan(12)
+}
