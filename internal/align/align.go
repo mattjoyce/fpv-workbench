@@ -26,8 +26,12 @@ import (
 // ReportSchema names the align report in the CLI contract.
 const ReportSchema = "workbench.align/1"
 
-// PlacementSchema names the placement value in the contract.
-const PlacementSchema = "workbench.placement/1"
+// PlacementSchema names the placement value in the contract. Version 2 added
+// offset_ms and uncertainty_ms, and moved the residual of the sticks out of
+// residual_us, which now holds the throttle's only, into sticks_residual_us. A
+// reader of version 1 would have taken a sticks residual for a throttle one, so
+// the change is not one a reader can ignore.
+const PlacementSchema = "workbench.placement/2"
 
 // The job names of the results.
 const (
@@ -57,21 +61,32 @@ type Placement struct {
 	RadioFile string `json:"radio_file"`
 	// Start is the log's first frame on the radio clock, and PowerOn the FC's
 	// power-on, which is Start less the first frame's time since power-on. The
-	// Ms fields are the same instants as milliseconds with the radio's wall clock
-	// read as UTC, as the radio traces have it. The strings carry the zone when
-	// the session file gives it.
+	// Ms fields are the same instants as milliseconds of the radio's local wall
+	// clock, read as if it were UTC, as the radio traces have it; they are not
+	// UTC. The strings carry the zone when the session file gives it.
 	Start     string `json:"start"`
 	StartMs   int64  `json:"start_ms"`
 	PowerOn   string `json:"power_on"`
 	PowerOnMs int64  `json:"power_on_ms"`
+	// OffsetMs is Start less the first row of the radio log it was paired with,
+	// the reference of the placement. It is the offset analysis.placement carries.
+	OffsetMs int64 `json:"offset_ms"`
+	// UncertaintyMs bounds how far Start may be from the log's true first frame,
+	// in whole milliseconds rounded up, by the method's own reckoning. It is
+	// absent when unknown, as for a first-row placement.
+	UncertaintyMs *int64 `json:"uncertainty_ms,omitempty"`
 	// Method says what placed it.
 	Method string `json:"method"`
-	// Correlation and ResidualUs are the evidence of the method: Pearson's
-	// correlation and the RMS difference in microseconds of pulse width, of the
-	// throttle for a throttle fit and of the sticks that moved otherwise. They are
-	// null when nothing moved.
-	Correlation *float64 `json:"correlation"`
-	ResidualUs  *float64 `json:"residual_us"`
+	// Correlation is Pearson's correlation of the fitted sticks at the placement:
+	// the throttle for a throttle fit, the mean over the sticks that moved
+	// otherwise, and null when nothing moved. ResidualUs is the RMS difference of
+	// the throttle in microseconds of pulse width, set for a throttle fit only.
+	// SticksResidualUs is the same over the sticks that moved, for the other
+	// methods. They keep full precision; the fixed scale Anam wants is applied
+	// when a placement becomes a fact (rung 3.3).
+	Correlation      *float64 `json:"correlation"`
+	ResidualUs       *float64 `json:"residual_us,omitempty"`
+	SticksResidualUs *float64 `json:"sticks_residual_us,omitempty"`
 	// CrossChecks compare all four sticks at the placement.
 	CrossChecks []Agreement `json:"cross_checks"`
 	Confidence  string      `json:"confidence"`

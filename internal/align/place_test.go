@@ -1,6 +1,8 @@
 package align
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -412,5 +414,84 @@ func TestNaturalCompareReadsDigitRunsAsNumbers(t *testing.T) {
 	}
 	if naturalCompare("a1", "a1") != 0 || naturalCompare("a01", "a1") == 0 {
 		t.Error("equal numbers with other spellings must still order")
+	}
+}
+
+// fields reads a placement's JSON as a map of its top-level fields.
+func fields(t *testing.T, pl Placement) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestAPlacementCarriesItsOffsetUncertaintyAndTheRightResidual(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1), turtle(2), moving(3)}, 12, []int{3})
+	o := compute(in)
+	if PlacementSchema != "workbench.placement/2" {
+		t.Fatal(PlacementSchema)
+	}
+
+	thr := place(t, o, in, 0)
+	if thr.Method != MethodThrottle || thr.OffsetMs != thr.StartMs-in.radios[0].startMs || thr.OffsetMs != 40 {
+		t.Errorf("throttle offset %d, start %d", thr.OffsetMs, thr.StartMs)
+	}
+	if thr.UncertaintyMs == nil || *thr.UncertaintyMs != 10 || thr.ResidualUs == nil || thr.SticksResidualUs != nil {
+		t.Errorf("throttle %v %v %v", thr.UncertaintyMs, thr.ResidualUs, thr.SticksResidualUs)
+	}
+
+	// The turtle is placed by the pack: its uncertainty is the pack's spread,
+	// the step, and the gap to its own stick fit, and its residual is the sticks'.
+	turtle := place(t, o, in, 1)
+	m := fields(t, turtle)
+	if _, ok := m["residual_us"]; ok || turtle.SticksResidualUs == nil || turtle.ResidualUs != nil {
+		t.Errorf("a sticks residual is called a throttle one: %s", m["residual_us"])
+	}
+	var gap int64
+	for _, n := range turtle.Notes {
+		if _, err := fmt.Sscanf(n, "the stick fit agrees with the pack's power-on to %d ms", &gap); err == nil {
+			break
+		}
+	}
+	want := o.packs.List[0].SpreadMs + 10 + gap
+	if turtle.Method != MethodPackPowerOn || turtle.UncertaintyMs == nil || *turtle.UncertaintyMs != want {
+		t.Errorf("pack power-on uncertainty %v, want %d (spread %d, gap %d)", turtle.UncertaintyMs, want, o.packs.List[0].SpreadMs, gap)
+	}
+	if turtle.OffsetMs != turtle.StartMs-in.radios[1].startMs {
+		t.Errorf("turtle offset %d", turtle.OffsetMs)
+	}
+
+	// Nothing to fit: the uncertainty is unknown and absent.
+	in, _ = world([]flight{still()}, 12, []int{1})
+	first := place(t, compute(in), in, 0)
+	m = fields(t, first)
+	for _, k := range []string{"uncertainty_ms", "residual_us", "sticks_residual_us"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("a first-row placement has %s", k)
+		}
+	}
+	if string(m["offset_ms"]) != "0" || first.Method != MethodFirstRow {
+		t.Errorf("first row offset %s", m["offset_ms"])
+	}
+}
+
+func TestThePlacementsEvidenceKeepsFullPrecision(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1)}, 12, []int{1})
+	pl := place(t, compute(in), in, 0)
+	// The cross-checks are rounded for reading. The placement's own evidence is
+	// not: Anam's fixed scale is applied when it becomes a fact.
+	if *pl.Correlation == round(*pl.Correlation, 4) || *pl.ResidualUs == round(*pl.ResidualUs, 1) {
+		t.Errorf("correlation %v and residual %v look rounded", *pl.Correlation, *pl.ResidualUs)
+	}
+	if c := pl.CrossChecks[3]; math.Abs(*c.Corr-*pl.Correlation) > 0.00005 || math.Abs(c.RMSUs-*pl.ResidualUs) > 0.05 {
+		t.Errorf("cross-check %v %v against %v %v", *c.Corr, c.RMSUs, *pl.Correlation, *pl.ResidualUs)
 	}
 }

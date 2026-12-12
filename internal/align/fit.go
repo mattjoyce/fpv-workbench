@@ -215,6 +215,10 @@ type Agreement struct {
 	MaxUs    float64  `json:"max_us"`
 	// Moves says whether the radio stick moved during the overlap.
 	Moves bool `json:"moves"`
+
+	// corr and meanSq are the correlation and the mean squared difference before
+	// rounding, for the placement's own evidence.
+	corr, meanSq float64
 }
 
 // check compares every stick at the fitted shift.
@@ -227,6 +231,7 @@ func (p *pair) check(f fit) []Agreement {
 		ag := Agreement{Axis: axisNames[a], Moves: std(x) >= stickMoves}
 		// A stick that did not move has only noise to correlate and no line to fit.
 		if c := corr(x, y); ag.Moves && !math.IsNaN(c) {
+			ag.corr = c
 			c = round(c, 4)
 			ag.Corr = &c
 		}
@@ -238,7 +243,8 @@ func (p *pair) check(f fit) []Agreement {
 			worst = max(worst, math.Abs(res[i]))
 		}
 		if len(x) > 0 {
-			ag.RMSUs = round(math.Sqrt(sq/float64(len(x))), 1)
+			ag.meanSq = sq / float64(len(x))
+			ag.RMSUs = round(math.Sqrt(ag.meanSq), 1)
 			ag.MaxUs = round(worst, 1)
 		}
 		if sx := std(x); ag.Moves {

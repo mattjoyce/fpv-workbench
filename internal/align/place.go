@@ -384,6 +384,18 @@ func meanMs(v []int64) int64 {
 	return int64(math.Round(s / float64(len(v))))
 }
 
+// spreadMs is how far apart the fits that gave the power-on put it.
+func (p *pack) spreadMs() int64 {
+	v := p.throttle
+	if p.from == MethodSticks {
+		v = p.sticks
+	}
+	if len(v) < 2 {
+		return 0
+	}
+	return slices.Max(v) - slices.Min(v)
+}
+
 func (p *pack) settle() {
 	switch {
 	case len(p.throttle) > 0:
@@ -570,6 +582,7 @@ func (in input) place(a *arm, packs []*pack) Placement {
 	pl.Notes = append(pl.Notes, a.weak...)
 	var shiftFit fit
 	var axesFitted []int
+	var gap int64 // from the stick fit to the pack's power-on, when both are known
 	switch {
 	case a.thrOK:
 		pl.Method, shiftFit, axesFitted = MethodThrottle, *a.thr, []int{throttle}
@@ -579,7 +592,7 @@ func (in input) place(a *arm, packs []*pack) Placement {
 		pl.StartMs = pk.powerOn + a.t0Ms()
 		shiftFit = fit{shift: float64(pl.StartMs-a.radio.startMs) / 1000}
 		if a.stkOK {
-			if gap := abs(a.startMs(*a.stk) - pl.StartMs); gap > crossCheckMs {
+			if gap = abs(a.startMs(*a.stk) - pl.StartMs); gap > crossCheckMs {
 				// A sound stick fit that the pack's clock does not explain is the
 				// better evidence, and the disagreement is worth saying.
 				pl.Method, shiftFit, axesFitted = MethodSticks, *a.stk, movingSticks(a.p)
@@ -598,13 +611,21 @@ func (in input) place(a *arm, packs []*pack) Placement {
 		pl.Notes = append(pl.Notes, "nothing to fit and no pack power-on, so the first frame is taken as the radio log's first row")
 	}
 	pl.PowerOnMs = pl.StartMs - a.t0Ms()
+	pl.OffsetMs = pl.StartMs - a.radio.startMs
+	pl.UncertaintyMs = uncertainty(pl.Method, pk, gap)
 	pl.Start = clock(pl.StartMs, in.offset)
 	pl.PowerOn = clock(pl.PowerOnMs, in.offset)
 	pl.CrossChecks = a.p.check(shiftFit)
 	if len(axesFitted) == 0 && pl.Method == MethodPackPowerOn {
 		axesFitted = movingSticks(a.p)
 	}
-	pl.Correlation, pl.ResidualUs = fitStats(pl.CrossChecks, axesFitted)
+	corr, rms := fitStats(pl.CrossChecks, axesFitted)
+	pl.Correlation = corr
+	if pl.Method == MethodThrottle {
+		pl.ResidualUs = rms
+	} else {
+		pl.SticksResidualUs = rms
+	}
 	pl.Confidence = confidence(pl, pk, a)
 	if in.named(len(packs)) {
 		pl.Battery = in.names[in.order[a.pack]-1]
@@ -624,25 +645,46 @@ func movingSticks(p *pair) []int {
 
 // fitStats reads the evidence for a placement off its cross-checks: the
 // correlation of the throttle for a throttle fit, the mean over the moving
-// sticks otherwise, and the RMS difference over the same sticks.
+// sticks otherwise, and the RMS difference over the same sticks. It works on the
+// unrounded values, so the placement keeps full precision.
 func fitStats(checks []Agreement, on []int) (corr, rms *float64) {
 	var cs, rs []float64
 	for _, a := range on {
 		c := checks[a] // the checks are in the order of the axes
 		if c.Corr != nil {
-			cs = append(cs, *c.Corr)
+			cs = append(cs, c.corr)
 		}
-		rs = append(rs, c.RMSUs*c.RMSUs)
+		rs = append(rs, c.meanSq)
 	}
 	if len(cs) > 0 {
-		v := round(mean(cs), 4)
+		v := mean(cs) + 0 // + 0 turns a negative zero, which JSON writes as "-0", into zero
 		corr = &v
 	}
 	if len(rs) > 0 {
-		v := round(math.Sqrt(mean(rs)), 1)
+		v := math.Sqrt(mean(rs))
 		rms = &v
 	}
 	return corr, rms
+}
+
+// searchStepMs is the step of the search, which bounds every fitted placement.
+const searchStepMs = 10
+
+// uncertainty bounds a placement's start, in milliseconds rounded up. A fit is
+// good to the search step. A pack's power-on is good to the spread of the fits
+// that gave it, plus the step of those fits, plus how far this log's own stick
+// fit is from it when there is one. A first row is unknown.
+func uncertainty(method string, pk *pack, gap int64) *int64 {
+	var u int64
+	switch method {
+	case MethodThrottle, MethodSticks:
+		u = searchStepMs
+	case MethodPackPowerOn:
+		u = pk.spreadMs() + searchStepMs + gap
+	default:
+		return nil
+	}
+	return &u
 }
 
 // round rounds to a number of decimal places. It never returns a negative zero,
@@ -776,13 +818,7 @@ func (in input) describePacks(packs []*pack, arms []*arm) Packs {
 		if proposed && out.Status == "named" {
 			pk.Battery = in.names[in.order[i]-1]
 		}
-		v := p.throttle
-		if len(v) == 0 {
-			v = p.sticks
-		}
-		if len(v) > 1 {
-			pk.SpreadMs = slices.Max(v) - slices.Min(v)
-		}
+		pk.SpreadMs = p.spreadMs()
 		for _, ai := range p.arms {
 			pk.Arms = append(pk.Arms, ArmRef{File: arms[ai].box.file, Log: arms[ai].box.index})
 		}
