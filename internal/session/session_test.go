@@ -206,3 +206,48 @@ func TestManifestEntryWithoutAFile(t *testing.T) {
 		t.Fatal(f.Evidence(), err)
 	}
 }
+
+// Dotfiles and dot directories are not evidence, so they are not listed and an
+// entry in a manifest for one is missing evidence.
+func TestInventorySkipsDotfiles(t *testing.T) {
+	t.Parallel()
+	root := writeFolder(t, map[string]string{
+		"clip.mp4":          "video",
+		".DS_Store":         "junk",
+		"group/._clip.mp4":  "junk",
+		".hidden/inner.txt": "junk",
+	})
+	f, err := ReadFolder(root, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range f.Evidence() {
+		names = append(names, e.Path)
+	}
+	if !slices.Equal(names, []string{"flights/example/evidence/clip.mp4"}) {
+		t.Fatalf("inventory holds %v", names)
+	}
+	digest := strings.Repeat("a", 64)
+	bad := writeFolder(t, map[string]string{".DS_Store": "junk", "SHA256SUMS": digest + "  .DS_Store\n"})
+	if _, err = ReadFolder(bad, "example"); err == nil {
+		t.Fatal("a manifest entry for a dotfile was accepted")
+	}
+}
+
+// Evidence is regular files. A symlink, even one to a regular file, is refused.
+func TestSymlinkedEvidenceIsRefused(t *testing.T) {
+	t.Parallel()
+	outside := filepath.Join(t.TempDir(), "real.txt")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, files := range map[string]map[string]string{
+		"file":      {"clip.mp4": "->" + outside},
+		"directory": {"group/real.txt": "x", "link": "->" + filepath.Dir(outside)},
+	} {
+		if _, err := ReadFolder(writeFolder(t, files), "example"); err == nil {
+			t.Errorf("%s: a symlink in the evidence was accepted", name)
+		}
+	}
+}
