@@ -126,6 +126,9 @@ type fit struct {
 	score float64
 	// overlap is the number of radio rows inside the blackbox log at this shift.
 	overlap int
+	// runnerUp is the score of the best other peak, more than 100 ms away, and
+	// minus infinity when there is none.
+	runnerUp float64
 }
 
 // span is the radio rows inside the blackbox log when its first frame is at
@@ -144,29 +147,64 @@ func (p *pair) sample(axis, lo, hi int, shift float64) []float64 {
 }
 
 // search tries every shift within three seconds of "first frame is first row"
-// and keeps the best. Of shifts that score the same it keeps the one nearest
-// zero, so a tie never depends on the order of the search, and the fit stays
-// at "first frame is first row" when the data cannot tell the shifts apart. A shift is scored on the given axes. The throttle is
+// and keeps the best. A shift is scored on the given axes. The throttle is
 // scored as the legacy matcher did, by correlation, or by mean absolute
 // difference when one side is constant. The other sticks are scored by the mean
 // correlation of those that move on both sides, since a stick that does not move
-// says nothing. It returns false when no shift has enough overlap to score.
+// says nothing. Of shifts that score the same it keeps the one nearest zero, so
+// a tie never depends on the order of the search, and the fit stays at "first
+// frame is first row" when the data cannot tell the shifts apart. The fit also
+// carries the best other peak, more than peakSeparation from it, so the caller
+// can tell a fit that stands out from one of several alike. It returns false
+// when no shift has enough overlap to score.
 func (p *pair) search(on []int) (fit, bool) {
-	best := fit{score: math.Inf(-1)}
+	best := fit{score: math.Inf(-1), runnerUp: math.Inf(-1)}
 	found := false
 	steps := int(math.Round(2*searchSpan/searchStep)) + 1
+	scores := make([]float64, steps)
+	at := -1
 	for i := range steps {
+		scores[i] = math.NaN()
 		d := -searchSpan + float64(float64(i)*searchStep)
 		lo, hi := p.span(d)
 		if hi-lo < minOverlap {
 			continue
 		}
 		score, ok := p.score(on, lo, hi, d)
-		if ok && (score > best.score || score == best.score && math.Abs(d) < math.Abs(best.shift)) {
-			best, found = fit{shift: d, score: score, overlap: hi - lo}, true
+		if !ok {
+			continue
+		}
+		scores[i] = score
+		if score > best.score || score == best.score && math.Abs(d) < math.Abs(best.shift) {
+			best, found, at = fit{shift: d, score: score, overlap: hi - lo}, true, i
 		}
 	}
+	if found {
+		best.runnerUp = runnerUp(scores, at)
+	}
 	return best, found
+}
+
+// peakSeparation is how far, in steps of the search, another peak must be from
+// the best to count as another candidate rather than the shoulder of the same.
+const peakSeparation = 10 // 100 ms
+
+// runnerUp is the highest local maximum of the scores more than peakSeparation
+// steps from the best one, or minus infinity when there is none. A shift that
+// could not be scored is NaN and is no peak.
+func runnerUp(scores []float64, best int) float64 {
+	out := math.Inf(-1)
+	for i, s := range scores {
+		if math.IsNaN(s) || abs(int64(i-best)) <= peakSeparation {
+			continue
+		}
+		left := i == 0 || math.IsNaN(scores[i-1]) || s >= scores[i-1]
+		right := i == len(scores)-1 || math.IsNaN(scores[i+1]) || s >= scores[i+1]
+		if left && right {
+			out = max(out, s)
+		}
+	}
+	return out
 }
 
 func (p *pair) score(on []int, lo, hi int, d float64) (float64, bool) {

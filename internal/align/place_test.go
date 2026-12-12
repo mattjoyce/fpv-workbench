@@ -495,3 +495,46 @@ func TestThePlacementsEvidenceKeepsFullPrecision(t *testing.T) {
 		t.Errorf("cross-check %v %v against %v %v", *c.Corr, c.RMSUs, *pl.Correlation, *pl.ResidualUs)
 	}
 }
+
+// bump is a smooth punch of the throttle, of a given width, centred on at.
+func bump(at, width float64) func(float64) float64 {
+	return func(t float64) float64 {
+		if x := (t - at) / width; x > -0.5 && x < 0.5 {
+			return 300 * (1 + math.Cos(2*math.Pi*x))
+		}
+		return 0
+	}
+}
+
+func TestAFitOfOnePunchThatFitsAnotherShiftAsWellDoesNotPlaceTheLog(t *testing.T) {
+	t.Parallel()
+	// The radio log has two punches, 2.0 s and 3.5 s after its first row. The
+	// blackbox log is 1.5 s long, starts 2.8 s after the radio's first row, and
+	// holds the second punch only. Its punch is shaped like the radio's first, a
+	// touch narrower than the radio's own second, so the throttle fits best
+	// 1.5 s early, where its window holds the first punch.
+	first, second, own := bump(2.0, 0.4), bump(3.5, 0.42), bump(3.5, 0.4)
+	r, b := still(), still()
+	r.thr = func(t float64) float64 { return 1000 + first(t) + second(t) }
+	b.thr = func(t float64) float64 { return 1000 + own(t) }
+	const armMs = int64(1_797_053_853_450)
+	in := input{radios: []*radio{radioOf("r.csv", synthRadio(r, armMs, 5, true))},
+		boxes: []*box{boxOf("b.bbl", true, synthBox(b, 1, 2.8, 80, 1.5))}}
+	a := &arm{radio: in.radios[0], box: in.boxes[0], pack: -1}
+	p, err := newPair(a.radio.log, a.box.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := p.search([]int{throttle})
+	if !ok || math.Abs(f.shift-1.3) > 0.011 || f.score < minThrottleCorr || f.score-f.runnerUp >= minPeakMargin {
+		t.Fatalf("the test does not set up an ambiguous fit: %+v", f)
+	}
+	o := compute(in)
+	pl := place(t, o, in, 0)
+	if pl.Method == MethodThrottle {
+		t.Fatalf("placed by the throttle at %d ms after the first row, truth 2800: %+v", pl.OffsetMs, pl)
+	}
+	if !slices.ContainsFunc(pl.Notes, func(n string) bool { return strings.Contains(n, "does not say which shift is right") }) {
+		t.Errorf("notes %v", pl.Notes)
+	}
+}

@@ -43,6 +43,10 @@ const (
 	minThrottleCorr = 0.95
 	// minStickCorr is the weakest stick fit taken as placing a log.
 	minStickCorr = 0.98
+	// minPeakMargin is how far a fit's score must stand above the best other
+	// peak more than 100 ms away for the fit to place a log. The true fits of
+	// 12-12 stand at least 0.26 above theirs, so this leaves room.
+	minPeakMargin = 0.05
 	// packWindow is how far two logs' power-ons may differ and still be one pack.
 	// A pack change is minutes, and the FC clock drifts by milliseconds.
 	packWindowMs = 2000
@@ -465,8 +469,10 @@ func (a *arm) fits() {
 	if a.p.moving[throttle] {
 		f, ok := a.p.search([]int{throttle})
 		switch {
-		case ok && f.score >= minThrottleCorr:
+		case ok && f.score >= minThrottleCorr && distinct(f):
 			a.thr, a.thrOK = &f, true
+		case ok && f.score >= minThrottleCorr:
+			a.weak = append(a.weak, notDistinct("the throttle", f))
 		case ok:
 			a.weak = append(a.weak, fmt.Sprintf("the throttle moved but its best fit correlates at %.2f, under %.2f, so it does not place the log", f.score, minThrottleCorr))
 		}
@@ -474,12 +480,25 @@ func (a *arm) fits() {
 	if a.p.moving[roll] || a.p.moving[pitch] || a.p.moving[yaw] {
 		f, ok := a.p.search([]int{roll, pitch, yaw})
 		switch {
-		case ok && f.score >= minStickCorr:
+		case ok && f.score >= minStickCorr && distinct(f):
 			a.stk, a.stkOK = &f, true
+		case ok && f.score >= minStickCorr:
+			a.weak = append(a.weak, notDistinct("the sticks that moved", f))
 		case ok:
 			a.weak = append(a.weak, fmt.Sprintf("the sticks that moved fit at %.2f, under %.2f, so they do not place the log", f.score, minStickCorr))
 		}
 	}
+}
+
+// distinct says whether a fit stands out from every other peak of the search
+// more than 100 ms away, so the data says which shift it is and not only that
+// some shift fits. A log of one punch, with a like punch in the radio log
+// before it, fits at both, and the better of the two can be the wrong one.
+func distinct(f fit) bool { return f.score-f.runnerUp >= minPeakMargin }
+
+func notDistinct(what string, f fit) string {
+	return fmt.Sprintf("%s fits at %.3f, but another shift more than %d ms away fits at %.3f, within %.2f of it, so the fit does not say which shift is right and does not place the log",
+		what, f.score, peakSeparation*searchStepMs, f.runnerUp, minPeakMargin)
 }
 
 // formPacks groups the arms by FC power-on. An arm that a fit placed has a
