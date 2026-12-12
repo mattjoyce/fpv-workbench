@@ -44,9 +44,9 @@ const (
 // The decoder version matters only to a blackbox log.
 func cacheKey(kind, digest, decoderVersion string) resolver.Key {
 	if kind == traces.KindRadio {
-		return resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
+		return KeyFor(RadioJob, digest, "")
 	}
-	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
+	return KeyFor(DecodeJob, digest, decoderVersion)
 }
 
 func decodeVersion() string { return fmt.Sprintf("2-m%d", blackbox.ModeTableRevision) }
@@ -134,8 +134,7 @@ type target struct {
 	kind string // traces.KindBlackbox or traces.KindRadio
 }
 
-// plan picks the files extract reads, in path order. A log is a .bbl or .bfl
-// anywhere under evidence, and a radio log is a .csv under a RadioLogs folder.
+// plan picks the files extract reads, in path order.
 func plan(folder session.Folder) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
@@ -150,13 +149,37 @@ func plan(folder session.Folder) []target {
 // .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder, and
 // false for anything else.
 func Kind(ev session.Evidence) (string, bool) {
-	switch ext := strings.ToLower(path.Ext(ev.Path)); {
-	case ext == ".bbl" || ext == ".bfl":
+	switch JobFor(ev.Path) {
+	case DecodeJob:
 		return traces.KindBlackbox, true
-	case ext == ".csv" && inRadioLogs(ev.Path):
+	case RadioJob:
 		return traces.KindRadio, true
 	}
 	return "", false
+}
+
+// JobFor names the job extract runs on an evidence path, or "" for a file it
+// leaves alone. A blackbox log is a .bbl or .bfl anywhere under evidence, and a
+// radio log is a .csv under a RadioLogs folder.
+func JobFor(evidencePath string) string {
+	switch ext := strings.ToLower(path.Ext(evidencePath)); {
+	case ext == ".bbl" || ext == ".bfl":
+		return DecodeJob
+	case ext == ".csv" && inRadioLogs(evidencePath):
+		return RadioJob
+	}
+	return ""
+}
+
+// KeyFor is the cache key of a job on a file: the sha256 of the file's bytes,
+// the job and its version and, for a decode, the decoder's version as
+// blackbox.Version gives it. A reader of the cache, such as status, finds a
+// result with it and starts nothing.
+func KeyFor(job, digest, decoderVersion string) resolver.Key {
+	if job == RadioJob {
+		return resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
+	}
+	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
 }
 
 func inRadioLogs(p string) bool {
