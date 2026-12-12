@@ -735,16 +735,24 @@ func round(v float64, places int) float64 {
 // placement, low when a stick that moved does not agree at 0.9, and medium
 // otherwise, which includes a log in which nothing moved. A first row is low.
 func confidence(pl Placement, pk *pack, a *arm) string {
-	worst, compared := 1.0, 0
+	// The correlations are compared before rounding. A stick the radio moved
+	// that the blackbox shows still has no correlation at all, which says the
+	// two logs disagree on it, so it rules out high.
+	worst, compared, undefined := 1.0, 0, false
 	for _, c := range pl.CrossChecks {
-		if c.Axis != axisNames[throttle] && c.Moves && c.Corr != nil {
-			worst = min(worst, *c.Corr)
-			compared++
+		if c.Axis == axisNames[throttle] || !c.Moves {
+			continue
 		}
+		if math.IsNaN(c.corr) {
+			undefined = true
+			continue
+		}
+		worst = min(worst, c.corr)
+		compared++
 	}
 	switch pl.Method {
 	case MethodThrottle:
-		if a.thr.score >= 0.99 && worst >= 0.9 {
+		if a.thr.score >= 0.99 && worst >= 0.9 && !undefined {
 			return High
 		}
 		return Medium
@@ -756,7 +764,7 @@ func confidence(pl Placement, pk *pack, a *arm) string {
 		switch {
 		case worst < 0.9:
 			return Low
-		case compared > 0 && len(pk.throttle) >= 2 && spread <= crossCheckMs && worst >= 0.98:
+		case compared > 0 && !undefined && len(pk.throttle) >= 2 && spread <= crossCheckMs && worst >= 0.98:
 			return High
 		}
 		return Medium

@@ -258,7 +258,8 @@ type Agreement struct {
 	Moves bool `json:"moves"`
 
 	// corr and meanSq are the correlation and the mean squared difference before
-	// rounding, for the placement's own evidence.
+	// rounding, for the placement's own evidence. corr is NaN for a stick the
+	// radio moved and the blackbox did not, and zero for one the radio did not move.
 	corr, meanSq float64
 }
 
@@ -271,10 +272,12 @@ func (p *pair) check(f fit) []Agreement {
 		y := p.sample(a, lo, hi, f.shift)
 		ag := Agreement{Axis: axisNames[a], Moves: std(x) >= stickMoves}
 		// A stick that did not move has only noise to correlate and no line to fit.
-		if c := corr(x, y); ag.Moves && !math.IsNaN(c) {
-			ag.corr = c
-			c = round(c, 4)
-			ag.Corr = &c
+		if c := corr(x, y); ag.Moves {
+			ag.corr = c // NaN when the blackbox stick did not move
+			if !math.IsNaN(c) {
+				c = round(c, 4)
+				ag.Corr = &c
+			}
 		}
 		res := make([]float64, len(x))
 		var sq, worst float64

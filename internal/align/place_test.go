@@ -664,3 +664,32 @@ func TestDumpsThatDisagreeStillGiveEveryLogOnce(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestARadioStickTheBlackboxShowsStillRulesOutHigh(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1)}, 12, []int{1})
+	// The blackbox's roll never moves while the radio's does.
+	c, _ := in.boxes[0].log.Column("rc_roll")
+	for i := range c.Data {
+		c.Data[i] = 0
+	}
+	pl := place(t, compute(in), in, 0)
+	if roll := pl.CrossChecks[0]; !roll.Moves || roll.Corr != nil {
+		t.Fatalf("%+v", roll)
+	}
+	if pl.Method != MethodThrottle || pl.Confidence != Medium {
+		t.Fatalf("%s at %s", pl.Method, pl.Confidence)
+	}
+}
+
+func TestConfidenceComparesTheCorrelationBeforeRounding(t *testing.T) {
+	t.Parallel()
+	shown := 0.9 // what 0.89996 rounds to in the report
+	pl := Placement{Method: MethodThrottle, CrossChecks: []Agreement{
+		{Axis: "roll", Moves: true, Corr: &shown, corr: 0.89996},
+		{Axis: "pitch"}, {Axis: "yaw"}, {Axis: "throttle", Moves: true},
+	}}
+	if got := confidence(pl, &pack{}, &arm{thr: &fit{score: 0.995}}); got != Medium {
+		t.Fatalf("a roll under 0.9 before rounding gave %s", got)
+	}
+}
