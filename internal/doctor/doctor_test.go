@@ -44,12 +44,63 @@ func write(t *testing.T, path, data string, mode os.FileMode) {
 	}
 }
 
-// script writes an executable shell script and returns its path.
+// script writes an executable shell script, runs it once so the system's
+// check of a new executable is not inside a test's deadline, and returns its
+// path.
 func script(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	write(t, path, "#!/bin/sh\n"+body, 0o700)
+	if err := fakedecoder.Warm(path, "-version"); err != nil {
+		t.Fatal(err)
+	}
 	return path
+}
+
+// tools is a directory of tool scripts every test shares, made in TestMain:
+// ffmpeg and ffprobe that say their versions, and hung, a tool that never
+// answers. Each is run once there, so no test pays for its first run.
+var tools string
+
+// hungTool starts a child, writes "<pgid> <child pid>" to started beside the
+// path it was run by, and waits. A test runs it through a symlink in its own
+// directory, so the one script serves every test. With --warm it exits.
+const hungTool = `[ "$1" = --warm ] && exit 0
+here=$(dirname "$0")
+sleep 600 &
+echo "$(ps -o pgid= -p $$) $!" > "$here/started.tmp"
+mv "$here/started.tmp" "$here/started"
+wait
+`
+
+func TestMain(m *testing.M) {
+	os.Exit(withTools(m))
+}
+
+func withTools(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "doctor-tools-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for name, body := range map[string]string{
+		"ffmpeg":  "echo 'ffmpeg version 9.9-test Copyright (c) the test'\necho 'built with sh'\n",
+		"ffprobe": "echo 'ffprobe version 9.9-test Copyright (c) the test'\n",
+		"hung":    hungTool,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if err := fakedecoder.Warm(path, "--warm"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	tools = dir
+	return fakedecoder.Main(m)
 }
 
 func newMachine(t *testing.T) *machine {
@@ -66,8 +117,8 @@ func newMachine(t *testing.T) *machine {
 	m.flags = map[string]string{
 		"data_root": root, "anam_url": m.anam.srv.URL, "token_file": tokenFile,
 		"cache_dir": filepath.Join(m.dir, "cache"), "listen_address": "127.0.0.1:8810",
-		"ffmpeg":          script(t, "ffmpeg", "echo 'ffmpeg version 9.9-test Copyright (c) the test'\necho 'built with sh'\n"),
-		"ffprobe":         script(t, "ffprobe", "echo 'ffprobe version 9.9-test Copyright (c) the test'\n"),
+		"ffmpeg":          filepath.Join(tools, "ffmpeg"),
+		"ffprobe":         filepath.Join(tools, "ffprobe"),
 		"blackbox_decode": fakedecoder.New(t, fakedecoder.Options{}),
 	}
 	return m
@@ -78,9 +129,9 @@ func (m *machine) run(opt Options) Report {
 	path := filepath.Join(m.dir, "config.yaml")
 	write(m.t, path, "{}\n", 0o600)
 	opt.Version = "test"
-	// macOS scans each new executable on its first run, one at a time, so a
-	// test's freshly written tool scripts can take seconds to start when the
-	// tests run in parallel. The deadline is generous unless a test sets one.
+	// The tools are run once before the tests, so none pays the system's first
+	// check here. The deadline is still generous unless a test sets one, since
+	// a parallel run on a loaded machine is slow to start any process.
 	if opt.Deadline == 0 {
 		opt.Deadline = 30 * time.Second
 	}
@@ -411,15 +462,20 @@ func TestDoctorReportsAWedgedSlot(t *testing.T) {
 	}
 }
 
-// A tool that never answers is killed at the deadline and reported, and the
-// other probes still run.
+// A tool that never answers is killed at the deadline with its whole process
+// group, and reported, and the other probes still run. The tool starts a child
+// and records its group, so the test sees the group gone after doctor returns.
 func TestDoctorHungTool(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
-	m.flags["ffmpeg"] = script(t, "ffmpeg", "sleep 600\n")
-	start := time.Now()
+	dir := t.TempDir()
+	m.flags["ffmpeg"] = filepath.Join(dir, "ffmpeg")
+	if err := os.Symlink(filepath.Join(tools, "hung"), m.flags["ffmpeg"]); err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
 	r := m.run(Options{Deadline: 2 * time.Second})
-	if took := time.Since(start); took > 6*time.Second {
+	if took := time.Since(begin); took > 6*time.Second {
 		t.Fatalf("doctor waited %s on a hung tool", took)
 	}
 	if c := check(t, r, "ffmpeg"); c.OK || !strings.Contains(c.Detail, "not answering") {
@@ -429,6 +485,26 @@ func TestDoctorHungTool(t *testing.T) {
 	for _, name := range []string{"data_root", "anam", "token_file"} {
 		if c := check(t, r, name); !c.OK {
 			t.Fatal(c)
+		}
+	}
+	started, err := os.ReadFile(filepath.Join(dir, "started"))
+	if err != nil {
+		t.Fatalf("the tool did not say it started its child: %v", err)
+	}
+	var pgid, child int
+	if _, err := fmt.Sscan(string(started), &pgid, &child); err != nil || pgid <= 1 || child <= 1 {
+		t.Fatalf("%q: %v", started, err)
+	}
+	// A killed child is reaped by init a moment later; until then it may still
+	// count as a member of the group.
+	for give := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		err := syscall.Kill(-pgid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(give) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			t.Fatalf("the tool's group %d (child %d) outlived doctor: %v", pgid, child, err)
 		}
 	}
 }
