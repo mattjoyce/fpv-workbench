@@ -2,11 +2,13 @@
 // file: extracted or not, aligned or not, proposed or not, on Anam or not.
 //
 // It reads the session folder, the cache and Anam, and changes none of them.
-// Each source fails alone. A silent data root stops the report,
-// since there is then no file list. Anam down, a refused token, a cache that
-// cannot be opened or a decoder that cannot be asked its version leave the
-// columns they feed "unknown", and the exit code says a dependency needs
-// fixing. The report itself is a value built from those reads.
+// Each source fails alone, and each is read whole under a deadline, so one
+// that hangs (a stalled mount, a token file that never opens) is abandoned
+// and costs one deadline. A silent data root stops the report, since there is
+// then no file list. Anam down, a refused token, a cache that cannot be read
+// or a decoder that cannot be asked its version leave the columns they feed
+// "unknown", and the exit code says a dependency needs fixing. The report
+// itself is a value built from those reads.
 package status
 
 import (
@@ -139,7 +141,9 @@ type Options struct {
 	Anam Holdings
 	// Align fills the aligned column. Nil leaves it unknown.
 	Align Aligner
-	// Deadline bounds the folder read and the Anam read. Zero is 30 seconds.
+	// Deadline bounds the folder read, and then each source's whole read: the
+	// cache (with the decoder's version), Anam (with the token file) and align,
+	// which run at once. Zero is 30 seconds.
 	Deadline time.Duration
 }
 
@@ -177,10 +181,22 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	for i, lf := range local.files {
 		files[i] = File{Path: lf.path, Kind: lf.kind, SHA256: lf.sha256, Declared: lf.declared}
 	}
-	dependency := false
-	dependency = markExtracted(ctx, cfg, files, local.hashErrs) || dependency
-	dependency = r.markAnam(ctx, opt, files) || dependency
-	markAligned(ctx, opt.Align, r.Session, files)
+	// The cache, Anam and align are read at once, each under the deadline. A
+	// read builds its own result and returns it; it shares nothing with the
+	// report, so a read abandoned on a hung mount or a blocked token file cannot
+	// change the report after Run has returned.
+	var logs []localFile
+	for _, lf := range local.files {
+		if extract.JobFor(lf.path) != "" && local.hashErrs[lf.path] == nil {
+			logs = append(logs, lf)
+		}
+	}
+	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs), nil })
+	anamDone := start(ctx, "anam", opt.Deadline, func(ctx context.Context) (anam.Holdings, error) { return readHoldings(ctx, opt.Anam, r.AnamSession) })
+	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) { return readAligned(ctx, opt.Align, r.Session) })
+	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
+	dependency = r.markAnam(files, <-anamDone) || dependency
+	dependency = markAligned(files, <-alignDone) || dependency
 	markProposed(files)
 	r.Files = files
 	r.Summary = summarize(files)
@@ -189,6 +205,32 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	r.OK = r.code == 0
 	return r
+}
+
+// grace is how much longer than its deadline a source is waited for.
+const grace = 250 * time.Millisecond
+
+// outcome is what one source's read returned.
+type outcome[T any] struct {
+	v   T
+	err error
+}
+
+// start reads one source in its own goroutine and returns the channel its one
+// outcome arrives on. The read's context ends at d, and it is waited for a
+// little longer, so a read that heeds its context stops and says why itself,
+// and only one stuck where no context reaches, such as a syscall on a hung
+// mount or the open of a token file that is a pipe, is abandoned. Its error
+// then matches config.ErrNotAnswering.
+func start[T any](ctx context.Context, what string, d time.Duration, read func(ctx context.Context) (T, error)) <-chan outcome[T] {
+	done := make(chan outcome[T], 1)
+	go func() {
+		rctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		v, err := config.Within(what, d+grace, func() (T, error) { return read(rctx) })
+		done <- outcome[T]{v, err}
+	}()
+	return done
 }
 
 // localFile is one evidence file as the folder read saw it.
@@ -275,57 +317,80 @@ func kindOf(p string) string {
 	return KindOther
 }
 
-// markExtracted fills the extracted column from the cache. It reports whether a
-// dependency kept a log's state unknown.
-func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErrs map[string]error) (dependency bool) {
-	var logs []*File
-	for i := range files {
-		if extract.JobFor(files[i].Path) == "" {
-			files[i].Extracted = Mark{State: NotApplicable}
-			continue
-		}
-		logs = append(logs, &files[i])
-	}
-	if len(logs) == 0 {
-		return false
-	}
+// extractedView is what the cache read learned: a mark per log, by path, and
+// whether a dependency kept some log's state unknown.
+type extractedView struct {
+	marks      map[string]Mark
+	dependency bool
+}
+
+// openCache opens the cache to read. It is a variable so a test can make it
+// hang, as it would on a dead disk.
+var openCache = jobs.OpenReader
+
+// readExtracted reads the extracted state of each log from the cache: the
+// cache's open, the decoder's version where a blackbox log needs it, and each
+// manifest with its output.
+func readExtracted(ctx context.Context, cfg config.Config, logs []localFile) extractedView {
+	v := extractedView{marks: make(map[string]Mark, len(logs))}
 	setAll := func(m Mark) {
 		for _, f := range logs {
-			f.Extracted = m
+			v.marks[f.path] = m
 		}
 	}
+	if len(logs) == 0 {
+		return v
+	}
 	// The cache is opened to read, so status never makes it or claims it.
-	store, err := jobs.OpenReader(cfg.CacheDir)
+	store, err := openCache(cfg.CacheDir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		setAll(Mark{State: No, Reason: "the cache is empty: extract has not run on this machine", RetryMayHelp: true})
-		return false
+		return v
 	case err != nil:
 		setAll(Mark{State: Unknown, Reason: "cache: " + err.Error()})
-		return true
+		v.dependency = true
+		return v
 	}
 	defer func() { _ = store.Close() }() // a read-only use; nothing to flush
 	var decoderVersion string
 	var decoderErr error
-	if slices.ContainsFunc(logs, func(f *File) bool { return f.Kind == KindBlackbox }) {
+	if slices.ContainsFunc(logs, func(f localFile) bool { return f.kind == KindBlackbox }) {
 		_, decoderVersion, decoderErr = blackbox.Version(ctx, cfg.BlackboxDecode)
 	}
 	for _, f := range logs {
-		job := extract.JobFor(f.Path)
+		job := extract.JobFor(f.path)
+		if job == extract.DecodeJob && decoderErr != nil {
+			v.marks[f.path] = Mark{State: Unknown, Reason: "the decoder's version is part of the cache key, and blackbox_decode is not available: " + decoderErr.Error()}
+			v.dependency = true
+			continue
+		}
+		m, unread := lookup(store, extract.KeyFor(job, f.sha256, decoderVersion))
+		v.marks[f.path] = m
+		v.dependency = v.dependency || unread
+	}
+	return v
+}
+
+// markExtracted fills the extracted column from the cache read, or says why
+// there is none. It reports whether a dependency kept a log's state unknown.
+func markExtracted(files []File, hashErrs map[string]error, read outcome[extractedView]) (dependency bool) {
+	for i := range files {
+		f := &files[i]
 		switch {
+		case extract.JobFor(f.Path) == "":
+			f.Extracted = Mark{State: NotApplicable}
 		case hashErrs[f.Path] != nil:
 			f.Extracted = Mark{State: Unknown, Reason: "reading the file for its sha256: " + hashErrs[f.Path].Error()}
 			dependency = true
-		case job == extract.DecodeJob && decoderErr != nil:
-			f.Extracted = Mark{State: Unknown, Reason: "the decoder's version is part of the cache key, and blackbox_decode is not available: " + decoderErr.Error()}
+		case read.err != nil:
+			f.Extracted = Mark{State: Unknown, Reason: read.err.Error()}
 			dependency = true
 		default:
-			var unread bool
-			f.Extracted, unread = lookup(store, extract.KeyFor(job, f.SHA256, decoderVersion))
-			dependency = dependency || unread
+			f.Extracted = read.v.marks[f.Path]
 		}
 	}
-	return dependency
+	return dependency || read.v.dependency
 }
 
 // lookup reads one cached result and checks its output, as extract does before
@@ -353,12 +418,12 @@ func lookup(store *jobs.Reader, key resolver.Key) (m Mark, unread bool) {
 // blackbox log, a radio log, or a recording.
 func onAnam(kind string) bool { return kind != KindOther }
 
-// markAnam fills the Anam column. A file is on Anam when a live fact names its
-// bytes, matched by sha256. A file with no known digest is matched by path.
-func (r *Report) markAnam(ctx context.Context, opt Options, files []File) (dependency bool) {
-	h, err := readHoldings(ctx, opt, r.AnamSession)
-	if err != nil {
-		r.Anam = AnamState{State: Unknown, Reason: err.Error()}
+// markAnam fills the Anam column from the Anam read. A file is on Anam when a
+// live fact names its bytes, matched by sha256. A file with no known digest is
+// matched by path.
+func (r *Report) markAnam(files []File, read outcome[anam.Holdings]) (dependency bool) {
+	if read.err != nil {
+		r.Anam = AnamState{State: Unknown, Reason: read.err.Error()}
 		for i := range files {
 			files[i].Anam = Mark{State: NotApplicable}
 			if onAnam(files[i].Kind) {
@@ -367,6 +432,7 @@ func (r *Report) markAnam(ctx context.Context, opt Options, files []File) (depen
 		}
 		return true
 	}
+	h := read.v
 	r.Anam = AnamState{State: "answering", W: &h.W, Session: &h.Session}
 	bySHA := map[string][]anam.FileFact{}
 	byPath := map[string][]anam.FileFact{}
@@ -380,13 +446,11 @@ func (r *Report) markAnam(ctx context.Context, opt Options, files []File) (depen
 	return false
 }
 
-func readHoldings(ctx context.Context, opt Options, id string) (anam.Holdings, error) {
-	if opt.Anam == nil {
+func readHoldings(ctx context.Context, h Holdings, id string) (anam.Holdings, error) {
+	if h == nil {
 		return anam.Holdings{}, errors.New("no Anam reader")
 	}
-	ctx, cancel := context.WithTimeout(ctx, opt.Deadline)
-	defer cancel()
-	return opt.Anam.Holdings(ctx, id)
+	return h.Holdings(ctx, id)
 }
 
 func matchAnam(f File, bySHA, byPath map[string][]anam.FileFact) (Mark, []string) {
@@ -424,37 +488,43 @@ func alignable(kind string) bool {
 }
 
 // notWired is the reason the aligned column is unknown until align is wired in.
-const notWired = "align is not wired into status yet (rung 3.1)"
-
-// markAligned fills the aligned column from the aligner.
 //
 // TODO(rung 3.1): wire internal/align in cmd/workbench once PR #1 is on main,
 // with an adapter from its workbench.align/1 report to an Aligner.
-func markAligned(ctx context.Context, a Aligner, name string, files []File) {
-	var placed map[string]Mark
-	reason := notWired
-	if a != nil {
-		var err error
-		if placed, err = a.Aligned(ctx, name); err != nil {
-			reason, placed = "align: "+err.Error(), nil
-		} else {
-			reason = ""
-		}
+const notWired = "align is not wired into status yet (rung 3.1)"
+
+var errNotWired = errors.New(notWired)
+
+func readAligned(ctx context.Context, a Aligner, name string) (map[string]Mark, error) {
+	if a == nil {
+		return nil, errNotWired
 	}
+	placed, err := a.Aligned(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("align: %w", err)
+	}
+	return placed, nil
+}
+
+// markAligned fills the aligned column from the align read. An aligner that
+// fails leaves the column unknown with its reason. One that does not answer
+// is a dependency that failed, which it reports.
+func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) {
 	for i := range files {
 		switch {
 		case !alignable(files[i].Kind):
 			files[i].Aligned = Mark{State: NotApplicable}
-		case placed == nil && reason != "":
-			files[i].Aligned = Mark{State: Unknown, Reason: reason}
+		case read.err != nil:
+			files[i].Aligned = Mark{State: Unknown, Reason: read.err.Error()}
 		default:
-			m, ok := placed[files[i].Path]
+			m, ok := read.v[files[i].Path]
 			if !ok {
 				m = Mark{State: No}
 			}
 			files[i].Aligned = m
 		}
 	}
+	return errors.Is(read.err, config.ErrNotAnswering)
 }
 
 // markProposed fills the proposed column. The workbench writes no proposals

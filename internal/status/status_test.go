@@ -18,12 +18,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
 )
 
@@ -479,14 +481,108 @@ func TestStatusOnAHungDataRootIsNotAnswering(t *testing.T) {
 	}
 }
 
+// blockedCaches holds the cache directories whose open blocks, as it would on
+// a dead disk, each with the channel that releases it. The hook is set once,
+// in init, and blocks only the paths a test names, so the tests stay parallel.
+var blockedCaches sync.Map // path -> chan struct{}
+
+func init() {
+	open := openCache
+	openCache = func(path string) (*jobs.Reader, error) {
+		if ch, ok := blockedCaches.Load(path); ok {
+			<-ch.(chan struct{})
+		}
+		return open(path)
+	}
+}
+
+// A cache that never answers is abandoned at the deadline: the Anam column is
+// still filled, the extracted column says why it is unknown, and status exits 3.
+func TestStatusWithABlockedCacheRead(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	release := make(chan struct{})
+	blockedCaches.Store(w.cfg.CacheDir, release)
+	t.Cleanup(func() { close(release) }) // let the abandoned read finish
+	begin := time.Now()
+	r := w.status(Options{Deadline: time.Second})
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Fatalf("status waited %s on a blocked cache", took)
+	}
+	if r.ExitCode() != 3 || r.OK || r.Error != "" {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+	f := file(t, r, "blackbox/btfl_001.bbl")
+	if f.Extracted.State != Unknown || !strings.Contains(f.Extracted.Reason, "cache not answering") {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if f.Anam.State != Yes || r.Anam.State != "answering" {
+		t.Fatalf("%+v %+v", f.Anam, r.Anam)
+	}
+	if f := file(t, r, "video/VID00002.mov"); f.Extracted.State != NotApplicable || f.Anam.State != Yes {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// A token file that never opens, here a named pipe with no writer, as a file
+// on a stalled mount would, is abandoned at the deadline: the extracted column
+// is still filled, Anam is unknown, and status exits 3.
+func TestStatusWithABlockedTokenRead(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	pipe := filepath.Join(t.TempDir(), "reader.token")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip("no named pipes here:", err)
+	}
+	t.Cleanup(func() { // a writer lets the abandoned open return
+		if f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+	w.cfg.TokenFile = pipe
+	c, err := anam.New(w.cfg.AnamURL, pipe, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	begin := time.Now()
+	r := w.status(Options{Deadline: time.Second, Anam: anam.NewReader(c)})
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Fatalf("status waited %s on a blocked token file", took)
+	}
+	if r.ExitCode() != 3 || r.OK || r.Error != "" {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+	if r.Anam.State != Unknown || !strings.Contains(r.Anam.Reason, "anam not answering") {
+		t.Fatalf("%+v", r.Anam)
+	}
+	f := file(t, r, "blackbox/btfl_001.bbl")
+	if f.Anam.State != Unknown || f.Extracted.State != Yes {
+		t.Fatalf("%+v", f)
+	}
+	if f := file(t, r, "RadioLogs/broken.csv"); f.Extracted.State != Failed {
+		t.Fatalf("%+v", f.Extracted)
+	}
+}
+
 // aligner is a stand-in for rung 3.1's align, through the interface status
 // defines.
 type aligner struct {
 	marks map[string]Mark
 	err   error
+	block chan struct{} // when set, Aligned waits on it and ignores its context
 }
 
-func (a aligner) Aligned(context.Context, string) (map[string]Mark, error) { return a.marks, a.err }
+func (a aligner) Aligned(context.Context, string) (map[string]Mark, error) {
+	if a.block != nil {
+		<-a.block
+	}
+	return a.marks, a.err
+}
 
 func TestStatusUsesTheAligner(t *testing.T) {
 	t.Parallel()
@@ -501,6 +597,13 @@ func TestStatusUsesTheAligner(t *testing.T) {
 	r = w.status(Options{Align: aligner{err: errors.New("traces unreadable")}})
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || f.Aligned.Reason != "align: traces unreadable" || r.ExitCode() != 0 {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), f.Aligned)
+	}
+	// An aligner that never answers is abandoned, and is a dependency down.
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	r = w.status(Options{Deadline: 500 * time.Millisecond, Align: aligner{block: block}})
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || !strings.Contains(f.Aligned.Reason, "align not answering") || r.ExitCode() != 3 || f.Anam.State != Yes {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), f)
 	}
 }
 
