@@ -560,3 +560,17 @@ func TestAStickFitThePackDoesNotExplainSaysWhichPackTheLogStaysIn(t *testing.T) 
 		t.Errorf("notes %v", pl.Notes)
 	}
 }
+
+func TestRadioTracesWithoutExactlyOneLogAreAFailureNotASilence(t *testing.T) {
+	t.Parallel()
+	l := synthRadio(moving(1), 1_797_053_853_450, 5, true)
+	for _, n := range []int{0, 2} {
+		if _, err := readRadio("r.csv", "s", traces.File{Logs: slices.Repeat([]traces.Log{l}, n)}); err == nil || !strings.Contains(err.Error(), "not one") {
+			t.Errorf("%d logs: %v", n, err)
+		}
+	}
+	rd, err := readRadio("r.csv", "s", traces.File{Logs: []traces.Log{l}})
+	if err != nil || !rd.armed || rd.startMs != 1_797_053_853_450 || rd.duration != 5 {
+		t.Fatalf("%+v %v", rd, err)
+	}
+}

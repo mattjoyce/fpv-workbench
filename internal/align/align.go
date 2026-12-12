@@ -257,13 +257,8 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 	}
 	switch kind {
 	case traces.KindRadio:
-		if len(f.Logs) == 1 {
-			lg := f.Logs[0]
-			rd := &radio{file: ev.Path, sha: out.ev.SHA256, log: lg, armed: armed(lg), duration: float64(lg.DurationUs) / 1e6}
-			if c, ok := lg.Column("time_ms"); ok && len(c.Data) > 0 {
-				rd.startMs = c.Data[0]
-			}
-			out.radio = rd
+		if out.radio, err = readRadio(ev.Path, out.ev.SHA256, f); err != nil {
+			out.status, out.reason = StatusFailed, err.Error()
 		}
 	default:
 		for _, lg := range f.Logs {
@@ -272,6 +267,21 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 		}
 	}
 	return out
+}
+
+// readRadio takes the one log of a radio log's traces. Extract writes exactly
+// one, so any other count is traces that cannot be trusted, and is said so
+// rather than leaving the radio log out unremarked.
+func readRadio(file, sha string, f traces.File) (*radio, error) {
+	if len(f.Logs) != 1 {
+		return nil, fmt.Errorf("the cached traces of a radio log hold %d logs, not one", len(f.Logs))
+	}
+	lg := f.Logs[0]
+	rd := &radio{file: file, sha: sha, log: lg, armed: armed(lg), duration: float64(lg.DurationUs) / 1e6}
+	if c, ok := lg.Column("time_ms"); ok && len(c.Data) > 0 {
+		rd.startMs = c.Data[0]
+	}
+	return rd, nil
 }
 
 // slim keeps the columns the fit reads, so the rest can be freed.
