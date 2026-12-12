@@ -126,6 +126,8 @@ The session reader takes an Anam session ID and returns its admitted facts, incl
 
 **Cache keys.** Content keys only, the source's sha256 plus the job version plus the version of any external tool. A cache entry is never stale, only present or absent; old entries are garbage for `workbench cache` to prune.
 
+**The cache directory** holds a marker file, `.fpv-workbench-cache`, whose text names the layout (`fpv-workbench cache layout 1`). The store writes it into an empty directory, or into one that holds only what the workbench makes, and refuses any other directory. `workbench cache prune` refuses a directory without the marker, since it deletes what lies below `v1`.
+
 ## Agent-facing command line
 
 - `workbench status <session>`: what is there, what is extracted, aligned, proposed, on Anam.

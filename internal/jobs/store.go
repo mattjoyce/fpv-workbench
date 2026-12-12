@@ -42,7 +42,93 @@ func open(path string, kindOf func(dir string) (string, error)) (*Store, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Store{root: root, env: toolEnv{bound: defaultBound}}, nil
+	s := &Store{root: root, env: toolEnv{bound: defaultBound}}
+	if err = s.claim(); err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	return s, nil
+}
+
+const (
+	// markerName is the file that says a directory is a workbench cache. Prune
+	// deletes entries below v1 and trusts nothing else, so it refuses a
+	// directory without the marker.
+	markerName = ".fpv-workbench-cache"
+	// markerBody names the layout. A change to the layout changes it.
+	markerBody = "fpv-workbench cache layout 1\n"
+)
+
+// ErrNotCache means a directory is not a workbench cache: it has no marker, or
+// the marker names another layout, and its contents are not ours to delete.
+var ErrNotCache = errors.New("not a workbench cache")
+
+// claim writes the marker into an empty directory, or into one that holds only
+// what this program makes. Any other directory without a marker is somebody
+// else's, and is refused, so a cache_dir that points at a source tree is
+// never pruned.
+func (s *Store) claim() error {
+	err := s.checkMarker()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if !s.looksLikeCache() {
+		return fmt.Errorf("%w: %s has no %s and holds files this program did not make", ErrNotCache, s.root.Name(), markerName)
+	}
+	return s.root.WriteFile(markerName, []byte(markerBody), 0o600)
+}
+
+// checkMarker is fs.ErrNotExist when there is no marker, ErrNotCache when it
+// names another layout, and nil when it is ours.
+func (s *Store) checkMarker() error {
+	data, err := s.root.ReadFile(markerName)
+	if err != nil {
+		return err
+	}
+	if string(data) != markerBody {
+		return fmt.Errorf("%w: %s holds another layout (%q)", ErrNotCache, s.root.Name(), strings.TrimSpace(string(data)))
+	}
+	return nil
+}
+
+// looksLikeCache reports whether the directory is empty or holds only what an
+// earlier version made: the lock, the wedge marker, scratch space and entries
+// at v1/<job>/<64 hex digits>.
+func (s *Store) looksLikeCache() bool {
+	top, err := fs.ReadDir(s.root.FS(), ".")
+	if err != nil {
+		return false
+	}
+	for _, e := range top {
+		switch e.Name() {
+		case "heavy.lock", wedgeFile, "tmp":
+		case "v1":
+			if !s.entriesLookRight() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) entriesLookRight() bool {
+	jobs, err := fs.ReadDir(s.root.FS(), "v1")
+	if err != nil {
+		return false
+	}
+	for _, job := range jobs {
+		entries, err := fs.ReadDir(s.root.FS(), "v1/"+job.Name())
+		if err != nil || !job.IsDir() {
+			return false
+		}
+		for _, e := range entries {
+			if _, err := hex.DecodeString(e.Name()); err != nil || len(e.Name()) != 2*sha256.Size || !e.IsDir() {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // CheckLocal refuses a cache directory on a remote filesystem. It asks about the

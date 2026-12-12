@@ -543,3 +543,66 @@ func TestStaleTempFilesAreSwept(t *testing.T) {
 		t.Fatalf("entry holds %v, want only manifest.json and output", names)
 	}
 }
+
+// Prune deletes what is below v1, so it trusts only a directory this program
+// marked. A directory with other files in it, such as a source tree that
+// cache_dir was pointed at by mistake, is refused and left as it was.
+func TestPruneOnlyTouchesAMarkedCache(t *testing.T) {
+	t.Parallel()
+	tree := t.TempDir()
+	source := filepath.Join(tree, "v1", "handlers", "users", "main.go")
+	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(source, []byte("package users\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(tree); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("opened a source tree as a cache: %v %v", s, err)
+	}
+	if _, err := os.Stat(filepath.Join(tree, markerName)); err == nil {
+		t.Fatal("a refused directory was marked")
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal(err)
+	}
+
+	// An unmarked directory that holds only what this program makes is adopted.
+	old := t.TempDir()
+	entry := filepath.Join(old, "v1", "noop", strings.Repeat("ab", 32))
+	if err := os.MkdirAll(entry, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "heavy.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(old, markerName)); err != nil || string(b) != markerBody {
+		t.Fatalf("%q %v", b, err)
+	}
+	// A directory that lost its marker after it was opened is refused by Prune.
+	if err = s.root.Remove(markerName); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("prune ran without a marker: %v", err)
+	}
+	if _, err = os.Stat(entry); err != nil {
+		t.Fatalf("prune deleted an entry without a marker: %v", err)
+	}
+	if err = s.root.WriteFile(markerName, []byte("fpv-workbench cache layout 9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("prune ran on another layout: %v", err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Open(old); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("opened a directory of another layout: %v", err)
+	}
+}

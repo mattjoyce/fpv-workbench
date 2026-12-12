@@ -3,6 +3,7 @@ package jobs
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"time"
@@ -73,6 +74,11 @@ func (s *Store) Show() (Summary, error) {
 
 // Prune removes entry directories last changed before cutoff. A zero cutoff selects all.
 func (s *Store) Prune(cutoff time.Time) (err error) {
+	if err = s.checkMarker(); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s has no %s", ErrNotCache, s.root.Name(), markerName)
+	} else if err != nil {
+		return err
+	}
 	lock, err := s.slot()
 	if err != nil {
 		return err
