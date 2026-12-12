@@ -101,9 +101,17 @@ func TestHungDataRootDoesNotHangLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	hangUntilCleanup(t)
-	err := returnsSoon(t, "Load", func() error { _, err := Load(path, nil); return err })
-	if !errors.Is(err, ErrNotAnswering) {
-		t.Fatal(err)
+	type loaded struct {
+		c   Config
+		err error
+	}
+	got := returnsSoon(t, "Load", func() loaded { c, err := Load(path, nil); return loaded{c, err} })
+	if !errors.Is(got.err, ErrNotAnswering) {
+		t.Fatal(got.err)
+	}
+	// The settings come back beside the error, so doctor can probe the rest.
+	if got.c.DataRoot != filepath.Join(dir, "data") || got.c.CacheDir != filepath.Join(dir, "cache") || got.c.AnamURL != "http://localhost" {
+		t.Fatalf("%+v", got.c)
 	}
 	if r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") }); r.ExitCode() != 3 {
 		t.Fatalf("exit %d", r.ExitCode())

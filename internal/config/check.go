@@ -29,20 +29,28 @@ var ErrNotAnswering = errors.New("not answering")
 var deadline = 3 * time.Second
 
 func bounded[T any](what string, fn func() (T, error)) (T, error) {
+	return Within(what, deadline, fn)
+}
+
+// Within runs fn and waits for it at most d. A call that is still running then
+// is abandoned: its goroutine stays blocked in the syscall until the mount
+// answers or the process exits, and its result is dropped. The error names what
+// did not answer and matches ErrNotAnswering.
+func Within[T any](what string, d time.Duration, fn func() (T, error)) (T, error) {
 	type outcome struct {
 		v   T
 		err error
 	}
-	done := make(chan outcome, 1)
+	done := make(chan outcome, 1) // buffered, so an abandoned call can still send and exit
 	go func() { v, err := fn(); done <- outcome{v, err} }()
-	timer := time.NewTimer(deadline)
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case o := <-done:
 		return o.v, o.err
 	case <-timer.C:
 		var zero T
-		return zero, fmt.Errorf("%s %w after %s", what, ErrNotAnswering, deadline)
+		return zero, fmt.Errorf("%s %w after %s", what, ErrNotAnswering, d)
 	}
 }
 
@@ -128,11 +136,11 @@ func probe(key string, c Config) Item {
 		})
 		return result(key, "reachable", err)
 	case "cache_dir":
-		_, err := bounded("cache", func() (struct{}, error) { return struct{}{}, checkCache(c.CacheDir, jobs.CheckLocal) })
+		_, err := bounded("cache", func() (struct{}, error) { return struct{}{}, CheckCache(c.CacheDir) })
 		return result(key, "writable", err)
 	case "token_file":
 		name := filepath.Base(c.TokenFile)
-		problem, err := bounded("token file", func() (string, error) { return checkToken(c.TokenFile), nil })
+		problem, err := bounded("token file", func() (string, error) { return CheckToken(c.TokenFile), nil })
 		switch {
 		case err != nil:
 			return Item{key, false, name + " " + err.Error()}
@@ -145,9 +153,10 @@ func probe(key string, c Config) Item {
 	}
 }
 
-// checkToken reports a problem with the token file without reading it. Opening
-// proves the process may read it, and the file is closed unread.
-func checkToken(path string) string {
+// CheckToken reports a problem with the token file without reading it, or ""
+// when there is none. Opening proves the process may read it, and the file is
+// closed unread. The answer never holds the token.
+func CheckToken(path string) string {
 	info, err := os.Stat(path)
 	switch {
 	case err != nil:
@@ -166,6 +175,11 @@ func checkToken(path string) string {
 	}
 	return ""
 }
+
+// CheckCache makes the cache directory if it is missing, as the job store does,
+// refuses one on a remote filesystem, and proves a file can be written there. It
+// is not bounded: the caller runs it with Within.
+func CheckCache(path string) error { return checkCache(path, jobs.CheckLocal) }
 
 // checkCache makes the cache directory if it is missing, as the job store does,
 // and proves a file can be written there. Config.Load has already refused a

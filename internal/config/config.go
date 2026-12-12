@@ -80,7 +80,8 @@ var secretRedactor = ashlar.CombineRedactors(ashlar.DefaultRedactor(), ashlar.Re
 // flags (keyed by setting name) over it, validates the result and returns typed
 // values. A relative file path written in the config file is relative to that
 // file's directory. A relative path from an environment variable or a flag is
-// relative to the working directory.
+// relative to the working directory. When the data root does not answer, the
+// error matches ErrNotAnswering and the typed settings come back beside it.
 func Load(path string, flags map[string]string) (Config, error) {
 	path, err := yamlconfig.ExpandPath(path)
 	if err != nil {
@@ -121,6 +122,12 @@ func Load(path string, flags map[string]string) (Config, error) {
 	// Every command loads the config, so every command refuses a cache that only
 	// resolves into the data root: through a symlink, or by letter case.
 	if _, err := bounded("data root", func() (struct{}, error) { return struct{}{}, cacheInData(c.CacheDir, c.DataRoot) }); err != nil {
+		if errors.Is(err, ErrNotAnswering) {
+			// The settings are valid and only the data root is silent. They come
+			// back with the error, so doctor can still probe Anam, the tools and
+			// the cache. Every other caller stops on the error.
+			return c, err
+		}
 		return Config{}, err
 	}
 	return c, nil
