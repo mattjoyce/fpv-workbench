@@ -615,3 +615,74 @@ func TestShowNamesTheFilesystem(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+// A job's context is the queue's, so closing the queue cancels a job in flight.
+// The timeout is long here, so only the queue can be what ends it.
+func TestCloseCancelsTheJobsContext(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = time.Minute
+	_, q := fixture(t, p)
+	started := make(chan struct{})
+	ended := make(chan error, 1)
+	j := job()
+	j.Run = func(ctx context.Context, _ *os.File) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			ended <- ctx.Err()
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			ended <- errors.New("the job's context was not cancelled by Close")
+			return nil
+		}
+	}
+	go func() { _, _ = q.Do(t.Context(), j, false) }()
+	<-started
+	q.Close()
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+// A callback that ignores its context is abandoned when the queue closes. Close
+// does not wait for it, nothing is stored, the slot is free and not wedged.
+func TestCloseAbandonsACallbackThatIgnoresItsContext(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	s.env.bound = 50 * time.Millisecond
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	j := job()
+	j.Run = func(context.Context, *os.File) error { close(started); <-release; return nil }
+	done := make(chan error, 1)
+	go func() { _, err := q.Do(t.Context(), j, false); done <- err }()
+	<-started
+	closed := make(chan struct{})
+	go func() { q.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close waited for a callback that ignores its context")
+	}
+	if err := <-done; err == nil {
+		t.Fatal("the abandoned job reported success")
+	}
+	if _, err := s.Lookup(j.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an abandoned job stored a result: %v", err)
+	}
+	if reason, err := s.Wedged(); err != nil || reason != "" {
+		t.Fatalf("an abandoned callback wedged the slot: %q %v", reason, err)
+	}
+	q2, err := NewQueue(s, policy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q2.Close()
+	other := job()
+	other.Source = strings.Repeat("b", 64)
+	if m := mustRun(t, q2, other, false); m.Result != "ok" {
+		t.Fatalf("the slot stayed taken: %+v", m)
+	}
+}
