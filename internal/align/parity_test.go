@@ -79,6 +79,10 @@ func TestParityWithThe1212Placements(t *testing.T) {
 		}
 		want := oracleMs(t, o.At)
 		delta := p.StartMs - want
+		if m := expectedMethod(name); p.Method != m {
+			t.Errorf("%s: placed by %s, expected %s", name, p.Method, m)
+			continue
+		}
 		lo, hi, ok := parityBound(p.Method, name)
 		if !ok {
 			t.Errorf("%s: placed by %s, which the oracle has no bound for", name, p.Method)
@@ -246,6 +250,22 @@ func machineConfig(t *testing.T, session string) config.Config {
 	return cfg
 }
 
+// turtles are the 12-12 logs whose throttle is held still, so their pack's
+// power-on places them. Every other log is placed by its throttle. The method
+// is checked before its bound, so a throttle fit that slipped to its pack's
+// power-on cannot pass on the looser bound.
+var turtles = map[string]bool{
+	"btfl_002.bbl": true, "btfl_005.bbl": true, "btfl_007.bbl": true,
+	"btfl_009.bbl": true, "btfl_014.bbl": true, "btfl_019.bbl": true,
+}
+
+func expectedMethod(file string) string {
+	if turtles[file] {
+		return MethodPackPowerOn
+	}
+	return MethodThrottle
+}
+
 // knownOver names the logs whose difference from the oracle is known to pass
 // the general bound of their method, with the difference seen. btfl_009 is
 // placed by its pack's power-on, the mean of eight throttle fits, which lands
@@ -303,7 +323,11 @@ func TestParityBoundCatchesWhatTheCutHid(t *testing.T) {
 		{MethodThrottle, "btfl_001.bbl", 10, false},
 		{MethodThrottle, "btfl_001.bbl", 15, false},
 		{MethodThrottle, "btfl_001.bbl", -1, false},
+		// A throttle fit that slipped to its pack's power-on fails on the method,
+		// though 5 ms is inside that method's bound.
+		{MethodPackPowerOn, "btfl_001.bbl", 5, false},
 		{MethodPackPowerOn, "btfl_002.bbl", 10, true},
+		{MethodThrottle, "btfl_002.bbl", 0, false},
 		{MethodPackPowerOn, "btfl_002.bbl", -1, true},
 		{MethodPackPowerOn, "btfl_002.bbl", 11, false},
 		{MethodPackPowerOn, "btfl_002.bbl", 19, false},
@@ -314,7 +338,7 @@ func TestParityBoundCatchesWhatTheCutHid(t *testing.T) {
 		{MethodFirstRow, "btfl_001.bbl", 0, false},
 	} {
 		lo, hi, ok := parityBound(c.method, c.file)
-		if got := ok && c.delta >= lo && c.delta <= hi; got != c.pass {
+		if got := ok && c.method == expectedMethod(c.file) && c.delta >= lo && c.delta <= hi; got != c.pass {
 			t.Errorf("%s %s %+d ms: passes %v, want %v", c.method, c.file, c.delta, got, c.pass)
 		}
 	}
