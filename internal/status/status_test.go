@@ -338,6 +338,27 @@ func TestStatusWithoutACache(t *testing.T) {
 	}
 }
 
+// An empty cache directory is an empty cache, and status leaves it as it was:
+// it writes no marker, so looking never claims a directory for cache prune.
+func TestStatusLeavesAnEmptyCacheAlone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	if err := os.MkdirAll(w.cfg.CacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := w.status(Options{})
+	if r.ExitCode() != 0 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != No {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	entries, err := os.ReadDir(w.cfg.CacheDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("status changed the cache directory: %v %v", entries, err)
+	}
+}
+
 func TestStatusWithoutTheDecoder(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

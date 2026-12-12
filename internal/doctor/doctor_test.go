@@ -184,6 +184,11 @@ func TestDoctorAllPass(t *testing.T) {
 	if c := check(t, r, "heavy_slot"); c.Detail != "not wedged" {
 		t.Fatal(c)
 	}
+	// Doctor proves the cache is writable and leaves it empty: it does not claim
+	// the directory for cache prune by writing the marker.
+	if entries, err := os.ReadDir(m.flags["cache_dir"]); err != nil || len(entries) != 0 {
+		t.Fatalf("doctor left %v in the cache: %v", entries, err)
+	}
 	var b strings.Builder
 	if err := r.Write(&b, false); err != nil {
 		t.Fatal(err)

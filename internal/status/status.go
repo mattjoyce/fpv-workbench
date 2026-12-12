@@ -1,9 +1,8 @@
 // Package status says what the workbench knows of one session, per evidence
 // file: extracted or not, aligned or not, proposed or not, on Anam or not.
 //
-// It reads the session folder, the cache and Anam, and changes none of them
-// (opening the cache writes its marker into an empty directory, as every
-// command does). Each source fails alone. A silent data root stops the report,
+// It reads the session folder, the cache and Anam, and changes none of them.
+// Each source fails alone. A silent data root stops the report,
 // since there is then no file list. Anam down, a refused token, a cache that
 // cannot be opened or a decoder that cannot be asked its version leave the
 // columns they feed "unknown", and the exit code says a dependency needs
@@ -295,12 +294,13 @@ func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErr
 			f.Extracted = m
 		}
 	}
-	if _, err := os.Stat(cfg.CacheDir); errors.Is(err, fs.ErrNotExist) {
+	// The cache is opened to read, so status never makes it or claims it.
+	store, err := jobs.OpenReader(cfg.CacheDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		setAll(Mark{State: No, Reason: "the cache is empty: extract has not run on this machine", RetryMayHelp: true})
 		return false
-	}
-	store, err := jobs.Open(cfg.CacheDir)
-	if err != nil {
+	case err != nil:
 		setAll(Mark{State: Unknown, Reason: "cache: " + err.Error()})
 		return true
 	}
@@ -328,7 +328,7 @@ func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErr
 
 // lookup reads one cached result. A missing or damaged entry is not extracted:
 // the next extract derives it.
-func lookup(store *jobs.Store, key resolver.Key) Mark {
+func lookup(store *jobs.Reader, key resolver.Key) Mark {
 	m, err := store.Lookup(key)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

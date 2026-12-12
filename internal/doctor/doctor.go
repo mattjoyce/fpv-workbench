@@ -303,8 +303,8 @@ func decoder(ctx context.Context, tool string) Check {
 }
 
 // cache checks the cache in order: on local disk and writable, its free space,
-// and the heavy slot. They run in one goroutine because the write check and
-// the opening of the store both touch the directory.
+// and the heavy slot. They run in one goroutine, so the slot is read after the
+// write check has made the directory. Reading the slot writes nothing.
 func cache(dir string, minFree uint64) []Check {
 	shown := home(dir)
 	local := row("cache_dir", shown+" on local disk, writable", config.CheckCache(dir))
@@ -319,7 +319,7 @@ func cache(dir string, minFree uint64) []Check {
 		}
 	}
 	slot := Check{Name: "heavy_slot"}
-	s, err := jobs.Open(dir)
+	s, err := jobs.OpenReader(dir)
 	if err != nil {
 		slot.Detail = err.Error()
 		return []Check{local, space, slot}

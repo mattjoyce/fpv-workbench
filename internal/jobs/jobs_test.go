@@ -751,3 +751,92 @@ func TestTheQueueOwnsAJobsInputUntilRunReturns(t *testing.T) {
 		t.Fatalf("%+v, %d releases", m, releases.Load())
 	}
 }
+
+// listing names every path below dir, so a test can see that nothing changed.
+func listing(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out = append(out, fmt.Sprintf("%s %d %v", p, info.Size(), info.Mode()))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Reading a cache never makes it, marks it or locks it, so inspecting a
+// directory never claims it for Prune.
+func TestReaderChangesNothing(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "cache")
+	if _, err := OpenReader(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if sum, err := ShowAt(missing); err != nil || sum.Entries != 0 || sum.Filesystem == "" {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("reading made the cache directory")
+	}
+
+	empty := t.TempDir()
+	before := listing(t, empty)
+	r, err := OpenReader(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Lookup(job().Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if why, err := r.Wedged(); why != "" || err != nil {
+		t.Fatal(why, err)
+	}
+	if sum, err := r.Show(); err != nil || sum.Entries != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ShowAt(empty); err != nil {
+		t.Fatal(err)
+	}
+	if after := listing(t, empty); !slices.Equal(before, after) {
+		t.Fatalf("reading changed the directory: %v, was %v", after, before)
+	}
+
+	tree := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReader(tree); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("read a source tree as a cache: %v", err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, markerName), []byte("fpv-workbench cache layout 9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReader(other); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("read another layout: %v", err)
+	}
+
+	// A cache the store wrote reads back.
+	s, q := fixture(t, policy())
+	m := mustRun(t, q, job(), false)
+	r, err = OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if got, err := r.Lookup(job().Key); err != nil || got.OutputSHA256 != m.OutputSHA256 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

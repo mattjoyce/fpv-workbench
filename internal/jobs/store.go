@@ -139,22 +139,26 @@ func (s *Store) entriesLookRight() bool {
 func CheckLocal(path string) error { return checkLocalDir(path, dirKind) }
 
 func checkLocalDir(path string, kindOf func(dir string) (string, error)) error {
-	dir := filepath.Clean(path)
-	for {
-		if _, err := os.Stat(dir); err == nil { //nolint:gosec,nolintlint // The machine config selects the cache root.
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	kind, err := kindOf(dir)
+	kind, err := kindOf(nearest(path))
 	if err != nil {
 		return err
 	}
 	return checkLocal(path, kind)
+}
+
+// nearest is path, or the nearest directory above it that exists.
+func nearest(path string) string {
+	dir := filepath.Clean(path)
+	for {
+		if _, err := os.Stat(dir); err == nil { //nolint:gosec,nolintlint // The machine config selects the cache root.
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
 }
 
 // dirKind names the filesystem a directory is on.
