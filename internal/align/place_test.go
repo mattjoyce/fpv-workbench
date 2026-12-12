@@ -665,6 +665,49 @@ func TestDumpsThatDisagreeStillGiveEveryLogOnce(t *testing.T) {
 	}
 }
 
+// When dumps contradict, the cycle is broken at a log on it. Here one dump holds
+// P, Q, A and a later one Q, P, so P and Q are on a cycle, and A, a log of its
+// own that sorts first, only follows them. Taking A for sorting first would put
+// it ahead of P and Q, against the dump that holds it last.
+func TestACycleBetweenDumpsIsBrokenAtALogOnTheCycle(t *testing.T) {
+	t.Parallel()
+	a := &box{file: "a.bbl", index: 1, single: true}
+	p := &box{file: "d1.bbl", index: 1}
+	q := &box{file: "d1.bbl", index: 2}
+	d1a := &box{file: "d1.bbl", index: 3} // A again, in the first dump
+	d2q := &box{file: "d2.bbl", index: 1}
+	d2p := &box{file: "d2.bbl", index: 2}
+	dups := map[boxKey]Duplicate{
+		d1a.key(): {Log: 3, Of: a.file, OfLog: 1},
+		d2q.key(): {Log: 1, Of: q.file, OfLog: 2},
+		d2p.key(): {Log: 2, Of: p.file, OfLog: 1},
+	}
+	got := flashOrder([]*box{a, p, q}, []*box{a, p, q, d1a, d2q, d2p}, dups)
+	if len(got) != 3 || got[0] != p || got[1] != q || got[2] != a {
+		var names []string
+		for _, b := range got {
+			names = append(names, fmt.Sprintf("%s/%d", b.file, b.index))
+		}
+		t.Fatalf("order %v, want d1.bbl/1 d1.bbl/2 a.bbl/1", names)
+	}
+}
+
+// A cycle that another cycle feeds is not where to break: its logs come after
+// the ones that feed it, and name order alone would put P first.
+func TestACycleFedByAnotherCycleWaitsForIt(t *testing.T) {
+	t.Parallel()
+	p, q := &box{file: "p.bbl", index: 1}, &box{file: "q.bbl", index: 1}
+	x, y := &box{file: "x.bbl", index: 1}, &box{file: "y.bbl", index: 1}
+	g := &flashGraph{next: map[*box]map[*box]bool{}, before: map[*box]int{}}
+	for _, e := range [][2]*box{{x, y}, {y, x}, {y, p}, {p, q}, {q, p}} {
+		g.edge(e[0], e[1])
+	}
+	got := g.sort([]*box{p, q, x, y})
+	if len(got) != 4 || got[0] != x || got[1] != y || got[2] != p || got[3] != q {
+		t.Fatalf("order %v, want x y p q", got)
+	}
+}
+
 func TestARadioStickTheBlackboxShowsStillRulesOutHigh(t *testing.T) {
 	t.Parallel()
 	in, _ := world([]flight{moving(1)}, 12, []int{1})
