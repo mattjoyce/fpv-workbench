@@ -485,3 +485,26 @@ func TestSuccessAtTheDeadlineWins(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// A job that closes its own output has not failed.
+func TestJobMayCloseItsOwnOutput(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	j.Run = func(_ context.Context, f *os.File) error {
+		_, err := f.WriteString("done")
+		return errors.Join(err, f.Close())
+	}
+	m := mustRun(t, q, j, false)
+	if m.Result != "ok" || m.OutputBytes != 4 {
+		t.Fatalf("%+v", m)
+	}
+	f, err := s.OpenOutput(j.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(f)
+	if err = errors.Join(err, f.Close()); err != nil || string(b) != "done" {
+		t.Fatalf("%q %v", b, err)
+	}
+}

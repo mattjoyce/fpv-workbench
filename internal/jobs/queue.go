@@ -14,6 +14,7 @@ import (
 )
 
 // Job writes one derived value. Run must honor its context and run tools via RunTool.
+// The queue closes the output file after Run returns. Run may close it earlier.
 type Job struct {
 	resolver.Key
 	Run func(context.Context, *os.File) error
@@ -161,12 +162,19 @@ func runBounded(ctx context.Context, j Job, f *os.File, wait time.Duration) erro
 			if !returned {
 				err = fmt.Errorf("%w (%v)", errWorkerExit, cause)
 			}
-			done <- errors.Join(err, f.Close())
+			// A job may close its own output. Closing it twice is not a failure.
+			if cerr := f.Close(); !errors.Is(cerr, os.ErrClosed) {
+				err = errors.Join(err, cerr)
+			}
+			done <- err
 		}()
 		err = j.Run(ctx, f)
 		returned = true
 		if err == nil {
-			err = f.Sync() // the output is on disk before it is renamed into place
+			// The output is on disk before it is renamed into place.
+			if err = f.Sync(); errors.Is(err, os.ErrClosed) {
+				err = nil
+			}
 		}
 	}()
 	select {
