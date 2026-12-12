@@ -209,6 +209,12 @@ func Transient(err error) error {
 	return transientError{err}
 }
 
+// IsTransient says whether an error, or one it wraps, was marked Transient.
+func IsTransient(err error) bool {
+	var t transientError
+	return errors.As(err, &t)
+}
+
 // retryable says whether a failure belongs to the environment: a job that ran out
 // of time or disk, one that marked its error Transient, or a tool killed from
 // outside. The workbench stops a tool only when the job times out or the caller

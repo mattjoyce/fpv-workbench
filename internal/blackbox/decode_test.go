@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
 )
 
@@ -137,6 +138,22 @@ func TestASkippedRowStillCountsAsAFrameTheDecoderWrote(t *testing.T) {
 	tool = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{bad}})
 	if _, err := Decode(t.Context(), tool, workDir(t)); err == nil || !strings.Contains(err.Error(), "log 1 has 5 rows and the decoder counted 6 frames") {
 		t.Fatalf("a short CSV passed: %v", err)
+	}
+}
+
+func TestALogTheDecoderCountedButDidNotWriteFailsTheFile(t *testing.T) {
+	t.Parallel()
+	gone := okLog(4)
+	gone.NoFiles = true
+	for name, logs := range map[string][]fakedecoder.Log{
+		"beside a good one": {okLog(5), gone},
+		"the only one":      {gone},
+	} {
+		tool := fakedecoder.New(t, fakedecoder.Options{Logs: logs})
+		_, err := Decode(t.Context(), tool, workDir(t))
+		if err == nil || !jobs.IsTransient(err) || !strings.Contains(err.Error(), "has no CSV and the decoder counted 4 frames") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

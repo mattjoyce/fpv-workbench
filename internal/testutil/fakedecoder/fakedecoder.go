@@ -60,11 +60,13 @@ type Options struct {
 // Log is one decoded log. The script prints the decoder's own summary for it
 // on stderr, with a frame count of Frames, or of the CSV's rows when Frames is
 // zero. NoSummary leaves the summary out, as the decoder does for a log it could
-// not parse.
+// not parse. NoFiles writes none of the log's files but still prints its
+// summary, as a decoder that could not finish writing would.
 type Log struct {
 	CSV, Headers, Events string
 	Frames               int
 	NoSummary            bool
+	NoFiles              bool
 }
 
 func (l Log) frames() int {
@@ -101,6 +103,9 @@ func New(t *testing.T, o Options) string {
 			fmt.Fprintf(&b, "touch '%s'\nsleep 2\n", o.Marker)
 		}
 		for i, l := range o.Logs {
+			if l.NoFiles {
+				continue
+			}
 			stem := fmt.Sprintf("log.%02d", i+1)
 			// printf, not a here document, so a CSV without a final newline stays cut.
 			fmt.Fprintf(&b, "printf '%%s' '%s' > \"$out/%s.csv\"\n", strings.ReplaceAll(l.CSV, "'", `'\''`), stem)

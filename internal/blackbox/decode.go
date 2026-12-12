@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,11 +92,11 @@ func Decode(ctx context.Context, tool, workDir string) (traces.File, error) {
 	if err != nil {
 		return traces.File{}, err
 	}
-	if len(logs) == 0 {
-		return traces.File{}, fmt.Errorf("blackbox_decode wrote no logs: %s", log.String())
-	}
 	if err := checkFrames(logs, written, log.frames); err != nil {
 		return traces.File{}, err
+	}
+	if len(logs) == 0 {
+		return traces.File{}, fmt.Errorf("blackbox_decode wrote no logs: %s", log.String())
 	}
 	return traces.File{Schema: traces.Schema, Kind: traces.KindBlackbox, Logs: logs}, nil
 }
@@ -110,7 +111,7 @@ func Decode(ctx context.Context, tool, workDir string) (traces.File, error) {
 // instance on a full disk, since it does not check its writes and still exits
 // 0. That is the environment's doing, so the error is transient and nothing is
 // stored as ok. A log the decoder printed no count for is kept with a note.
-func checkFrames(logs []traces.Log, written, frames map[int]int) error {
+func checkFrames(logs []traces.Log, rows, frames map[int]int) error {
 	var short []string
 	for i := range logs {
 		l := &logs[i]
@@ -120,8 +121,19 @@ func checkFrames(logs []traces.Log, written, frames map[int]int) error {
 			// The decoder prints a count only for a log it parsed.
 		case !ok:
 			l.Notes = append(l.Notes, "the decoder printed no frame count for this log, so its rows are not checked")
-		case want != written[l.Index]:
-			short = append(short, fmt.Sprintf("log %d has %d rows and the decoder counted %d frames", l.Index, written[l.Index], want))
+		case want != rows[l.Index]:
+			short = append(short, fmt.Sprintf("log %d has %d rows and the decoder counted %d frames", l.Index, rows[l.Index], want))
+		}
+	}
+	// A log the decoder counted frames for but wrote no CSV for is missing
+	// whole, which a walk of the CSVs alone would never see.
+	written := make(map[int]bool, len(logs))
+	for _, l := range logs {
+		written[l.Index] = true
+	}
+	for _, n := range slices.Sorted(maps.Keys(frames)) {
+		if frames[n] > 0 && !written[n] {
+			short = append(short, fmt.Sprintf("log %d has no CSV and the decoder counted %d frames", n, frames[n]))
 		}
 	}
 	if len(short) > 0 {
