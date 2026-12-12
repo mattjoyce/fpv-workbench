@@ -39,8 +39,9 @@ func (s *staged) Close() error { return s.f.Close() }
 
 func (s *staged) reader() io.Reader { return io.NewSectionReader(s.f, 0, s.size) }
 
-// stageFile copies a file of the data root into an unnamed file in dir.
-func stageFile(dataRoot, dir, rel string) (st *staged, err error) {
+// stageFile copies a file of the data root into an unnamed file in dir. On an
+// error nothing is left open.
+func stageFile(dataRoot, dir, rel string) (*staged, error) {
 	src, err := resolver.Evidence(dataRoot, rel)
 	if err != nil {
 		return nil, err
@@ -49,14 +50,13 @@ func stageFile(dataRoot, dir, rel string) (st *staged, err error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, in.Close()) }()
 	f, err := unnamedFile(dir)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, in.Close())
 	}
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), in)
-	if err != nil {
+	if err = errors.Join(err, in.Close()); err != nil {
 		return nil, errors.Join(fmt.Errorf("reading %s: %w", rel, err), f.Close())
 	}
 	return &staged{f: f, digest: hex.EncodeToString(h.Sum(nil)), size: n}, nil
