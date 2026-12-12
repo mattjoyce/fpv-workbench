@@ -1,0 +1,103 @@
+// Package fakedecoder builds a stand-in for blackbox_decode for tests: a shell
+// script that prints a banner for --help and writes small synthetic output for a
+// decode. Nothing in it comes from a real flight.
+package fakedecoder
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Columns are the decoder CSV columns the extract job reads, in decoder order.
+var Columns = []string{
+	"loopIteration", "time (us)", "rcCommand[0]", "rcCommand[1]", "rcCommand[2]", "rcCommand[3]",
+	"vbatLatest (V)", "amperageLatest (A)", "rssi", "gyroADC[0]", "gyroADC[1]", "gyroADC[2]",
+	"accSmooth[0]", "accSmooth[1]", "accSmooth[2]", "motor[0]", "motor[1]", "motor[2]", "motor[3]",
+	"eRPM[0]", "eRPM[1]", "eRPM[2]", "eRPM[3]", "energyCumulative (mAh)", "flightModeFlags (flags)", "rxSignalReceived",
+}
+
+// CSV returns a decoded log of n frames 5 ms apart, starting 1 s after power-on.
+// frame i carries label(i) in the flight mode flags column.
+func CSV(n int, label func(i int) string) string {
+	var b strings.Builder
+	b.WriteString(strings.Join(Columns, ", ") + "\n")
+	for i := range n {
+		fmt.Fprintf(&b, "%d, %d, %d, %d, %d, %d, 3.%02d, 0.%02d, 1000, %d, %d, %d, 10, 20, 2048, 158, 159, 160, 161, 5, 6, 7, 8, %d, %s, 1\n",
+			i, 1_000_000+5000*i, i%7-3, i%5-2, 0, 1000+i%100, 80-i%20, i%30, i%9-4, 0, i%3, i/10, label(i))
+	}
+	return b.String()
+}
+
+// Headers returns a --save-headers file for a firmware revision line.
+func Headers(revision string) string {
+	return "fieldname, fieldvalue\n" +
+		"Product,\"Blackbox flight data recorder by Nicholas Sherlock\"\n" +
+		"Field I name,\"loopIteration,time,rcCommand[0]\"\n" +
+		"Firmware type,\"Betaflight\"\n" +
+		"Firmware revision,\"" + revision + "\"\n" +
+		"Firmware date,\"Jan  1 2026 00:00:00\"\n" +
+		"Board information,\"ABCD TESTBOARD\"\n" +
+		"Craft name,\"TEST CRAFT\"\n" +
+		"acc_1G,\"2048\"\n"
+}
+
+// Options say what the script does on a decode.
+type Options struct {
+	// Mode is "ok" (default), "fail" (exit 1 with a message), "empty" (exit 0
+	// and no files), "hang" (write its pid to Marker, if set, and sleep far past any
+	// timeout), or "slow" (touch Marker, sleep two seconds, then do what "ok" does).
+	Mode string
+	// Logs are the decoded logs written as log.01.csv, log.02.csv and so on.
+	Logs []Log
+	// Marker is a file the "slow" and "hang" modes create when they start decoding.
+	Marker string
+}
+
+// Log is one decoded log.
+type Log struct{ CSV, Headers, Events string }
+
+// New writes the script into a temp dir and returns its path.
+func New(t *testing.T, o Options) string {
+	t.Helper()
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("if [ \"$1\" = \"--help\" ]; then\n  echo 'Blackbox flight log decoder by Nicholas Sherlock (Jan  1 2026 00:00:00)'\n  echo\n  echo 'Usage:'\n  exit 255\nfi\n")
+	b.WriteString("out=''; prev=''; last=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '--output-dir' ]; then out=\"$a\"; fi\n  prev=\"$a\"; last=\"$a\"\ndone\n")
+	b.WriteString("[ -f \"$last\" ] || { echo \"no input $last\" >&2; exit 3; }\n")
+	b.WriteString("[ \"$out\" != \"$(dirname \"$last\")\" ] || { echo 'would write beside the input' >&2; exit 4; }\n")
+	switch o.Mode {
+	case "fail":
+		b.WriteString("echo 'Failed to parse the log: boom' >&2\nexit 1\n")
+	case "empty":
+		b.WriteString("echo 'Data file contained no logs'\nexit 0\n")
+	case "hang":
+		if o.Marker != "" {
+			fmt.Fprintf(&b, "echo $$ > '%s'\n", o.Marker)
+		}
+		b.WriteString("sleep 600\n")
+	default:
+		if o.Mode == "slow" {
+			fmt.Fprintf(&b, "touch '%s'\nsleep 2\n", o.Marker)
+		}
+		for i, l := range o.Logs {
+			stem := fmt.Sprintf("log.%02d", i+1)
+			fmt.Fprintf(&b, "cat > \"$out/%s.csv\" <<'WBEOF'\n%sWBEOF\n", stem, l.CSV)
+			if l.Headers != "" {
+				fmt.Fprintf(&b, "cat > \"$out/%s.headers.csv\" <<'WBEOF'\n%sWBEOF\n", stem, l.Headers)
+			}
+			if l.Events != "" {
+				fmt.Fprintf(&b, "cat > \"$out/%s.event\" <<'WBEOF'\n%sWBEOF\n", stem, l.Events)
+			}
+		}
+		b.WriteString("echo 'Decoded'\n")
+	}
+	path := filepath.Join(dir, "blackbox_decode")
+	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
+		t.Fatal(err)
+	}
+	return path
+}

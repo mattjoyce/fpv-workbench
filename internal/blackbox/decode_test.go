@@ -1,0 +1,105 @@
+//go:build darwin || linux
+
+package blackbox
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
+)
+
+func workDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "log.bbl"), []byte("not a real log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func okLog(n int) fakedecoder.Log {
+	return fakedecoder.Log{
+		CSV:     fakedecoder.CSV(n, func(int) string { return "ANGLE_MODE" }),
+		Headers: fakedecoder.Headers(alpha),
+		Events:  `{"name":"Log clean end", "time":1}` + "\n",
+	}
+}
+
+func TestVersionNamesTheBuild(t *testing.T) {
+	t.Parallel()
+	tool := fakedecoder.New(t, fakedecoder.Options{})
+	path, v, err := Version(t.Context(), tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != tool || !strings.HasPrefix(v, "built Jan  1 2026 00:00:00, sha256:") {
+		t.Fatalf("%s %q", path, v)
+	}
+	other := fakedecoder.New(t, fakedecoder.Options{Mode: "fail"})
+	if _, v2, err := Version(t.Context(), other); err != nil || v2 == v {
+		t.Fatalf("two different binaries share a version: %q %q %v", v, v2, err)
+	}
+}
+
+func TestVersionRefusesOtherPrograms(t *testing.T) {
+	t.Parallel()
+	if _, _, err := Version(t.Context(), "/nonexistent/blackbox_decode"); err == nil {
+		t.Error("a missing tool has a version")
+	}
+	notIt := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(notIt, []byte("#!/bin/sh\necho hello\n"), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
+		t.Fatal(err)
+	}
+	if _, _, err := Version(t.Context(), notIt); err == nil || !strings.Contains(err.Error(), "is not blackbox_decode") {
+		t.Errorf("another program passed: %v", err)
+	}
+}
+
+func TestDecodeReadsEveryLogInTheFile(t *testing.T) {
+	t.Parallel()
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(5), okLog(3)}})
+	dir := workDir(t)
+	f, err := Decode(t.Context(), tool, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Kind != "blackbox" || len(f.Logs) != 2 || f.Logs[0].Index != 1 || f.Logs[0].Rows != 5 || f.Logs[1].Index != 2 || f.Logs[1].Rows != 3 {
+		t.Fatalf("%+v", f)
+	}
+	if f.Logs[0].Info["clean_end"] != "true" || f.Logs[1].Info["firmware"] != "Betaflight 2026.6.0-alpha" {
+		t.Fatalf("info %v", f.Logs[0].Info)
+	}
+	// The decoder wrote beside nothing but its own output directory.
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("work directory has %v", entries)
+	}
+}
+
+func TestDecodeFailuresSayWhy(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]string{"fail": "Failed to parse the log: boom", "empty": "wrote no logs"} {
+		tool := fakedecoder.New(t, fakedecoder.Options{Mode: mode})
+		_, err := Decode(t.Context(), tool, workDir(t))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+}
+
+func TestDecodeTimeoutKillsTheGroup(t *testing.T) {
+	t.Parallel()
+	tool := fakedecoder.New(t, fakedecoder.Options{Mode: "hang"})
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := Decode(ctx, tool, workDir(t))
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("hung decoder: %v after %s", err, time.Since(start))
+	}
+}
