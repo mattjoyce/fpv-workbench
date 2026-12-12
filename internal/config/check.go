@@ -162,11 +162,17 @@ func checkToken(path string) string {
 	return ""
 }
 
+// checkCache makes the cache directory if it is missing, as the job store does,
+// and proves a file can be written there. It refuses a directory that resolves
+// into the data root, before creating anything.
 func checkCache(path, dataRoot string) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		if root, err := filepath.EvalSymlinks(dataRoot); err == nil && within(root, real) {
+	if root, err := filepath.EvalSymlinks(dataRoot); err == nil {
+		if real, ok := resolveExisting(path); ok && within(root, real) {
 			return fmt.Errorf("cache %s resolves inside the data root %s", real, root)
 		}
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(path, ".workbench-check-*")
 	if err != nil {
@@ -174,6 +180,21 @@ func checkCache(path, dataRoot string) error {
 	}
 	_, writeErr := f.Write([]byte{0})
 	return errors.Join(writeErr, f.Close(), os.Remove(f.Name()))
+}
+
+// resolveExisting resolves symlinks in the longest existing prefix of path and
+// appends the rest, so a cache that does not exist yet can still be placed.
+func resolveExisting(path string) (string, bool) {
+	rest := ""
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(real, rest), true
+		}
+		if filepath.Dir(dir) == dir {
+			return "", false
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }
 
 // healthBody is what Anam's /healthz answers when its ledger is readable.

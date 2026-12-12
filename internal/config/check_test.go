@@ -147,3 +147,31 @@ func TestBoundedGivesUp(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestCacheIsCreatedButNeverInsideTheDataRoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(dir, "a", "b", "cache")
+	if err := checkCache(fresh, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(data, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{data, filepath.Join(data, "new"), filepath.Join(link, "new")} {
+		if err := checkCache(bad, data); err == nil || !strings.Contains(err.Error(), "inside the data root") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(data, "new")); err == nil {
+		t.Error("a refused cache was created in the data root")
+	}
+}

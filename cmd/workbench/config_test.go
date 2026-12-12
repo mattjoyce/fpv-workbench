@@ -137,7 +137,8 @@ func TestConfigFailureReport(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer srv.Close()
 	path := filepath.Join(root, "machine.yaml")
-	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: %s\nlisten_address: localhost:8800\n", path, filepath.Join(root, "nocache"), srv.URL)
+	base := fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: %s\nlisten_address: localhost:8800\n", path, filepath.Join(root, "afile", "cache"), srv.URL)
+	writeFixture(t, filepath.Join(root, "afile"), "")
 	writeFixture(t, path, base)
 	r := checkJSON(t, false, "--config", path)
 	if len(r.Settings) != len(config.Keys()) || r.Settings[2].Source != "default:token_file" {
