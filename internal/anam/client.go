@@ -168,15 +168,19 @@ func (c *Client) transportError(ctx context.Context, op string, err error) error
 // error keeps the operation, the HTTP status and Anam's own error code, when
 // it is one Anam names. An answer to /healthz, which carries no token, keeps a
 // short form of its text.
+//
+// A success is returned before anything reads the body for an error, so a
+// large page is not scanned for nothing.
 func classify(op string, status int, body []byte, auth bool) (response, error) {
+	if status >= 200 && status < 300 || status == http.StatusRequestEntityTooLarge {
+		return response{status, body}, nil
+	}
 	f := failure(body)
 	detail := f.Error
 	if auth {
 		detail = ""
 	}
 	switch {
-	case status >= 200 && status < 300, status == http.StatusRequestEntityTooLarge:
-		return response{status, body}, nil
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		return response{}, &Error{Kind: ErrTokenRefused, Op: op, Status: status}
 	case status == http.StatusBadGateway, status == http.StatusServiceUnavailable, status == http.StatusGatewayTimeout:

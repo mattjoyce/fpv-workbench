@@ -1,6 +1,7 @@
 package anam
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -489,6 +490,21 @@ func TestAnErrorNeverQuotesAnAuthenticatedAnswer(t *testing.T) {
 	}
 	if err := f.client().Health(t.Context()); !strings.Contains(err.Error(), "ledger unreadable") {
 		t.Fatal(err)
+	}
+}
+
+// A good answer is handed back as it is: classify does not read a page of up
+// to 32 MiB for an error it would drop. AllocsPerRun reads the process's
+// allocation count, so this test does not run in parallel.
+func TestASuccessIsNotScannedForAnError(t *testing.T) {
+	page := bytes.Repeat([]byte("x "), 2<<20)
+	allocs := testing.AllocsPerRun(5, func() {
+		if r, err := classify("GET /v1/timeline", http.StatusOK, page, true); err != nil || len(r.body) != len(page) {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("a 4 MiB success made %v allocations", allocs)
 	}
 }
 
