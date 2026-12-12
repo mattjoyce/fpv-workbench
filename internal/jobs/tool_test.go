@@ -220,6 +220,21 @@ func TestStaleMarkersClear(t *testing.T) {
 	}
 }
 
+// running says whether a process is there and not a zombie. A killed tool whose
+// parent is gone stays a zombie until init reaps it, and it holds nothing, not
+// even the slot, so it counts as gone.
+func running(pid int) bool {
+	if unix.Kill(pid, 0) != nil {
+		return false
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") // Linux only
+	if err != nil {
+		return true
+	}
+	i := strings.LastIndex(string(b), ") ")
+	return i < 0 || len(b) <= i+2 || b[i+2] != 'Z'
+}
+
 // A tool must not outlive the workbench with the slot free. The test runs the
 // workbench side in a child process, kills that process outright, and then looks
 // for the tool: it may be gone, or it may be running with the slot still taken.
@@ -274,7 +289,7 @@ func TestToolKeepsTheSlotWhenTheWorkbenchDies(t *testing.T) {
 		lock, err := s.slot()
 		if err == nil {
 			// The slot is free, so the tool must be gone.
-			if unix.Kill(pid, 0) == nil {
+			if running(pid) {
 				t.Fatal("the heavy slot is free while the orphaned tool still runs")
 			}
 			if err = releaseSlot(lock, false); err != nil {
@@ -288,7 +303,7 @@ func TestToolKeepsTheSlotWhenTheWorkbenchDies(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// Still busy after 3 s: the tool holds the slot, as it should on macOS.
-	if unix.Kill(pid, 0) != nil {
+	if !running(pid) {
 		t.Fatal("the slot is held but the tool is gone")
 	}
 }
@@ -323,12 +338,12 @@ func TestCloseStopsTheToolAndStoresNothing(t *testing.T) {
 		t.Fatal("the job reported success after close")
 	}
 	for range 100 {
-		if unix.Kill(pid, 0) != nil {
+		if !running(pid) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if unix.Kill(pid, 0) == nil {
+	if running(pid) {
 		t.Fatal("the tool survived the close")
 	}
 	if _, err := s.Lookup(j.Key); !errors.Is(err, fs.ErrNotExist) {
