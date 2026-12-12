@@ -44,6 +44,7 @@ type Traces struct {
 
 	mu             sync.Mutex
 	decoderVersion string
+	digests        map[string]string
 }
 
 // OpenTraces opens the cache named in the config. Close it when done.
@@ -69,12 +70,9 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	if !ok {
 		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
 	}
-	digest := ev.SHA256
-	if digest == "" {
-		var err error
-		if digest, _, err = readFile(t.cfg.DataRoot, ev.Path); err != nil {
-			return traces.File{}, err
-		}
+	digest, err := t.Digest(ev)
+	if err != nil {
+		return traces.File{}, err
 	}
 	version := ""
 	if kind == traces.KindBlackbox {
@@ -102,6 +100,32 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 		return traces.File{}, fmt.Errorf("cached traces of %s: %w", ev.Path, err)
 	}
 	return file, nil
+}
+
+// Digest is the sha256 the cache key of a file uses: the one its manifest
+// declares, and for a file the manifests do not list, the one of its bytes,
+// which is read once.
+func (t *Traces) Digest(ev session.Evidence) (string, error) {
+	if ev.SHA256 != "" {
+		return ev.SHA256, nil
+	}
+	t.mu.Lock()
+	d, ok := t.digests[ev.Path]
+	t.mu.Unlock()
+	if ok {
+		return d, nil
+	}
+	d, _, err := readFile(t.cfg.DataRoot, ev.Path)
+	if err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.digests == nil {
+		t.digests = map[string]string{}
+	}
+	t.digests[ev.Path] = d
+	return d, nil
 }
 
 // tool resolves the decoder version, once it has answered.

@@ -1,0 +1,388 @@
+// Package align places each blackbox log on the radio's clock. It reads only the
+// traces extract left in the cache and the session folder, so it runs with Anam
+// down, and it is not a heavy job: it starts no tool and never takes the heavy
+// slot.
+package align
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+)
+
+// ReportSchema names the align report in the CLI contract.
+const ReportSchema = "workbench.align/1"
+
+// PlacementSchema names the placement value in the contract.
+const PlacementSchema = "workbench.placement/1"
+
+// The job names of the results.
+const (
+	BlackboxJob = "blackbox-align"
+	RadioJob    = "radio-read"
+)
+
+// Statuses of one result, as in the extract report.
+const (
+	StatusOK      = extract.StatusOK
+	StatusFailed  = extract.StatusFailed
+	StatusSkipped = extract.StatusSkipped
+)
+
+// Placement is where one blackbox log sits on the radio's clock, and the
+// evidence for it. It is a value: aligning again with a better method gives a
+// new one, and nothing edits an old one.
+type Placement struct {
+	Schema string `json:"schema"`
+	Kind   string `json:"kind"`
+	// File is the evidence file, relative to the data root, and Log the log in it
+	// counted from one.
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+	Log    int    `json:"log"`
+	// RadioFile is the armed radio log it was paired with.
+	RadioFile string `json:"radio_file"`
+	// Start is the log's first frame on the radio clock, and PowerOn the FC's
+	// power-on, which is Start less the first frame's time since power-on. The
+	// Ms fields are the same instants as milliseconds with the radio's wall clock
+	// read as UTC, as the radio traces have it. The strings carry the zone when
+	// the session file gives it.
+	Start     string `json:"start"`
+	StartMs   int64  `json:"start_ms"`
+	PowerOn   string `json:"power_on"`
+	PowerOnMs int64  `json:"power_on_ms"`
+	// Method says what placed it.
+	Method string `json:"method"`
+	// Correlation and ResidualUs are the evidence of the method: Pearson's
+	// correlation and the RMS difference in microseconds of pulse width, of the
+	// throttle for a throttle fit and of the sticks that moved otherwise. They are
+	// null when nothing moved.
+	Correlation *float64 `json:"correlation"`
+	ResidualUs  *float64 `json:"residual_us"`
+	// CrossChecks compare all four sticks at the placement.
+	CrossChecks []Agreement `json:"cross_checks"`
+	Confidence  string      `json:"confidence"`
+	// Pack is the number of the pack the log belongs to, from one in time order,
+	// and Battery its name when the session file names it.
+	Pack    int      `json:"pack"`
+	Battery string   `json:"battery,omitempty"`
+	Notes   []string `json:"notes"`
+}
+
+// Report is the one JSON document the command writes to stdout.
+type Report struct {
+	Schema  string `json:"schema"`
+	Version string `json:"version"`
+	Session string `json:"session"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	// RadioUTCOffset is the radio's zone from the session file, empty when the
+	// session has none, and then the times are the radio's own clock.
+	RadioUTCOffset string     `json:"radio_utc_offset,omitempty"`
+	Search         Search     `json:"search"`
+	Results        []Result   `json:"results"`
+	Radio          []RadioLog `json:"radio_logs"`
+	Packs          Packs      `json:"packs"`
+	Summary        Summary    `json:"summary"`
+
+	code int
+}
+
+// Search says how a log was looked for on the radio clock.
+type Search struct {
+	SpanS  float64 `json:"span_s"`
+	StepMs int     `json:"step_ms"`
+}
+
+// ExitCode follows the CLI contract, as extract's does.
+func (r Report) ExitCode() int { return r.code }
+
+// Summary counts the results and the placements.
+type Summary struct {
+	OK         int `json:"ok"`
+	Failed     int `json:"failed"`
+	Skipped    int `json:"skipped"`
+	Placed     int `json:"placed"`
+	Duplicates int `json:"duplicates"`
+}
+
+// Result is the outcome of the job on one file. A blackbox file's result lists
+// the placements of its logs, the logs it dropped as duplicates and the logs it
+// could not place.
+type Result struct {
+	Job          string      `json:"job"`
+	File         string      `json:"file"`
+	SHA256       string      `json:"sha256,omitempty"`
+	Status       string      `json:"status"`
+	Reason       string      `json:"reason,omitempty"`
+	RetryMayHelp bool        `json:"retry_may_help,omitempty"`
+	Placements   []Placement `json:"placements,omitempty"`
+	Duplicates   []Duplicate `json:"duplicates,omitempty"`
+	Unplaced     []Unplaced  `json:"unplaced,omitempty"`
+	// Warnings say what a reader of the result must know, such as that a file
+	// repeats logs of other files.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// Options are the caller's choices.
+type Options struct {
+	// Version is the workbench version named in the report.
+	Version string
+	// Log receives progress lines. Nil discards them.
+	Log *slog.Logger
+	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
+	Deadline time.Duration
+}
+
+// Run aligns the blackbox logs of a session. It always returns a report. A
+// problem that stops the whole run is in Error and in the exit code.
+func Run(ctx context.Context, cfg config.Config, name string, opt Options) Report {
+	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Results: []Result{},
+		Search: Search{SpanS: searchSpan, StepMs: int(searchStep * 1000)}, Radio: []RadioLog{}, Packs: Packs{List: []Pack{}}}
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if opt.Deadline <= 0 {
+		opt.Deadline = 30 * time.Second
+	}
+	folder, code, err := extract.ReadFolder(cfg.DataRoot, r.Session, opt.Deadline)
+	if err != nil {
+		r.Error, r.code = err.Error(), code
+		return r
+	}
+	tr, err := extract.OpenTraces(cfg)
+	if err != nil {
+		r.Error, r.code = err.Error(), 3
+		return r
+	}
+	defer func() { _ = tr.Close() }()
+
+	in := input{}
+	if meta, ok := folder.Metadata(); ok {
+		in.offset = meta.RadioUTCOffset
+		in.names = meta.BatteryNames
+		in.order = meta.PackOrder
+		r.RadioUTCOffset = meta.RadioUTCOffset
+	}
+	l := &loader{ctx: ctx, tr: tr, log: opt.Log}
+	var files []loaded
+	for _, ev := range folder.Evidence() {
+		kind, ok := extract.Kind(ev)
+		if !ok {
+			continue
+		}
+		if ctx.Err() != nil {
+			r.Error, r.code = "interrupted before the last file was read", 3
+			break
+		}
+		files = append(files, l.load(ev, kind))
+	}
+	if r.code == 0 {
+		r.assemble(in, files)
+	}
+	r.finish()
+	return r
+}
+
+// loaded is one evidence file as align read it, or why it could not.
+type loaded struct {
+	ev     session.Evidence
+	kind   string
+	radio  *radio
+	boxes  []*box
+	status string // empty when the traces were read
+	reason string
+	retry  bool
+}
+
+type loader struct {
+	ctx context.Context
+	tr  *extract.Traces
+	log *slog.Logger
+}
+
+func (l *loader) load(ev session.Evidence, kind string) loaded {
+	out := loaded{ev: ev, kind: kind}
+	f, err := l.tr.Read(l.ctx, ev)
+	var failed *extract.FailedError
+	switch {
+	case err == nil:
+	case errors.Is(err, extract.ErrNotExtracted):
+		out.status, out.reason, out.retry = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true
+		return out
+	case errors.Is(err, extract.ErrNoDecoder):
+		out.status, out.reason, out.retry = StatusSkipped, err.Error(), true
+		return out
+	case errors.As(err, &failed):
+		out.status, out.reason, out.retry = StatusFailed, failed.Error(), failed.RetryMayHelp
+		return out
+	default:
+		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
+		return out
+	}
+	if out.ev.SHA256, err = l.tr.Digest(ev); err != nil {
+		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
+		return out
+	}
+	switch kind {
+	case traces.KindRadio:
+		if len(f.Logs) == 1 {
+			lg := f.Logs[0]
+			rd := &radio{file: ev.Path, sha: out.ev.SHA256, log: lg, armed: armed(lg), duration: float64(lg.DurationUs) / 1e6}
+			if c, ok := lg.Column("time_ms"); ok && len(c.Data) > 0 {
+				rd.startMs = c.Data[0]
+			}
+			out.radio = rd
+		}
+	default:
+		for _, lg := range f.Logs {
+			out.boxes = append(out.boxes, &box{file: ev.Path, sha: out.ev.SHA256, index: lg.Index, digest: contentDigest(lg),
+				log: slim(lg), single: len(f.Logs) == 1, duration: float64(lg.DurationUs) / 1e6})
+		}
+	}
+	return out
+}
+
+// slim keeps the columns the fit reads, so the rest can be freed.
+func slim(l traces.Log) traces.Log {
+	keep := []string{"time_us", "rc_roll", "rc_pitch", "rc_yaw", "rc_throttle"}
+	out := traces.Log{Index: l.Index, Rows: l.Rows, DurationUs: l.DurationUs}
+	for _, name := range keep {
+		if c, ok := l.Column(name); ok {
+			out.Columns = append(out.Columns, c)
+		}
+	}
+	return out
+}
+
+// contentDigest identifies a log by what it holds, so the same log in two files
+// is the same. It covers every column's name, type, scale, labels and values,
+// except energy. The decoder adds up energy from the current as it goes, and does
+// not start again at each log of a file, so a log inside btfl_all.bbl carries the
+// energy of every log before it and differs from the same log on its own.
+func contentDigest(l traces.Log) string {
+	h := sha256.New()
+	var buf [8]byte
+	for _, c := range l.Columns {
+		if c.Name == "energy" {
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "%s|%s|%d|%s\n", c.Name, c.Type, c.Decimals, strings.Join(c.Strings, "\x00"))
+		for _, v := range c.Data {
+			binary.LittleEndian.PutUint64(buf[:], uint64(v)) //nolint:gosec,nolintlint // two's complement is the point
+			_, _ = h.Write(buf[:])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// assemble places the logs and writes the results, one per file in path order.
+func (r *Report) assemble(in input, files []loaded) {
+	// A radio log with no traces yet could be any of the pairs, so nothing is
+	// placed until extract has run on it. A radio log that failed is left out.
+	blocked := ""
+	for _, f := range files {
+		if f.kind == traces.KindRadio {
+			switch f.status {
+			case StatusSkipped:
+				blocked = f.ev.Path + ": " + f.reason
+			case StatusFailed:
+				// Its result says so, and the others are still paired.
+			default:
+				if f.radio != nil {
+					in.radios = append(in.radios, f.radio)
+				}
+			}
+			continue
+		}
+		in.boxes = append(in.boxes, f.boxes...)
+	}
+	var out outcome
+	if blocked == "" {
+		out = compute(in)
+		r.Radio, r.Packs = out.radios, out.packs
+	}
+	for _, f := range files {
+		res := Result{Job: BlackboxJob, File: f.ev.Path, SHA256: f.ev.SHA256, Status: f.status, Reason: f.reason, RetryMayHelp: f.retry}
+		if f.kind == traces.KindRadio {
+			res.Job = RadioJob
+		}
+		switch {
+		case f.status != "":
+		case blocked != "" && f.kind != traces.KindRadio:
+			res.Status, res.Reason, res.RetryMayHelp = StatusSkipped, "radio log has no cached traces, so nothing can be paired: "+blocked, true
+		case f.kind == traces.KindRadio:
+			res.Status = StatusOK
+		default:
+			res.Status = StatusOK
+			for _, b := range f.boxes {
+				switch {
+				case out.placements[b.key()].Schema != "":
+					res.Placements = append(res.Placements, out.placements[b.key()])
+				case out.dups[b.key()].Of != "":
+					res.Duplicates = append(res.Duplicates, out.dups[b.key()])
+				default:
+					res.Unplaced = append(res.Unplaced, Unplaced{Log: b.index, Reason: out.unplaced[b.key()]})
+				}
+			}
+			if n := len(res.Duplicates); n > 0 {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("%d of %d logs repeat the content of logs in %s, so they are not placed again", n, len(f.boxes), duplicateSources(res.Duplicates)))
+			}
+			if len(res.Unplaced) > 0 {
+				res.Status = StatusFailed
+				res.Reason = fmt.Sprintf("%d of %d logs could not be placed", len(res.Unplaced), len(f.boxes)-len(res.Duplicates))
+			}
+		}
+		r.Results = append(r.Results, res)
+	}
+}
+
+func (r *Report) finish() {
+	for _, res := range r.Results {
+		switch res.Status {
+		case StatusOK:
+			r.Summary.OK++
+		case StatusFailed:
+			r.Summary.Failed++
+		default:
+			r.Summary.Skipped++
+		}
+		r.Summary.Placed += len(res.Placements)
+		r.Summary.Duplicates += len(res.Duplicates)
+	}
+	r.OK = r.Error == "" && r.Summary.Failed == 0 && r.Summary.Skipped == 0
+	switch {
+	case r.code != 0: // set when the run stopped early
+	case r.Summary.Skipped > 0:
+		r.code = 3
+	case r.Summary.Failed > 0:
+		r.code = 1
+	}
+}
+
+// duplicateSources names the files a result's duplicates repeat.
+func duplicateSources(dups []Duplicate) string {
+	var names []string
+	for _, d := range dups {
+		if !slices.Contains(names, d.Of) {
+			names = append(names, d.Of)
+		}
+	}
+	if len(names) > 3 {
+		return fmt.Sprintf("%d other files", len(names))
+	}
+	return strings.Join(names, ", ")
+}

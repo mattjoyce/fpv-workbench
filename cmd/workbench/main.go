@@ -72,6 +72,8 @@ const usage = `usage: workbench <command>
   cache prune              remove cache entries (--all or --older-than), JSON report on stdout
   extract <session>        decode blackbox logs and parse radio logs into the cache
                            (JSON report on stdout, --retry reruns cached failures)
+  align <session>          place blackbox logs on the radio clock by throttle fit and find
+                           the packs (JSON report on stdout; reads the cache extract filled)
 
 Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not answering.
 `
@@ -95,6 +97,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "align" {
+		return alignCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)

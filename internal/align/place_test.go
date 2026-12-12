@@ -1,0 +1,316 @@
+package align
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+)
+
+func place(t *testing.T, o outcome, in input, i int) Placement {
+	t.Helper()
+	pl, ok := o.placements[in.boxes[i].key()]
+	if !ok {
+		t.Fatalf("log %d not placed: %q", i, o.unplaced[in.boxes[i].key()])
+	}
+	return pl
+}
+
+func near(t *testing.T, what string, got, want int64, tol int64) {
+	t.Helper()
+	if d := got - want; d < -tol || d > tol {
+		t.Errorf("%s: %d, want %d within %d ms (off by %d)", what, got, want, tol, d)
+	}
+}
+
+func TestThrottleFitFindsTheFirstFrame(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), moving(2), moving(3)}, 30, []int{3})
+	o := compute(in)
+	for i := range truth {
+		pl := place(t, o, in, i)
+		near(t, pl.File, pl.StartMs, truth[i], 10)
+		if pl.Method != MethodThrottle || pl.Confidence != High || pl.Pack != 1 || pl.RadioFile != in.radios[i].file {
+			t.Errorf("%+v", pl)
+		}
+		if pl.Correlation == nil || *pl.Correlation < 0.99 || pl.ResidualUs == nil || *pl.ResidualUs > 5 {
+			t.Errorf("evidence %v %v", pl.Correlation, pl.ResidualUs)
+		}
+		if len(pl.CrossChecks) != 4 || pl.CrossChecks[2].Axis != "yaw" || pl.CrossChecks[2].Corr == nil || *pl.CrossChecks[2].Corr < 0.99 {
+			t.Errorf("cross-checks %+v", pl.CrossChecks)
+		}
+		if pl.Schema != PlacementSchema || pl.Kind != "blackbox" || pl.Start == "" || pl.PowerOn == "" {
+			t.Errorf("%+v", pl)
+		}
+	}
+	// The three flights share one power-on, which is the pack's.
+	if len(o.packs.List) != 1 || o.packs.Status != "unnamed" || len(o.packs.List[0].Arms) != 3 {
+		t.Fatalf("%+v", o.packs)
+	}
+	near(t, "pack power-on", o.packs.List[0].PowerOnMs, truth[0]-80_040, 10)
+}
+
+func TestTheShiftIsFoundAnywhereInThreeSeconds(t *testing.T) {
+	t.Parallel()
+	for _, shift := range []float64{-2.5, -0.37, 0, 1.23, 2.9} {
+		f := moving(4)
+		rl := synthRadio(f, 1_797_000_000_000, 40, true)
+		// The blackbox's first frame is shift seconds after the radio's first
+		// row, and a flight that began earlier is cut to what both recorded.
+		bl := synthBox(f, 1, shift, 100, 38)
+		in := input{radios: []*radio{radioOf("r.csv", rl)}, boxes: []*box{boxOf("b.bbl", true, bl)}}
+		o := compute(in)
+		pl := place(t, o, in, 0)
+		near(t, "start", pl.StartMs, 1_797_000_000_000+int64(shift*1000), 10)
+	}
+}
+
+func TestAThrottleHeldStillIsPlacedByItsPacksPowerOn(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), turtle(2), moving(3)}, 12, []int{3})
+	o := compute(in)
+	pl := place(t, o, in, 1)
+	near(t, "turtle", pl.StartMs, truth[1], 10)
+	if pl.Method != MethodPackPowerOn || pl.Pack != 1 {
+		t.Fatalf("%+v", pl)
+	}
+	if !slices.ContainsFunc(pl.Notes, func(n string) bool { return strings.Contains(n, "stick fit agrees with the pack's power-on") }) {
+		t.Errorf("notes %v", pl.Notes)
+	}
+	if pl.Correlation == nil || *pl.Correlation < 0.99 {
+		t.Errorf("the sticks do not agree at the placement: %v", pl.Correlation)
+	}
+	if o.packs.List[0].PowerOnFrom != MethodThrottle || len(o.packs.List[0].Arms) != 3 {
+		t.Errorf("%+v", o.packs.List[0])
+	}
+}
+
+func TestAStickFitPlacesAFlatThrottleWithNoPackToGoOn(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{turtle(5)}, 12, []int{1})
+	o := compute(in)
+	pl := place(t, o, in, 0)
+	if pl.Method != MethodSticks || pl.Confidence != Medium {
+		t.Fatalf("%+v", pl)
+	}
+	near(t, "start", pl.StartMs, truth[0], 10)
+	if o.packs.List[0].PowerOnFrom != MethodSticks {
+		t.Errorf("%+v", o.packs.List[0])
+	}
+}
+
+func TestNothingToFitFallsBackToTheFirstRow(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{still()}, 12, []int{1})
+	o := compute(in)
+	pl := place(t, o, in, 0)
+	if pl.Method != MethodFirstRow || pl.Confidence != Low || pl.StartMs != in.radios[0].startMs || pl.Correlation != nil || pl.ResidualUs != nil {
+		t.Fatalf("%+v", pl)
+	}
+	if len(o.packs.List) != 1 || o.packs.List[0].PowerOnFrom != MethodFirstRow {
+		t.Errorf("%+v", o.packs)
+	}
+}
+
+func TestAFlatLogJoinsThePackItsPowerOnIsNear(t *testing.T) {
+	t.Parallel()
+	// Two packs, and a still arm between flights of the second.
+	in, _ := world([]flight{moving(1), moving(2), still(), moving(3)}, 12, []int{1, 3})
+	o := compute(in)
+	if len(o.packs.List) != 2 {
+		t.Fatalf("%d packs: %+v", len(o.packs.List), o.packs)
+	}
+	if got := []int{place(t, o, in, 0).Pack, place(t, o, in, 1).Pack, place(t, o, in, 2).Pack, place(t, o, in, 3).Pack}; !slices.Equal(got, []int{1, 2, 2, 2}) {
+		t.Fatalf("packs %v", got)
+	}
+	if pl := place(t, o, in, 2); pl.Method != MethodPackPowerOn || pl.Confidence != Medium {
+		t.Errorf("%+v", pl)
+	}
+}
+
+func TestPackNamesFollowTheSessionFile(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1), moving(2), moving(3), moving(4)}, 12, []int{1, 2, 1})
+	in.names, in.order = []string{"Amber", "Teal"}, []int{2, 1, 2}
+	o := compute(in)
+	if o.packs.Status != "named" || o.packs.Measured != 3 || *o.packs.Declared != 3 {
+		t.Fatalf("%+v", o.packs)
+	}
+	var got []string
+	for i := range in.boxes {
+		got = append(got, place(t, o, in, i).Battery)
+	}
+	if !slices.Equal(got, []string{"Teal", "Amber", "Amber", "Teal"}) {
+		t.Fatalf("batteries %v", got)
+	}
+	for _, p := range o.packs.List {
+		if !p.Proposed || p.Battery == "" {
+			t.Errorf("%+v", p)
+		}
+	}
+}
+
+func TestDisagreeingPacksAreReportedAndNotProposed(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1), moving(2), moving(3)}, 12, []int{1, 1, 1})
+	in.names, in.order = []string{"Amber", "Teal"}, []int{1, 2}
+	o := compute(in)
+	if o.packs.Status != "disagree" || o.packs.Measured != 3 || *o.packs.Declared != 2 || !strings.Contains(o.packs.Reason, "2 packs") || !strings.Contains(o.packs.Reason, "3") {
+		t.Fatalf("%+v", o.packs)
+	}
+	for _, p := range o.packs.List {
+		if p.Proposed || p.Battery != "" {
+			t.Errorf("a pack was proposed: %+v", p)
+		}
+	}
+	for i := range in.boxes {
+		if b := place(t, o, in, i).Battery; b != "" {
+			t.Errorf("log %d was given battery %q", i, b)
+		}
+	}
+	// The placements stand, since they do not depend on the names.
+	if len(o.placements) != 3 {
+		t.Errorf("%d placements", len(o.placements))
+	}
+}
+
+func TestNoPackOrderLeavesPacksNumberedButUnnamed(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1), moving(2)}, 12, []int{1, 1})
+	o := compute(in)
+	if o.packs.Status != "unnamed" || o.packs.Declared != nil || o.packs.Reason == "" || !o.packs.List[0].Proposed || o.packs.List[0].Battery != "" {
+		t.Fatalf("%+v", o.packs)
+	}
+}
+
+func TestACopyOfALogIsDroppedAsADuplicate(t *testing.T) {
+	t.Parallel()
+	const arm = int64(1_797_053_853_450)
+	var in input
+	var copies []*box
+	for i := range 2 {
+		f := moving(i + 1)
+		in.radios = append(in.radios, radioOf("r.csv", synthRadio(f, arm+int64(i)*40_000, 12, true)))
+		in.boxes = append(in.boxes, boxOf("b0"+string(rune('1'+i))+".bbl", true, synthBox(f, 1, 0.04, 80+40*float64(i), 12)))
+		// The whole-flash dump repeats each log, with the energy the decoder had
+		// summed up by the time it reached it.
+		l := synthBox(f, i+1, 0.04, 80+40*float64(i), 12)
+		for k := range l.Columns[len(l.Columns)-1].Data {
+			l.Columns[len(l.Columns)-1].Data[k] = int64(1000*i + k)
+		}
+		copies = append(copies, boxOf("all.bbl", false, l))
+	}
+	in.boxes = append(in.boxes, copies...)
+	o := compute(in)
+	if len(o.dups) != 2 || len(o.placements) != 2 {
+		t.Fatalf("%d duplicates, %d placements, unplaced %v", len(o.dups), len(o.placements), o.unplaced)
+	}
+	d := o.dups[copies[1].key()]
+	if d.Of != "b02.bbl" || d.OfLog != 1 || len(d.ContentHash) != 64 {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestTwoIdenticalSingleLogFilesKeepTheFirst(t *testing.T) {
+	t.Parallel()
+	l := synthBox(moving(1), 1, 0.04, 80, 12)
+	a, b := boxOf("a.bbl", true, l), boxOf("b.bbl", true, l)
+	kept, dups := dedupe([]*box{a, b})
+	if len(kept) != 1 || kept[0] != a || dups[b.key()].Of != "a.bbl" {
+		t.Fatalf("%v %v", kept, dups)
+	}
+	// A log that merely resembles another is not a copy.
+	if kept, dups := dedupe([]*box{a, boxOf("c.bbl", true, synthBox(moving(2), 1, 0.04, 80, 12))}); len(kept) != 2 || len(dups) != 0 {
+		t.Fatalf("%v %v", kept, dups)
+	}
+}
+
+func TestRadioLogsThatNeverArmedOrHaveNoPartnerAreReported(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1), moving(2)}, 12, []int{2})
+	// A never-armed log in the middle, a radio log with no blackbox log at the
+	// end, and a blackbox log with no radio log in the middle.
+	in.radios = slices.Insert(in.radios, 1, radioOf("never.csv", synthRadio(still(), 1_797_053_900_000, 2, false)))
+	in.radios = append(in.radios, radioOf("lonely.csv", synthRadio(moving(9), 1_797_054_200_000, 40, true)))
+	in.boxes = append(in.boxes, boxOf("z.bbl", true, synthBox(moving(8), 1, 0.04, 500, 25)))
+	o := compute(in)
+	if len(o.placements) != 2 {
+		t.Fatalf("%d placements", len(o.placements))
+	}
+	status := map[string]string{}
+	for _, r := range o.radios {
+		status[r.File] = r.Status
+	}
+	if status["never.csv"] != "never armed" || status["lonely.csv"] != "no blackbox log" || status["r01.csv"] != "paired" {
+		t.Fatalf("%v", status)
+	}
+	if why := o.unplaced[in.boxes[2].key()]; !strings.Contains(why, "no armed radio log pairs") {
+		t.Fatalf("unplaced %q", why)
+	}
+}
+
+func TestPairsDoNotCrossAndNeedAboutTheSameLength(t *testing.T) {
+	t.Parallel()
+	mk := func(durs ...float64) []*radio {
+		var out []*radio
+		for _, d := range durs {
+			out = append(out, &radio{duration: d})
+		}
+		return out
+	}
+	mkb := func(durs ...float64) []*box {
+		var out []*box
+		for _, d := range durs {
+			out = append(out, &box{duration: d})
+		}
+		return out
+	}
+	// The radio log of 90 s has no blackbox partner of about its length.
+	got := pairUp(mk(30, 90, 60), mkb(31, 61))
+	if len(got) != 2 || got[0] != 0 || got[2] != 1 {
+		t.Fatalf("%v", got)
+	}
+	// Equal counts and lengths pair in order.
+	got = pairUp(mk(10, 20, 30), mkb(10.5, 19, 31))
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 2 {
+		t.Fatalf("%v", got)
+	}
+	// A radio log may run a few seconds past the blackbox, as a turtle's does.
+	if got = pairUp(mk(10.5), mkb(8.5)); len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+	if got = pairUp(mk(40), mkb(8.5)); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAnUnreadableOrEmptyLogIsUnplacedNotDuplicate(t *testing.T) {
+	t.Parallel()
+	in, _ := world([]flight{moving(1)}, 12, []int{1})
+	empty := traces.Log{Index: 1, Info: map[string]string{"unreadable": "true"}, Columns: []traces.Column{}}
+	in.boxes = append(in.boxes, boxOf("x.bbl", true, empty), boxOf("y.bbl", true, empty))
+	o := compute(in)
+	if len(o.dups) != 0 || len(o.placements) != 1 || len(o.unplaced) != 2 {
+		t.Fatalf("%v %v %v", o.dups, o.placements, o.unplaced)
+	}
+}
+
+func TestTheFitMatchesTheLegacyOnTheMath(t *testing.T) {
+	t.Parallel()
+	// numpy.interp holds the ends and is linear between samples.
+	got := interp([]float64{-1, 0, 0.5, 1, 1.5, 2, 3}, []float64{0, 1, 2}, []float64{10, 20, 40})
+	want := []float64{10, 10, 15, 20, 30, 40, 40}
+	for i := range want {
+		if math.Abs(got[i]-want[i]) > 1e-9 {
+			t.Errorf("interp %d: %v, want %v", i, got[i], want[i])
+		}
+	}
+	if c := corr([]float64{1, 2, 3}, []float64{2, 4, 6}); math.Abs(c-1) > 1e-12 {
+		t.Errorf("corr %v", c)
+	}
+	if c := corr([]float64{1, 1, 1}, []float64{2, 4, 6}); !math.IsNaN(c) {
+		t.Errorf("a constant series correlates: %v", c)
+	}
+}

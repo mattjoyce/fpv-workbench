@@ -187,7 +187,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	if opt.Deadline <= 0 {
 		opt.Deadline = 30 * time.Second
 	}
-	folder, code, err := readFolder(cfg.DataRoot, r.Session, opt.Deadline)
+	folder, code, err := ReadFolder(cfg.DataRoot, r.Session, opt.Deadline)
 	if err != nil {
 		r.Error, r.code = err.Error(), code
 		return r
@@ -242,10 +242,10 @@ func (r *Report) finish() {
 	}
 }
 
-// readFolder reads the session folder, bounded by a deadline because a hung
+// ReadFolder reads the session folder, bounded by a deadline because a hung
 // mount blocks a call that no context reaches. An unreachable data root is a
 // dependency problem and a missing session is a usage problem.
-func readFolder(dataRoot, name string, deadline time.Duration) (session.Folder, int, error) {
+func ReadFolder(dataRoot, name string, deadline time.Duration) (session.Folder, int, error) {
 	type outcome struct {
 		f    session.Folder
 		code int
