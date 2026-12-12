@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -156,6 +157,14 @@ type Result struct {
 	code int // the exit code a skipped result asks for
 }
 
+// NeedsExtract says the file was skipped because extract has not run on it, or
+// on a radio log it would be paired with.
+func (r Result) NeedsExtract() bool { return r.Status == StatusSkipped && r.code == exitMissedStep }
+
+// DependencyDown says the file was skipped because something it needs did not
+// answer: the data root or the decoder.
+func (r Result) DependencyDown() bool { return r.Status == StatusSkipped && r.code == exitDependency }
+
 // Options are the caller's choices.
 type Options struct {
 	// Version is the workbench version named in the report.
@@ -164,6 +173,15 @@ type Options struct {
 	Log *slog.Logger
 	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
 	Deadline time.Duration
+	// ReadOnly reads the cache as jobs.OpenReader does, so the run makes no
+	// directory, writes no marker and claims nothing: it is how status looks.
+	// A cache that is not there holds nothing, and every log is skipped as not
+	// extracted. A run that is not ReadOnly opens the cache as extract does.
+	ReadOnly bool
+	// DecoderVersion, when set, gives the decoder's version in place of starting
+	// blackbox_decode --help to ask, so a caller that has asked already starts
+	// no tool here. It applies to a ReadOnly run.
+	DecoderVersion func(ctx context.Context) (string, error)
 }
 
 // Run aligns the blackbox logs of a session. It always returns a report. A
@@ -182,12 +200,12 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		r.Error, r.code = err.Error(), code
 		return r
 	}
-	tr, err := extract.OpenTraces(cfg)
+	tr, closeTraces, err := openTraces(cfg, opt)
 	if err != nil {
 		r.Error, r.code = err.Error(), 3
 		return r
 	}
-	defer func() { _ = tr.Close() }()
+	defer func() { _ = closeTraces() }()
 
 	in := input{}
 	if meta, ok := folder.Metadata(); ok {
@@ -214,6 +232,37 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	r.finish()
 	return r
+}
+
+// openTraces opens the cache for the run, and the function that closes it.
+func openTraces(cfg config.Config, opt Options) (cachedTraces, func() error, error) {
+	if !opt.ReadOnly {
+		tr, err := extract.OpenTraces(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tr, tr.Close, nil
+	}
+	tr, err := extract.OpenTracesReader(cfg, opt.DecoderVersion)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// Nothing was ever extracted on this machine.
+		return emptyCache{}, func() error { return nil }, nil
+	case err != nil:
+		return nil, nil, err
+	}
+	return tr, tr.Close, nil
+}
+
+// emptyCache is a cache with nothing in it: every log is not extracted.
+type emptyCache struct{}
+
+func (emptyCache) Read(context.Context, session.Evidence) (traces.File, error) {
+	return traces.File{}, extract.ErrNotExtracted
+}
+
+func (emptyCache) Digest(_ context.Context, ev session.Evidence) (string, error) {
+	return ev.SHA256, nil
 }
 
 // loaded is one evidence file as align read it, or why it could not.

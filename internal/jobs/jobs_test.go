@@ -839,6 +839,26 @@ func TestReaderChangesNothing(t *testing.T) {
 	if got, err := r.Lookup(job().Key); err != nil || got.OutputSHA256 != m.OutputSHA256 {
 		t.Fatalf("%+v %v", got, err)
 	}
+	// Its output opens to read, and a result that is not there does not.
+	stored := listing(t, s.root.Name())
+	out, err := r.OpenOutput(job().Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(out); err != nil || string(b) != "done" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	absent := job()
+	absent.Version = "absent"
+	if _, err := r.OpenOutput(absent.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%v", err)
+	}
+	if after := listing(t, s.root.Name()); !slices.Equal(stored, after) {
+		t.Fatalf("reading an output changed the cache: %v, was %v", after, stored)
+	}
 }
 
 // Verify checks the output as a cached run does: a manifest whose output is

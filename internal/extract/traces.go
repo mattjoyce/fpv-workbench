@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"sync"
 
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
@@ -40,11 +42,22 @@ func (f *FailedError) Error() string {
 // the heavy slot.
 type Traces struct {
 	cfg   config.Config
-	store *jobs.Store
+	store traceStore
+	// version answers for the decoder's version, and nil starts the decoder to
+	// ask. A reader that has the version already hands it in, so that reading
+	// starts no tool.
+	version func(ctx context.Context) (string, error)
 
 	mu             sync.Mutex
 	decoderVersion string
 	digests        map[string]string
+}
+
+// traceStore is what Traces reads a cache through: *jobs.Store and *jobs.Reader.
+type traceStore interface {
+	Lookup(k resolver.Key) (jobs.Manifest, error)
+	OpenOutput(k resolver.Key) (*os.File, error)
+	Close() error
 }
 
 // OpenTraces opens the cache named in the config. Close it when done.
@@ -54,6 +67,20 @@ func OpenTraces(cfg config.Config) (*Traces, error) {
 		return nil, err
 	}
 	return &Traces{cfg: cfg, store: store}, nil
+}
+
+// OpenTracesReader opens the cache named in the config to read, as
+// jobs.OpenReader does: it makes no directory, writes no marker and takes no
+// slot, so a command that only looks never claims a cache. A cache that is not
+// there is fs.ErrNotExist. version, when set, gives the decoder's version in
+// place of starting the decoder to ask, so the caller can share one answer
+// among its reads. Close it when done.
+func OpenTracesReader(cfg config.Config, version func(ctx context.Context) (string, error)) (*Traces, error) {
+	store, err := jobs.OpenReader(cfg.CacheDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Traces{cfg: cfg, store: store, version: version}, nil
 }
 
 // Close releases the cache.
@@ -136,7 +163,13 @@ func (t *Traces) tool(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.decoderVersion == "" {
-		_, v, err := blackbox.Version(ctx, t.cfg.BlackboxDecode)
+		var v string
+		var err error
+		if t.version != nil {
+			v, err = t.version(ctx)
+		} else {
+			_, v, err = blackbox.Version(ctx, t.cfg.BlackboxDecode)
+		}
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrNoDecoder, err)
 		}
