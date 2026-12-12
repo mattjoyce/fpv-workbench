@@ -285,6 +285,23 @@ func TestShortDecoderOutputIsNotStoredAsOK(t *testing.T) {
 	}
 }
 
+func TestAnUnreadableLogIsReportedAndTheRestKept(t *testing.T) {
+	t.Parallel()
+	cut := fakedecoder.Log{NoSummary: true}
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6), cut, okLog(4)}})
+	r := w.run(Options{})
+	b := find(t, r, "btfl_001.bbl")
+	if r.ExitCode() != 0 || b.Status != StatusOK || len(b.Logs) != 3 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), b)
+	}
+	if b.Logs[0].Unreadable || !b.Logs[1].Unreadable || b.Logs[2].Unreadable || b.Logs[0].Frames != 6 || b.Logs[2].Frames != 4 {
+		t.Fatalf("%+v", b.Logs)
+	}
+	if !slices.ContainsFunc(b.Warnings, func(w string) bool { return strings.HasPrefix(w, "log 2: ") && strings.Contains(w, "empty CSV") }) {
+		t.Fatalf("warnings %v", b.Warnings)
+	}
+}
+
 func TestMissingDecoderSkipsItsJobsAndExits3(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, fakedecoder.Options{})

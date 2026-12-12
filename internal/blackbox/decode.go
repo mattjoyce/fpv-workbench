@@ -113,6 +113,8 @@ func checkFrames(logs []traces.Log, frames map[int]int) error {
 		l := &logs[i]
 		want, ok := frames[l.Index]
 		switch {
+		case !ok && l.Info[UnreadableKey] == "true":
+			// The decoder prints a count only for a log it parsed.
 		case !ok:
 			l.Notes = append(l.Notes, "the decoder printed no frame count for this log, so its rows are not checked")
 		case want != l.Rows:
@@ -146,7 +148,11 @@ func readOutputs(dir string) ([]traces.Log, error) {
 	logs := make([]traces.Log, 0, len(indexes))
 	for _, n := range indexes {
 		l, err := readLog(dir, n)
-		if err != nil {
+		var bad badLog
+		if errors.As(err, &bad) {
+			// One log the decoder could not read does not cost the others.
+			l = unreadable(n, nil, "the log could not be read: "+bad.Error())
+		} else if err != nil {
 			return nil, fmt.Errorf("log %d: %w", n, err)
 		}
 		logs = append(logs, l)

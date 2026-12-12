@@ -1,6 +1,7 @@
 package blackbox
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -165,9 +166,20 @@ func TestCleanEndFalseWithoutTheEvent(t *testing.T) {
 
 func TestParseRefusesWhatIsNotADecoderCSV(t *testing.T) {
 	t.Parallel()
-	for name, csv := range map[string]string{"empty": "", "no clock": "a, b\n1, 2\n"} {
-		if _, err := Parse(Decoded{CSV: strings.NewReader(csv)}); err == nil {
-			t.Errorf("%s accepted", name)
-		}
+	_, err := Parse(Decoded{CSV: strings.NewReader("a, b\n1, 2\n")})
+	var bad badLog
+	if !errors.As(err, &bad) {
+		t.Errorf("a CSV with no clock gave %v", err)
+	}
+}
+
+func TestAnEmptyCSVIsALogWithNoRows(t *testing.T) {
+	t.Parallel()
+	l, err := Parse(Decoded{Index: 4, CSV: strings.NewReader(""), Headers: strings.NewReader(fakedecoder.Headers(alpha))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Index != 4 || l.Rows != 0 || l.DurationUs != 0 || l.Info[UnreadableKey] != "true" || l.Info["firmware"] != "Betaflight 2026.6.0-alpha" || len(l.Notes) != 1 {
+		t.Fatalf("%+v", l)
 	}
 }

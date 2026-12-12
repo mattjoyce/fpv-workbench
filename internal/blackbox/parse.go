@@ -14,6 +14,26 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
+// UnreadableKey is the info key of a log that has no rows because it could not
+// be read. Its note says why.
+const UnreadableKey = "unreadable"
+
+// badLog marks an error that belongs to one log's content, such as a cut
+// header, as against one in reading the file.
+type badLog struct{ error }
+
+func (b badLog) Unwrap() error { return b.error }
+
+// unreadable is the log kept for one the decoder wrote nothing usable for. It
+// has no rows and a note, so the other logs of the file are still used.
+func unreadable(index int, info map[string]string, why string) traces.Log {
+	if info == nil {
+		info = map[string]string{}
+	}
+	info[UnreadableKey] = "true"
+	return traces.Log{Index: index, Info: info, Columns: []traces.Column{}, Notes: []string{why}}
+}
+
 // Decoded is one log as blackbox_decode wrote it. Headers and Events are
 // optional.
 type Decoded struct {
@@ -133,12 +153,17 @@ func Parse(d Decoded) (traces.Log, error) {
 	cr.ReuseRecord = true
 	cr.LazyQuotes = true
 	head, err := cr.Read()
+	if errors.Is(err, io.EOF) {
+		// The decoder starts a CSV with its header line. A file without one is a
+		// log whose own header was cut, so there is nothing to read from it.
+		return unreadable(d.Index, hdr.info, "the decoder wrote an empty CSV, so the log has no rows"), nil
+	}
 	if err != nil {
-		return traces.Log{}, fmt.Errorf("decoded csv header: %w", err)
+		return traces.Log{}, badLog{fmt.Errorf("decoded csv header: %w", err)}
 	}
 	p, err := newParser(head)
 	if err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, badLog{err}
 	}
 	if err = p.readRows(cr); err != nil {
 		return traces.Log{}, err

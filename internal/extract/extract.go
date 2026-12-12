@@ -101,6 +101,10 @@ type LogSummary struct {
 	Firmware    string   `json:"firmware,omitempty"`
 	FlightModes []string `json:"flight_modes"`
 	CleanEnd    *bool    `json:"clean_end,omitempty"`
+	// Unreadable is set on a log with no rows because the decoder wrote nothing
+	// usable for it, such as a log whose header was cut. The warnings say why. The
+	// other logs of the file are kept.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // Options are the caller's choices.
@@ -437,6 +441,7 @@ func (e *extractor) summarize(res *Result, key resolver.Key) error {
 		if m := l.Info["flight_modes"]; m != "" {
 			s.FlightModes = strings.Split(m, ",")
 		}
+		s.Unreadable = l.Info[blackbox.UnreadableKey] == "true"
 		if v, ok := l.Info["clean_end"]; ok {
 			b := v == "true"
 			s.CleanEnd = &b

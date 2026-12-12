@@ -113,6 +113,34 @@ func TestDecodeComparesRowsWithTheDecodersFrameCount(t *testing.T) {
 	}
 }
 
+func TestOneUnreadableLogDoesNotCostTheOthers(t *testing.T) {
+	t.Parallel()
+	cutHeader := fakedecoder.Log{NoSummary: true, Headers: fakedecoder.Headers(alpha)}
+	noClock := fakedecoder.Log{CSV: "loopIteration, rcCommand[0]\n1, 2\n", NoSummary: true}
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(5), cutHeader, noClock, okLog(3)}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil || len(f.Logs) != 4 {
+		t.Fatalf("%v %+v", err, f.Logs)
+	}
+	for i, rows := range []int{5, 0, 0, 3} {
+		if f.Logs[i].Index != i+1 || f.Logs[i].Rows != rows {
+			t.Errorf("log %d: %+v", i+1, f.Logs[i])
+		}
+	}
+	for _, i := range []int{1, 2} {
+		l := f.Logs[i]
+		if l.Info[UnreadableKey] != "true" || len(l.Notes) != 1 {
+			t.Errorf("log %d: %+v", i+1, l)
+		}
+	}
+	if f.Logs[1].Info["firmware"] == "" {
+		t.Error("the headers of the cut log were dropped")
+	}
+	if f.Logs[0].Info[UnreadableKey] != "" || len(f.Logs[0].Notes) != 0 {
+		t.Errorf("a good log was marked: %+v", f.Logs[0])
+	}
+}
+
 func TestDecodeRefusesACSVThatStopsInARow(t *testing.T) {
 	t.Parallel()
 	// The last row has all its fields but no newline, so the count cannot tell.
