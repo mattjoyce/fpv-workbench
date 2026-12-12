@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
@@ -22,8 +23,31 @@ type Evidence struct {
 	Size         int64
 }
 
+// ErrUnreadable marks a folder the filesystem failed to read: an I/O error, a
+// stale handle, a permission refused. Such a failure is the machine's, and a
+// retry may help. Every other error of ReadFolder is the input's: a session
+// that is not there, or a folder whose contents are not valid evidence.
+var ErrUnreadable = errors.New("session folder unreadable")
+
+// unreadable keeps the filesystem's message and matches ErrUnreadable too.
+type unreadable struct{ error }
+
+func (u unreadable) Unwrap() []error { return []error{ErrUnreadable, u.error} }
+
+// classify marks a filesystem failure as ErrUnreadable. A path that is not
+// there, or that is not a directory where one should be, is the input's.
+func classify(err error) error {
+	var errno syscall.Errno
+	if err == nil || !errors.As(err, &errno) || errors.Is(err, fs.ErrNotExist) || errno == syscall.ENOTDIR {
+		return err
+	}
+	return unreadable{err}
+}
+
 // ReadFolder reads the ingest file, checksums and file metadata for flights/<name>.
+// A filesystem failure while reading matches ErrUnreadable.
 func ReadFolder(dataRoot, name string) (result Folder, err error) {
+	defer func() { err = classify(err) }()
 	if !resolver.ValidEvidencePath(name) || strings.Contains(name, "/") {
 		return Folder{}, errors.New("expected a session folder name")
 	}

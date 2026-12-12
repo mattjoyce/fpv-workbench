@@ -4,9 +4,11 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -44,10 +46,17 @@ func TestHungConfigFileIsReportedNotWaitedFor(t *testing.T) {
 // variable that an abandoned goroutine may still read.
 var hung atomic.Pointer[chan struct{}]
 
+// failing holds the paths whose stat fails, each with its error, as a share
+// that answers with EIO would. It names paths, so tests that use it stay apart.
+var failing sync.Map // path -> error
+
 func init() {
 	statPath = func(path string) (os.FileInfo, error) {
 		if ch := hung.Load(); ch != nil {
 			<-*ch
+		}
+		if err, ok := failing.Load(path); ok {
+			return nil, &fs.PathError{Op: "stat", Path: path, Err: err.(error)}
 		}
 		return os.Stat(path)
 	}
@@ -101,12 +110,78 @@ func TestHungDataRootDoesNotHangLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	hangUntilCleanup(t)
-	err := returnsSoon(t, "Load", func() error { _, err := Load(path, nil); return err })
-	if !errors.Is(err, ErrNotAnswering) {
+	type loaded struct {
+		c   Config
+		err error
+	}
+	got := returnsSoon(t, "Load", func() loaded { c, err := Load(path, nil); return loaded{c, err} })
+	if !errors.Is(got.err, ErrNotAnswering) {
+		t.Fatal(got.err)
+	}
+	// No caller gets a cache path that was not proved to lie outside the data
+	// root. The other settings come back in the error, so doctor can probe them.
+	if got.c.CacheDir != "" || got.c.DataRoot != "" {
+		t.Fatalf("Load returned a config beside the error: %+v", got.c)
+	}
+	var unproven *UnprovenCacheError
+	if !errors.As(got.err, &unproven) {
+		t.Fatalf("%T %v", got.err, got.err)
+	}
+	if d := unproven.Dependencies; d.DataRoot != filepath.Join(dir, "data") || d.AnamURL != "http://localhost" || d.FFmpeg != "ffmpeg" {
+		t.Fatalf("%+v", d)
+	}
+	r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") })
+	if r.ExitCode() != 3 || len(r.Settings) != len(Keys()) {
+		t.Fatalf("exit %d, settings %+v", r.ExitCode(), r.Settings)
+	}
+}
+
+// A failed comparison is not a pass. An EIO on the data root, or on the cache
+// directory, while Load proves the cache lies outside the evidence leaves the
+// answer unknown: Load fails closed with no cache path, exactly as when the
+// data root is silent, and config check exits 3. A data root that is not there
+// holds nothing, so that still loads.
+func TestFailedContainmentCheckFailsClosed(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("data_root: data\nanam_url: http://localhost\nlisten_address: localhost:8810\ncache_dir: cache\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") }); r.ExitCode() != 3 {
-		t.Fatalf("exit %d", r.ExitCode())
+	if err := os.Mkdir(filepath.Join(dir, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, failed := range []string{"data", "cache"} {
+		key := filepath.Join(dir, failed)
+		failing.Store(key, syscall.EIO)
+		c, err := Load(path, nil)
+		failing.Delete(key)
+		var unproven *UnprovenCacheError
+		if !errors.As(err, &unproven) || !errors.Is(err, ErrCacheUnproven) || !errors.Is(err, syscall.EIO) || c.CacheDir != "" {
+			t.Fatalf("%s: %+v %v", failed, c, err)
+		}
+		if unproven.Dependencies.DataRoot != filepath.Join(dir, "data") {
+			t.Fatalf("%+v", unproven.Dependencies)
+		}
+	}
+	key := filepath.Join(dir, "data")
+	failing.Store(key, syscall.EIO)
+	r := Check(path, nil, "test")
+	failing.Delete(key)
+	if r.ExitCode() != 3 || len(r.Settings) != len(Keys()) {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+	if c, err := Load(path, nil); err != nil || c.CacheDir != filepath.Join(dir, "cache") {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "data")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, nil); err != nil {
+		t.Fatalf("a data root that is not there: %v", err)
 	}
 }
 

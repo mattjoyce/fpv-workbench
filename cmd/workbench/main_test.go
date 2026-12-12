@@ -63,7 +63,7 @@ func TestExitCodes(t *testing.T) {
 
 func TestHelpIsNotAFailure(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"config", "check", "-h"}, {"cache", "show", "-h"}} {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"config", "check", "-h"}, {"cache", "show", "-h"}, {"doctor", "-h"}, {"status", "-h"}} {
 		var out, errOut bytes.Buffer
 		err := run(args, &out, &errOut)
 		if code := exitCode(err); code != 0 {

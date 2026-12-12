@@ -122,14 +122,14 @@ func TestTokenProblems(t *testing.T) {
 		{filepath.Join(dir, "adir"), "is not a regular file"},
 		{filepath.Join(dir, "missing"), "missing or unavailable"},
 	} {
-		if got := checkToken(tc.path); got != tc.want {
+		if got := CheckToken(tc.path); got != tc.want {
 			t.Errorf("%s: %q, want %q", filepath.Base(tc.path), got, tc.want)
 		}
 	}
 	if f, err := os.Open(unreadable); err == nil { // running as root
 		_ = f.Close()
 		t.Log("mode 000 is readable for this user; skipping that case")
-	} else if got := checkToken(unreadable); got != "is not readable" {
+	} else if got := CheckToken(unreadable); got != "is not readable" {
 		t.Errorf("mode 000: %q", got)
 	}
 }

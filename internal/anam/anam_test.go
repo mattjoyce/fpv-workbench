@@ -1,10 +1,13 @@
 package anam
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -245,8 +248,8 @@ func paged(f *fake, total int, pageSize int, broken func(cursor string) bool) {
 		switch r.URL.Path {
 		case "/v1/timeline":
 			es, pg := pageAt(0)
-			writeJSON(w, 200, map[string]any{"w": 100, "shown": total, "entries": es, "receipt_hash": "sha256:abc", "receipt": map[string]any{"principal": "reader"}, "page": pg})
-		case "/v1/receipts/sha256:abc":
+			writeJSON(w, 200, map[string]any{"w": 100, "shown": total, "entries": es, "receipt_hash": testReceipt, "receipt": map[string]any{"principal": "reader"}, "page": pg})
+		case "/v1/receipts/" + testReceipt:
 			c := r.URL.Query().Get("cursor")
 			if broken != nil && broken(c) {
 				writeJSON(w, 400, map[string]any{"error": "cursor invalid: offset is outside the receipt", "code": "cursor_invalid"})
@@ -255,11 +258,57 @@ func paged(f *fake, total int, pageSize int, broken func(cursor string) bool) {
 			var off int
 			_, _ = fmt.Sscanf(c, "cursor-%d", &off)
 			es, pg := pageAt(off)
-			writeJSON(w, 200, map[string]any{"hash": "sha256:abc", "entries": es, "page": pg})
+			writeJSON(w, 200, map[string]any{"hash": testReceipt, "entries": es, "page": pg})
 		default:
 			return false
 		}
 		return true
+	}
+}
+
+// testReceipt is a receipt hash in the shape Anam's contract gives one.
+var testReceipt = "sha256:" + strings.Repeat("0a", 32)
+
+// A receipt hash comes from an answer to a call that carried the token and goes
+// into the next request's path. One that is not a hash is refused before any
+// request, and a failing receipt request names its route, never the hash.
+func TestAReceiptHashIsNeverQuoted(t *testing.T) {
+	t.Parallel()
+	// The credential here has a hash's shape, so it passes the check and is
+	// sent; the error must still not hold it.
+	hashToken := "sha256:" + strings.Repeat("5e", 32)
+	for _, tc := range []struct {
+		token string
+		sent  bool
+	}{{testToken, false}, {hashToken, true}} {
+		f := newFake(t)
+		if err := os.WriteFile(f.token, []byte(tc.token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var receipts atomic.Int32
+		f.override = func(w http.ResponseWriter, r *http.Request) bool {
+			echo := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			switch {
+			case r.URL.Path == "/v1/timeline":
+				es := []Entry{{FacetID: "f0", Type: typeFlight, Status: "admitted", Payload: json.RawMessage(`{}`)}}
+				pg := map[string]any{"offset": 0, "returned_count": 1, "total_count": 2, "next_cursor": "c1"}
+				writeJSON(w, 200, map[string]any{"w": 100, "entries": es, "receipt_hash": echo, "page": pg})
+			case strings.HasPrefix(r.URL.Path, "/v1/receipts/"):
+				receipts.Add(1)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": echo})
+			default:
+				return false
+			}
+			return true
+		}
+		_, err := (&read{c: f.client()}).entries(t.Context(), typeFlight, window{})
+		var e *Error
+		if !errors.As(err, &e) || e.Op != "GET /v1/receipts/{hash}" || strings.Contains(err.Error(), tc.token) {
+			t.Fatalf("%v", err)
+		}
+		if sent := receipts.Load() > 0; sent != tc.sent {
+			t.Fatalf("receipt request sent %v, want %v: %v", sent, tc.sent, err)
+		}
 	}
 }
 
@@ -290,9 +339,9 @@ func TestShortPagedListIsAnError(t *testing.T) {
 	paged(f, 7, 3, nil)
 	inner := f.override
 	f.override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/v1/receipts/sha256:abc" && r.URL.Query().Get("cursor") == "cursor-3" {
+		if r.URL.Path == "/v1/receipts/"+testReceipt && r.URL.Query().Get("cursor") == "cursor-3" {
 			// the last page is missing: the walk ends early with no cursor
-			writeJSON(w, 200, map[string]any{"hash": "sha256:abc", "entries": []Entry{{FacetID: "a", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "b", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "c", Type: typeFlight, Payload: json.RawMessage(`{}`)}}, "page": map[string]any{"offset": 3, "returned_count": 3, "total_count": 7}})
+			writeJSON(w, 200, map[string]any{"hash": testReceipt, "entries": []Entry{{FacetID: "a", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "b", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "c", Type: typeFlight, Payload: json.RawMessage(`{}`)}}, "page": map[string]any{"offset": 3, "returned_count": 3, "total_count": 7}})
 			return true
 		}
 		return inner(w, r)
@@ -392,6 +441,72 @@ func TestServiceUnavailableIsNotAnswering(t *testing.T) {
 	}
 	if err := f.client().Health(t.Context()); !errors.Is(err, ErrNotAnswering) {
 		t.Fatal(err)
+	}
+}
+
+// A handler in front of Anam that echoes the request puts the Authorization
+// header in its answer. No error built from an answer to a call that carried
+// the token quotes that answer; a code Anam names is kept.
+func TestAnErrorNeverQuotesAnAuthenticatedAnswer(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusInternalServerError, http.StatusBadRequest} {
+		f := newFake(t)
+		f.override = func(w http.ResponseWriter, r *http.Request) bool {
+			echo := r.Header.Get("Authorization")
+			writeJSON(w, status, map[string]string{"error": "upstream said " + echo, "code": echo})
+			return true
+		}
+		_, err := f.client().Status(t.Context())
+		var e *Error
+		if !errors.As(err, &e) || e.Status != status || e.Code != "" || strings.Contains(err.Error(), testToken) || strings.Contains(fmt.Sprintf("%+v", e), testToken) {
+			t.Fatalf("HTTP %d: %v", status, err)
+		}
+	}
+	// Anam's own code survives.
+	f := newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": r.Header.Get("Authorization"), "code": "cursor_invalid"})
+		return true
+	}
+	if _, err := f.client().Status(t.Context()); !strings.HasSuffix(err.Error(), ": cursor_invalid") || strings.Contains(err.Error(), testToken) {
+		t.Fatal(err)
+	}
+	// An entry whose type echoes the header is not quoted either.
+	f = newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/timeline" {
+			return false
+		}
+		entry := map[string]any{"facet_id": "f1", "type": r.Header.Get("Authorization"), "status": "admitted", "payload": map[string]any{}}
+		writeJSON(w, http.StatusOK, map[string]any{"w": 100, "entries": []any{entry}})
+		return true
+	}
+	if _, err := NewReader(f.client()).Holdings(t.Context(), "session:x"); err == nil || strings.Contains(err.Error(), testToken) {
+		t.Fatal(err)
+	}
+	// /healthz carries no token, so its text may be shown.
+	f = newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		http.Error(w, "ledger unreadable", http.StatusServiceUnavailable)
+		return true
+	}
+	if err := f.client().Health(t.Context()); !strings.Contains(err.Error(), "ledger unreadable") {
+		t.Fatal(err)
+	}
+}
+
+// A good answer is handed back as it is: classify does not read a page of up
+// to 32 MiB for an error it would drop. AllocsPerRun reads the process's
+// allocation count, so this test does not run in parallel.
+func TestASuccessIsNotScannedForAnError(t *testing.T) {
+	page := bytes.Repeat([]byte("x "), 2<<20)
+	allocs := testing.AllocsPerRun(5, func() {
+		if r, err := classify("GET /v1/timeline", http.StatusOK, page, true); err != nil || len(r.body) != len(page) {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("a 4 MiB success made %v allocations", allocs)
 	}
 }
 
@@ -617,4 +732,93 @@ func TestLiveChecksAgainstTheFake(t *testing.T) {
 		return true
 	}
 	liveChecks(t, f.client())
+}
+
+// Echoes finds the token in a value, or a value cut from the token, and treats
+// a token it cannot read as echoed.
+func TestEchoesFindsTheToken(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	c := f.client()
+	for s, want := range map[string]bool{
+		testToken: true, "x" + testToken + "y": true, testToken[3:15]: true,
+		"v0.840-1cfaf62": false, testToken[:5]: false, "": false,
+	} {
+		if got := c.Echoes(s); got != want {
+			t.Errorf("%q: %v, want %v", s, got, want)
+		}
+	}
+	gone, err := New(f.srv.URL, filepath.Join(t.TempDir(), "absent.token"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gone.Echoes("v0.840-1cfaf62") {
+		t.Fatal("an unreadable token passed a value")
+	}
+}
+
+// redirector answers on raw TCP, so it can send what net/http's server would
+// refuse: /healthz is ready, and every other request is a 302 whose Location
+// holds a control character and the token the request carried.
+func redirector(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				var target, auth string
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+					if target == "" {
+						target = line
+					}
+					if v, ok := strings.CutPrefix(line, "Authorization: "); ok {
+						auth = strings.TrimSpace(v)
+					}
+				}
+				if strings.Contains(target, "/healthz") {
+					_, _ = fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nready\n")
+					return
+				}
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 302 Found\r\nLocation: http://elsewhere/\x01%s\r\nContent-Length: 0\r\n\r\n", auth)
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// A redirect whose Location will not parse makes net/http quote the header in
+// its error before any redirect policy runs. An authenticated call's error
+// says only what kind of failure it was.
+func TestAMalformedRedirectIsNotQuoted(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	c, err := New(redirector(t), f.token, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if err := c.Health(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Status(t.Context())
+	if err == nil || strings.Contains(err.Error(), testToken) || strings.Contains(fmt.Sprintf("%+v", err), testToken) {
+		t.Fatalf("%v", err)
+	}
+	if !errors.Is(err, ErrUnexpected) || !strings.Contains(err.Error(), "unexpected redirect") {
+		t.Fatalf("%v", err)
+	}
 }

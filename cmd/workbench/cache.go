@@ -97,13 +97,13 @@ func cachePrune(out io.Writer, path string, all bool, age time.Duration) error {
 // cacheShow writes the summary as text, or as JSON, which carries the error
 // when the cache cannot be read.
 func cacheShow(out io.Writer, path string, jsonOutput bool) error {
-	summary, err := func() (summary jobs.Summary, err error) {
-		s, err := openCache(path)
+	// Showing the cache changes nothing in it, so it never claims a directory.
+	summary, err := func() (jobs.Summary, error) {
+		cfg, err := config.Load(path, nil)
 		if err != nil {
 			return jobs.Summary{Schema: jobs.ShowSchema}, err
 		}
-		defer func() { err = errors.Join(err, s.Close()) }()
-		return s.Show()
+		return jobs.ShowAt(cfg.CacheDir)
 	}()
 	summary.Version = resolveVersion()
 	summary.OK = err == nil

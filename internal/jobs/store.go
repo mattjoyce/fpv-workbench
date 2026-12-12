@@ -139,22 +139,26 @@ func (s *Store) entriesLookRight() bool {
 func CheckLocal(path string) error { return checkLocalDir(path, dirKind) }
 
 func checkLocalDir(path string, kindOf func(dir string) (string, error)) error {
-	dir := filepath.Clean(path)
-	for {
-		if _, err := os.Stat(dir); err == nil { //nolint:gosec,nolintlint // The machine config selects the cache root.
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	kind, err := kindOf(dir)
+	kind, err := kindOf(nearest(path))
 	if err != nil {
 		return err
 	}
 	return checkLocal(path, kind)
+}
+
+// nearest is path, or the nearest directory above it that exists.
+func nearest(path string) string {
+	dir := filepath.Clean(path)
+	for {
+		if _, err := os.Stat(dir); err == nil { //nolint:gosec,nolintlint // The machine config selects the cache root.
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
 }
 
 // dirKind names the filesystem a directory is on.
@@ -283,19 +287,33 @@ func normalized(k resolver.Key) string {
 	return p
 }
 
+// ErrNoOutputDigest means an ok manifest records no output size and digest, as
+// those an older version wrote do. Its output cannot be checked, so the entry
+// is damaged and derived again; the error matches ErrDamaged too.
+var ErrNoOutputDigest = errors.New("the manifest records no output digest")
+
 // verified checks that an ok result's output is the file the manifest describes.
-// It reads the output once. A failed result has no output.
+// It reads the output once. A failed result has no output. An output that is
+// gone, or not the one recorded, is ErrDamaged. An output the filesystem fails
+// to open or read, such as EACCES or EIO, is that error, since the entry may be
+// fine and only the disk is not.
 func (s *Store) verified(k resolver.Key, m Manifest) error {
 	if m.Result != "ok" {
 		return nil
+	}
+	if m.OutputSHA256 == "" {
+		return fmt.Errorf("%w: %w", ErrDamaged, ErrNoOutputDigest)
 	}
 	path, err := k.Path()
 	if err != nil {
 		return err
 	}
 	f, err := s.root.Open(filepath.Join(path, "output"))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	if err != nil {
+		return err
 	}
 	size, sum, err := measure(f)
 	if err = errors.Join(err, f.Close()); err != nil {

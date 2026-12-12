@@ -105,7 +105,9 @@ func live[T any](ctx context.Context, rd *read, typ string, win window) ([]item[
 	var out []item[T]
 	for _, e := range all {
 		if e.Type != typ {
-			return nil, unexpected("GET /v1/timeline", "asked for %s, got a %s entry", typ, e.Type)
+			// The type the answer names is not quoted: it is text from an answer
+			// to a call that carried the token.
+			return nil, unexpected("GET /v1/timeline", "asked for %s, got an entry of another type", typ)
 		}
 		if !e.Live() {
 			continue

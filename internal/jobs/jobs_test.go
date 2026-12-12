@@ -751,3 +751,209 @@ func TestTheQueueOwnsAJobsInputUntilRunReturns(t *testing.T) {
 		t.Fatalf("%+v, %d releases", m, releases.Load())
 	}
 }
+
+// listing names every path below dir, so a test can see that nothing changed.
+func listing(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out = append(out, fmt.Sprintf("%s %d %v", p, info.Size(), info.Mode()))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Reading a cache never makes it, marks it or locks it, so inspecting a
+// directory never claims it for Prune.
+func TestReaderChangesNothing(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "cache")
+	if _, err := OpenReader(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if sum, err := ShowAt(missing); err != nil || sum.Entries != 0 || sum.Filesystem == "" {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("reading made the cache directory")
+	}
+
+	empty := t.TempDir()
+	before := listing(t, empty)
+	r, err := OpenReader(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Lookup(job().Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if why, err := r.Wedged(); why != "" || err != nil {
+		t.Fatal(why, err)
+	}
+	if sum, err := r.Show(); err != nil || sum.Entries != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ShowAt(empty); err != nil {
+		t.Fatal(err)
+	}
+	if after := listing(t, empty); !slices.Equal(before, after) {
+		t.Fatalf("reading changed the directory: %v, was %v", after, before)
+	}
+
+	tree := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReader(tree); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("read a source tree as a cache: %v", err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, markerName), []byte("fpv-workbench cache layout 9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenReader(other); !errors.Is(err, ErrNotCache) {
+		t.Fatalf("read another layout: %v", err)
+	}
+
+	// A cache the store wrote reads back.
+	s, q := fixture(t, policy())
+	m := mustRun(t, q, job(), false)
+	r, err = OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if got, err := r.Lookup(job().Key); err != nil || got.OutputSHA256 != m.OutputSHA256 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// Verify checks the output as a cached run does: a manifest whose output is
+// gone, truncated or altered is damaged, and a failed result has no output.
+func TestReaderVerifiesTheOutput(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if m, err := r.Verify(j.Key); err != nil || m.Result != "ok" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	for _, damage := range []func() error{
+		func() error { return s.root.WriteFile(filepath.Join(dir, "output"), []byte("DONE"), 0o600) },
+		func() error { return s.root.WriteFile(filepath.Join(dir, "output"), []byte("do"), 0o600) },
+		func() error { return s.root.Remove(filepath.Join(dir, "output")) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Verify(j.Key); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("a damaged output verified: %v", err)
+		}
+		// Lookup reads only the manifest, which still says ok.
+		if m, err := r.Lookup(j.Key); err != nil || m.Result != "ok" {
+			t.Fatalf("%+v %v", m, err)
+		}
+	}
+	failed := job()
+	failed.Version = "failing"
+	failed.Run = func(context.Context, *os.File) error { return errors.New("bad input") }
+	mustRun(t, q, failed, false)
+	if m, err := r.Verify(failed.Key); err != nil || m.Result != "failed" {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
+
+// An output the filesystem refuses is that failure, not a damaged entry: the
+// entry may be fine, and only the disk is not.
+func TestVerifyKeepsAFilesystemFailure(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(s.root.Name(), dir, "output")
+	if err := os.Chmod(output, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(output, 0o600) })
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := r.Verify(j.Key); err == nil || errors.Is(err, ErrDamaged) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A manifest an older version wrote records no output digest. Its output cannot
+// be checked, so it is derived again, and the error says why.
+func TestVerifyNamesAnOlderManifest(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(Manifest{Key: j.Key, Result: "ok"})
+	if err := s.root.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := r.Verify(j.Key); !errors.Is(err, ErrNoOutputDigest) || !errors.Is(err, ErrDamaged) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Showing a cache that is not made yet applies the local-disk rule to where it
+// would be made, so a missing cache on NFS is refused as extract would refuse
+// it, and nothing is created.
+func TestShowOfAMissingRemoteCacheIsRefused(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	path := filepath.Join(base, "cache")
+	nfs := func(string) (string, error) { return "nfs", nil }
+	if sum, err := showAt(path, nfs); err == nil || !strings.Contains(err.Error(), "requires local disk") || sum.Filesystem != "nfs" {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("showing made the cache: %v", err)
+	}
+	if sum, err := showAt(path, dirKind); err != nil || sum.Entries != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+}

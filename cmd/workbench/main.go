@@ -58,7 +58,7 @@ func exitCode(err error) int {
 		return 0
 	case errors.As(err, &coded):
 		return coded.code
-	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
 	}
 	return exitUsage
@@ -67,6 +67,10 @@ func exitCode(err error) int {
 const usage = `usage: workbench <command>
 
   version                  print the version
+  doctor [--json]          check every dependency: data root, Anam and its token,
+                           ffmpeg, ffprobe and blackbox_decode with versions, the cache
+  status <session> [--json]
+                           per file: extracted, aligned, proposed, on Anam
   config check [--json]    check the machine config and its dependencies
   cache show [--json]      show the size, entries and failures of the cache
   cache prune              remove cache entries (--all or --older-than), JSON report on stdout
@@ -103,6 +107,12 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)
+	}
+	if args[0] == "doctor" {
+		return doctorCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "status" {
+		return statusCommand(ctx, args[1:], stdout, stderr)
 	}
 	_, _ = io.WriteString(stderr, usage)
 	return errors.New("unknown command")

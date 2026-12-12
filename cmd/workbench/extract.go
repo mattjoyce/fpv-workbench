@@ -41,7 +41,10 @@ func extractCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	cfg, err := config.Load(*path, nil)
 	if err != nil {
 		report := extract.Report{Schema: extract.ReportSchema, Version: resolveVersion(), Session: extract.SessionName(session), Error: err.Error(), Results: []extract.Result{}}
-		return errors.Join(writeReport(stdout, report), exitError{exitUsage, err})
+		// A config that will not load is a usage error; one whose data root or
+		// file did not answer, or whose cache was not proved outside the data
+		// root, is a dependency down.
+		return errors.Join(writeReport(stdout, report), exitError{exitCode(err), err})
 	}
 	report := extract.Run(ctx, cfg, session, extract.Options{
 		Retry:   *retry,
