@@ -288,7 +288,10 @@ func normalized(k resolver.Key) string {
 }
 
 // verified checks that an ok result's output is the file the manifest describes.
-// It reads the output once. A failed result has no output.
+// It reads the output once. A failed result has no output. An output that is
+// gone, or not the one recorded, is ErrDamaged. An output the filesystem fails
+// to open or read, such as EACCES or EIO, is that error, since the entry may be
+// fine and only the disk is not.
 func (s *Store) verified(k resolver.Key, m Manifest) error {
 	if m.Result != "ok" {
 		return nil
@@ -298,8 +301,11 @@ func (s *Store) verified(k resolver.Key, m Manifest) error {
 		return err
 	}
 	f, err := s.root.Open(filepath.Join(path, "output"))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	if err != nil {
+		return err
 	}
 	size, sum, err := measure(f)
 	if err = errors.Join(err, f.Close()); err != nil {

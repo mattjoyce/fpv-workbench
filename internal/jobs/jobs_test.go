@@ -884,3 +884,32 @@ func TestReaderVerifiesTheOutput(t *testing.T) {
 		t.Fatalf("%+v %v", m, err)
 	}
 }
+
+// An output the filesystem refuses is that failure, not a damaged entry: the
+// entry may be fine, and only the disk is not.
+func TestVerifyKeepsAFilesystemFailure(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(s.root.Name(), dir, "output")
+	if err := os.Chmod(output, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(output, 0o600) })
+	r, err := OpenReader(s.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if _, err := r.Verify(j.Key); err == nil || errors.Is(err, ErrDamaged) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("%v", err)
+	}
+}

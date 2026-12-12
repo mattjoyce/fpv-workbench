@@ -430,6 +430,34 @@ func TestStatusWithAnUnreadableManifest(t *testing.T) {
 	}
 }
 
+// An output the cache cannot open leaves the log unknown and exits 3: status
+// must not say "no" and exit 0 when only the disk failed.
+func TestStatusWithAnUnreadableOutput(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	dir, err := extract.KeyFor(extract.RadioJob, sum(radio), "").Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(w.cfg.CacheDir, dir, "output")
+	if err := os.Chmod(output, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(output, 0o600) })
+	r := w.status(Options{})
+	if f := file(t, r, "RadioLogs/Model-2026-01-02-100000.csv"); f.Extracted.State != Unknown || !strings.Contains(f.Extracted.Reason, "permission denied") {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if r.ExitCode() != 3 || r.OK {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}
+
 // An empty cache directory is an empty cache, and status leaves it as it was:
 // it writes no marker, so looking never claims a directory for cache prune.
 func TestStatusLeavesAnEmptyCacheAlone(t *testing.T) {
