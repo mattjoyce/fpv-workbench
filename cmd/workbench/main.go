@@ -70,6 +70,8 @@ const usage = `usage: workbench <command>
   config check [--json]    check the machine config and its dependencies
   cache show [--json]      show the size, entries and failures of the cache
   cache prune              remove cache entries (--all or --older-than)
+  extract <session>        decode blackbox logs and parse radio logs into the cache
+                           (JSON report on stdout, --retry reruns cached failures)
 
 Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not answering.
 `
@@ -90,6 +92,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
+	}
+	if args[0] == "extract" {
+		return extractCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)

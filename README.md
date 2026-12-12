@@ -17,7 +17,16 @@ go run ./cmd/workbench config check
 go run ./cmd/workbench config check --config ./config.yaml --json
 ```
 
-The command selects the config file from `--config`, then `FPV_WORKBENCH_CONFIG`, then `./config.yaml`. The [schema](internal/config/config.schema.json) lists the five settings. Each accepts an environment override and a flag. For example, `FPV_WORKBENCH_DATA_ROOT` overrides `data_root` and `--data-root` takes precedence over both. A relative path written in the config file is relative to that file, and a leading `~/` is your home directory. A relative path from an environment variable or a flag is relative to the working directory. The cache directory must be on local disk and outside the data root. The report gives each effective value and its source. Exit codes are 0 when every check passes, 2 for usage or a config that will not load, and 3 when a dependency is missing or not answering.
+The command selects the config file from `--config`, then `FPV_WORKBENCH_CONFIG`, then `./config.yaml`. The [schema](internal/config/config.schema.json) lists the settings. Each accepts an environment override and a flag. For example, `FPV_WORKBENCH_DATA_ROOT` overrides `data_root` and `--data-root` takes precedence over both. A relative path written in the config file is relative to that file, and a leading `~/` is your home directory. A relative path from an environment variable or a flag is relative to the working directory. The cache directory must be on local disk and outside the data root. The report gives each effective value and its source. Exit codes are 0 when every check passes, 2 for usage or a config that will not load, and 3 when a dependency is missing or not answering.
+
+Rung 2.3 adds `extract`. It decodes a session's blackbox logs with `blackbox_decode` and parses its radio logs into typed traces in the cache, and it reads only the session folder, so it runs with Anam down. The report is one JSON document on stdout and the progress is on stderr. Set `blackbox_decode` in `config.yaml` to the decoder's path, or leave it to be found on `PATH`. The decoder is Betaflight's [blackbox-tools](https://github.com/betaflight/blackbox-tools), built with `make` (the 12-12 traces were made with commit `49e18ca`).
+
+```bash
+go run ./cmd/workbench extract 2026-12-12-peace-park > report.json
+go run ./cmd/workbench extract 2026-12-12-peace-park --retry
+```
+
+A failure is a result, stored with the reason. It is not tried again until the inputs change or you pass `--retry`, except for a failure the environment caused (a timeout, a full disk, an unreadable file), which `retry_may_help` marks and the next run tries again. Ctrl-C stops the decoder with the workbench.
 
 ## Local quality gate
 
