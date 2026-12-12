@@ -1,0 +1,372 @@
+//go:build darwin || linux
+
+package doctor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
+)
+
+const token = "invented-reader-token-not-real-0123"
+
+// machine is a whole set of dependencies on this machine: a data root, an
+// invented Anam, a token, tools and a cache. Every setting is passed as a flag,
+// so the developer's environment cannot change a test.
+type machine struct {
+	t     *testing.T
+	dir   string
+	flags map[string]string
+	anam  *invented
+}
+
+func write(t *testing.T, path, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// script writes an executable shell script and returns its path.
+func script(t *testing.T, name, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	write(t, path, "#!/bin/sh\n"+body, 0o700)
+	return path
+}
+
+func newMachine(t *testing.T) *machine {
+	t.Helper()
+	m := &machine{t: t, dir: t.TempDir(), anam: newInvented(t)}
+	root := filepath.Join(m.dir, "data")
+	for _, s := range []string{"2026-01-02-one", "2026-01-03-two", ".hidden"} {
+		if err := os.MkdirAll(filepath.Join(root, "flights", s), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokenFile := filepath.Join(m.dir, "secrets", "reader.token")
+	write(t, tokenFile, token+"\n", 0o600)
+	m.flags = map[string]string{
+		"data_root": root, "anam_url": m.anam.srv.URL, "token_file": tokenFile,
+		"cache_dir": filepath.Join(m.dir, "cache"), "listen_address": "127.0.0.1:8810",
+		"ffmpeg":          script(t, "ffmpeg", "echo 'ffmpeg version 9.9-test Copyright (c) the test'\necho 'built with sh'\n"),
+		"ffprobe":         script(t, "ffprobe", "echo 'ffprobe version 9.9-test Copyright (c) the test'\n"),
+		"blackbox_decode": fakedecoder.New(t, fakedecoder.Options{}),
+	}
+	return m
+}
+
+func (m *machine) run(opt Options) Report {
+	m.t.Helper()
+	path := filepath.Join(m.dir, "config.yaml")
+	write(m.t, path, "{}\n", 0o600)
+	opt.Version = "test"
+	// macOS scans each new executable on its first run, one at a time, so a
+	// test's freshly written tool scripts can take seconds to start when the
+	// tests run in parallel. The deadline is generous unless a test sets one.
+	if opt.Deadline == 0 {
+		opt.Deadline = 30 * time.Second
+	}
+	if opt.MinFree == 0 {
+		opt.MinFree = 1
+	}
+	return Run(context.Background(), path, m.flags, opt)
+}
+
+func check(t *testing.T, r Report, name string) Check {
+	t.Helper()
+	for _, c := range r.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no %s check in %+v", name, r.Checks)
+	return Check{}
+}
+
+// invented is a small Anam: /healthz and /v1/status.
+type invented struct {
+	srv *httptest.Server
+
+	mu     sync.Mutex
+	status map[string]any
+	refuse bool
+}
+
+func newInvented(t *testing.T) *invented {
+	t.Helper()
+	a := &invented{status: map[string]any{"version": "v0-test", "subject": Subject, "person": Subject, "w": 42}}
+	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		switch {
+		case r.URL.Path == "/healthz":
+			_, _ = w.Write([]byte("ready\n"))
+		case a.refuse || r.Header.Get("Authorization") != "Bearer "+token:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		case r.URL.Path == "/v1/status":
+			_ = json.NewEncoder(w).Encode(a.status)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(a.srv.Close)
+	return a
+}
+
+func (a *invented) set(f func(a *invented)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f(a)
+}
+
+func TestDoctorAllPass(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	r := m.run(Options{})
+	if r.ExitCode() != 0 || !r.OK || r.Schema != ReportSchema {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r.Checks)
+	}
+	var names []string
+	for _, c := range r.Checks {
+		names = append(names, c.Name)
+	}
+	if got := strings.Join(names, " "); got != "config data_root token_file anam ffmpeg ffprobe blackbox_decode cache_dir cache_space heavy_slot" {
+		t.Fatal(got)
+	}
+	if c := check(t, r, "data_root"); !strings.HasSuffix(c.Detail, "reachable, 2 session folders") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "anam"); c.Version != "v0-test" || c.Detail != "answering, subject matt-fpv, W 42, daemon v0-test" {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "ffmpeg"); c.Version != "9.9-test" || !strings.HasPrefix(c.Detail, "9.9-test at /") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "ffprobe"); c.Version != "9.9-test" {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "blackbox_decode"); !strings.HasPrefix(c.Version, "built Jan  1 2026 00:00:00, sha256:") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "token_file"); !strings.HasSuffix(c.Detail, "reader.token present") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "cache_space"); !strings.HasSuffix(c.Detail, "free") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "heavy_slot"); c.Detail != "not wedged" {
+		t.Fatal(c)
+	}
+	var b strings.Builder
+	if err := r.Write(&b, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "PASS  anam             answering, subject matt-fpv") {
+		t.Fatal(b.String())
+	}
+	b.Reset()
+	if err := r.Write(&b, true); err != nil || !strings.Contains(b.String(), `"schema":"workbench.doctor/1"`) {
+		t.Fatal(b.String(), err)
+	}
+}
+
+func TestDoctorTokenRefusedAfterAHealthyDaemon(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.anam.set(func(a *invented) { a.refuse = true })
+	r := m.run(Options{})
+	if c := check(t, r, "anam"); c.OK || c.Detail != "daemon up, token refused (reader.token)" {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 || r.OK {
+		t.Fatal(r.ExitCode())
+	}
+	raw, _ := json.Marshal(r)
+	if strings.Contains(string(raw), token) {
+		t.Fatal("the report holds the token")
+	}
+}
+
+func TestDoctorTokenMissing(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["token_file"] = filepath.Join(m.dir, "secrets", "absent.token")
+	r := m.run(Options{})
+	if c := check(t, r, "token_file"); c.OK || !strings.HasSuffix(c.Detail, "absent.token missing or unavailable") {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "anam"); c.OK || !strings.HasPrefix(c.Detail, "daemon up, anam token is missing") || !strings.Contains(c.Detail, "absent.token") {
+		t.Fatal(c)
+	}
+}
+
+func TestDoctorChecksTheSubject(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.anam.set(func(a *invented) { a.status["subject"], a.status["person"] = "matt-health", "matt-health" })
+	if c := check(t, m.run(Options{}), "anam"); c.OK || !strings.Contains(c.Detail, `holds subject "matt-health", not "matt-fpv"`) {
+		t.Fatal(c)
+	}
+	// An older daemon names the subject only as the person.
+	m.anam.set(func(a *invented) { delete(a.status, "subject"); a.status["person"] = Subject })
+	if c := check(t, m.run(Options{}), "anam"); !c.OK {
+		t.Fatal(c)
+	}
+	m.anam.set(func(a *invented) { a.status["person"] = "someone-else" })
+	if c := check(t, m.run(Options{}), "anam"); c.OK {
+		t.Fatal(c)
+	}
+}
+
+func TestDoctorAnamDown(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.anam.srv.Close()
+	r := m.run(Options{})
+	if c := check(t, r, "anam"); c.OK || !strings.Contains(c.Detail, "anam is not answering") {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 || !check(t, r, "data_root").OK {
+		t.Fatal(r)
+	}
+}
+
+func TestDoctorMissingToolsAndData(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["ffprobe"] = filepath.Join(m.dir, "bin", "ffprobe")
+	m.flags["ffmpeg"] = script(t, "ffmpeg", "echo 'usage: something else'\n")
+	m.flags["blackbox_decode"] = script(t, "blackbox_decode", "echo 'not the decoder'\n")
+	if err := os.RemoveAll(filepath.Join(m.flags["data_root"], "flights")); err != nil {
+		t.Fatal(err)
+	}
+	r := m.run(Options{MinFree: 1 << 62})
+	for name, want := range map[string]string{
+		"ffprobe":         "no such file",
+		"ffmpeg":          "does not say its version",
+		"blackbox_decode": "is not blackbox_decode",
+		"data_root":       "no flights folder",
+		"cache_space":     "below 4.0 EiB",
+	} {
+		if c := check(t, r, name); c.OK || !strings.Contains(c.Detail, want) {
+			t.Errorf("%s: %+v, want %q", name, c, want)
+		}
+	}
+	if r.ExitCode() != 3 {
+		t.Fatal(r.ExitCode())
+	}
+}
+
+func TestDoctorConfigThatDoesNotLoad(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["job_timeout"] = "soon"
+	r := m.run(Options{})
+	if r.ExitCode() != 2 || r.Error == "" || len(r.Checks) != 1 || r.Checks[0].OK {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
+// A process group that is alive is a wedged slot, as a tool that survived its
+// kill would be. The test names its own group, which is alive while it runs.
+func TestDoctorReportsAWedgedSlot(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	pgid := syscall.Getpgrp()
+	marker := fmt.Sprintf(`{"pid":%d,"pgid":%d,"at":"2026-01-02T10:00:00+11:00"}`, pgid, pgid)
+	write(t, filepath.Join(m.flags["cache_dir"], "heavy.wedged"), marker, 0o600)
+	r := m.run(Options{})
+	if c := check(t, r, "heavy_slot"); c.OK || !strings.Contains(c.Detail, "heavy slot wedged") {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 {
+		t.Fatal(r.ExitCode())
+	}
+}
+
+// A tool that never answers is killed at the deadline and reported, and the
+// other probes still run.
+func TestDoctorHungTool(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["ffmpeg"] = script(t, "ffmpeg", "sleep 600\n")
+	start := time.Now()
+	r := m.run(Options{Deadline: 2 * time.Second})
+	if took := time.Since(start); took > 6*time.Second {
+		t.Fatalf("doctor waited %s on a hung tool", took)
+	}
+	if c := check(t, r, "ffmpeg"); c.OK || !strings.Contains(c.Detail, "not answering") {
+		t.Fatal(c)
+	}
+	// The probes that start no tool still pass at this short deadline.
+	for _, name := range []string{"data_root", "anam", "token_file"} {
+		if c := check(t, r, name); !c.OK {
+			t.Fatal(c)
+		}
+	}
+}
+
+// hung holds the directories whose listing blocks, as it would on a dead
+// mount, each with the channel that releases it. The hook is set once, in init,
+// so no test writes a variable an abandoned goroutine may still read, and it
+// blocks only the paths a test names, so the tests stay parallel.
+var hung sync.Map // path -> chan struct{}
+
+func init() {
+	readDir = func(path string) ([]os.DirEntry, error) {
+		if ch, ok := hung.Load(path); ok {
+			<-ch.(chan struct{})
+		}
+		return os.ReadDir(path)
+	}
+}
+
+// The data root probe is abandoned at the deadline and every other row is
+// still there.
+func TestDoctorHungDataRootIsNotAnswering(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	release := make(chan struct{})
+	hung.Store(filepath.Join(m.flags["data_root"], "flights"), release)
+	t.Cleanup(func() { close(release) }) // let the abandoned probe finish
+	start := time.Now()
+	r := m.run(Options{Deadline: 2 * time.Second})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("doctor waited %s on a hung data root", took)
+	}
+	if c := check(t, r, "data_root"); c.OK || c.Detail != "data root "+config.ErrNotAnswering.Error()+" after 2s" {
+		t.Fatal(c)
+	}
+	if c := check(t, r, "anam"); !c.OK {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 || len(r.Checks) != 10 {
+		t.Fatalf("exit %d, %d checks", r.ExitCode(), len(r.Checks))
+	}
+}
+
+func TestSize(t *testing.T) {
+	t.Parallel()
+	for n, want := range map[uint64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 3 << 29: "1.5 GiB", 1 << 62: "4.0 EiB"} {
+		if got := size(n); got != want {
+			t.Errorf("%d: %s, want %s", n, got, want)
+		}
+	}
+}

@@ -1,0 +1,381 @@
+// Package doctor checks every dependency the workbench has on this machine: the
+// config, the data root, the Anam daemon and its reader token, the external
+// tools with their versions, and the cache (local disk, free space, a wedged
+// heavy slot). It is what an agent runs first.
+//
+// Every probe runs in its own goroutine under a deadline, all at once, so the
+// whole run takes about one deadline however many dependencies are down. A
+// probe stuck in a syscall on a hung mount is abandoned and reported as not
+// answering; its goroutine stays blocked until the mount answers or the process
+// exits, which for a one-shot command is soon.
+package doctor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+)
+
+// ReportSchema names the doctor report in the CLI contract.
+const ReportSchema = "workbench.doctor/1"
+
+// Subject is the record the workbench reads. Matt's other Anam daemons hold
+// other subjects, and an anam_url that points at one of them is a wrong config.
+const Subject = "matt-fpv"
+
+// Check is the outcome of one probe.
+type Check struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	// Version is a tool's or the daemon's version, when the probe learned it.
+	Version string `json:"version,omitempty"`
+}
+
+// Report is the one document doctor writes.
+type Report struct {
+	Schema  string  `json:"schema"`
+	Version string  `json:"version"`
+	OK      bool    `json:"ok"`
+	Error   string  `json:"error,omitempty"`
+	Checks  []Check `json:"checks"`
+
+	code int
+}
+
+// ExitCode follows the CLI contract: 0 when every check passed, 2 when the
+// config did not load, and 3 when a dependency is missing or not answering.
+func (r Report) ExitCode() int { return r.code }
+
+// Options are the caller's bounds.
+type Options struct {
+	// Version is the workbench version named in the report.
+	Version string
+	// Deadline bounds each probe. Zero is 5 seconds.
+	Deadline time.Duration
+	// MinFree is the free space the cache disk needs to pass. Zero is 1 GiB.
+	MinFree uint64
+}
+
+// probe fills one or more rows. what names it in a "not answering" error.
+type probe struct {
+	what  string
+	names []string
+	run   func(ctx context.Context) []Check
+}
+
+// Run loads the config at path, with flags over it, and probes every
+// dependency. It always returns a report.
+func Run(ctx context.Context, path string, flags map[string]string, opt Options) Report {
+	if opt.Deadline <= 0 {
+		opt.Deadline = 5 * time.Second
+	}
+	if opt.MinFree == 0 {
+		opt.MinFree = 1 << 30
+	}
+	r := Report{Schema: ReportSchema, Version: opt.Version}
+	cfg, err := config.Load(path, flags)
+	r.Checks = append(r.Checks, row("config", path, err))
+	// A config whose only problem is a silent data root still names Anam, the
+	// tools and the cache, so those are probed too.
+	silentRoot := errors.Is(err, config.ErrNotAnswering) && cfg.DataRoot != ""
+	if err != nil && !silentRoot {
+		r.Error, r.code = err.Error(), 2
+		if errors.Is(err, config.ErrNotAnswering) {
+			r.code = 3
+		}
+		return r
+	}
+	r.Checks = append(r.Checks, runAll(ctx, probes(cfg, opt), opt.Deadline)...)
+	r.OK = true
+	for _, c := range r.Checks {
+		if !c.OK {
+			r.OK, r.code = false, 3
+		}
+	}
+	return r
+}
+
+func probes(cfg config.Config, opt Options) []probe {
+	tool := func(name, path string) probe {
+		return probe{name, []string{name}, func(ctx context.Context) []Check { return []Check{toolVersion(ctx, name, path)} }}
+	}
+	return []probe{
+		{"data root", []string{"data_root"}, func(context.Context) []Check { return []Check{dataRoot(cfg.DataRoot)} }},
+		{"token file", []string{"token_file"}, func(context.Context) []Check { return []Check{tokenFile(cfg.TokenFile)} }},
+		{"anam", []string{"anam"}, func(ctx context.Context) []Check { return []Check{anamDaemon(ctx, cfg, opt.Deadline)} }},
+		tool("ffmpeg", cfg.FFmpeg),
+		tool("ffprobe", cfg.FFprobe),
+		{"blackbox_decode", []string{"blackbox_decode"}, func(ctx context.Context) []Check { return []Check{decoder(ctx, cfg.BlackboxDecode)} }},
+		{"cache", []string{"cache_dir", "cache_space", "heavy_slot"}, func(context.Context) []Check { return cache(cfg.CacheDir, opt.MinFree) }},
+	}
+}
+
+// runAll starts every probe at once and collects the rows in probe order. Each
+// result comes back on one channel; nothing else is shared between them.
+func runAll(ctx context.Context, ps []probe, d time.Duration) []Check {
+	type done struct {
+		i      int
+		checks []Check
+	}
+	results := make(chan done, len(ps))
+	for i, p := range ps {
+		go func() {
+			pctx, cancel := context.WithTimeout(ctx, d)
+			defer cancel()
+			checks, err := config.Within(p.what, d, func() ([]Check, error) { return p.run(pctx), nil })
+			if err != nil {
+				checks = make([]Check, len(p.names))
+				for j, name := range p.names {
+					checks[j] = Check{Name: name, Detail: err.Error()}
+				}
+			}
+			results <- done{i, checks}
+		}()
+	}
+	ordered := make([][]Check, len(ps))
+	for range ps {
+		d := <-results
+		ordered[d.i] = d.checks
+	}
+	var out []Check
+	for _, checks := range ordered {
+		out = append(out, checks...)
+	}
+	return out
+}
+
+func row(name, success string, err error) Check {
+	if err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	return Check{Name: name, OK: true, Detail: success}
+}
+
+// readDir lists the session folders, the call a dead mount blocks. It is a
+// variable so a test can make it hang.
+var readDir = os.ReadDir
+
+// dataRoot proves the data root answers by listing its session folders.
+func dataRoot(root string) Check {
+	info, err := os.Stat(root)
+	switch {
+	case err != nil:
+		return Check{Name: "data_root", Detail: err.Error()}
+	case !info.IsDir():
+		return Check{Name: "data_root", Detail: root + " is not a directory"}
+	}
+	entries, err := readDir(filepath.Join(root, "flights"))
+	if err != nil {
+		return Check{Name: "data_root", Detail: "no flights folder: " + err.Error()}
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			n++
+		}
+	}
+	return Check{Name: "data_root", OK: true, Detail: fmt.Sprintf("%s reachable, %d session folders", root, n)}
+}
+
+// tokenFile names the reader token by its path and never reads it.
+func tokenFile(path string) Check {
+	name := home(path)
+	if problem := config.CheckToken(path); problem != "" {
+		return Check{Name: "token_file", Detail: name + " " + problem}
+	}
+	return Check{Name: "token_file", OK: true, Detail: name + " present"}
+}
+
+// anamDaemon asks /healthz, then /v1/status with the reader token, and checks
+// the daemon holds the workbench's subject. The token file is named by its base
+// name and never printed.
+func anamDaemon(ctx context.Context, cfg config.Config, d time.Duration) Check {
+	const name = "anam"
+	c, err := anam.New(cfg.AnamURL, cfg.TokenFile, d)
+	if err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	defer c.Close()
+	if err := c.Health(ctx); err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	st, err := c.Status(ctx)
+	switch {
+	case errors.Is(err, anam.ErrTokenRefused):
+		return Check{Name: name, Detail: fmt.Sprintf("daemon up, token refused (%s)", filepath.Base(cfg.TokenFile))}
+	case err != nil:
+		return Check{Name: name, Detail: "daemon up, " + err.Error()}
+	}
+	subject := st.Subject
+	if subject == "" {
+		subject = st.Person
+	}
+	if subject != Subject {
+		return Check{Name: name, Version: st.Version, Detail: fmt.Sprintf("daemon up, but it holds subject %q, not %q", subject, Subject)}
+	}
+	return Check{Name: name, OK: true, Version: st.Version, Detail: fmt.Sprintf("answering, subject %s, W %d, daemon %s", subject, st.W, st.Version)}
+}
+
+// toolVersion runs `<tool> -version`, as ffmpeg and ffprobe take it, and reads
+// the version from the first line, "<name> version <v> ...".
+func toolVersion(ctx context.Context, name, tool string) Check {
+	path, err := exec.LookPath(tool)
+	if err != nil {
+		return Check{Name: name, Detail: err.Error()}
+	}
+	var out capped
+	cmd := exec.Command(path, "-version") //nolint:gosec,nolintlint // The machine config names the tool.
+	cmd.Stdout, cmd.Stderr = &out, io.Discard
+	if err := jobs.RunTool(ctx, cmd); err != nil {
+		if ctx.Err() != nil {
+			return Check{Name: name, Detail: fmt.Sprintf("%s -version %s", path, config.ErrNotAnswering)}
+		}
+		return Check{Name: name, Detail: fmt.Sprintf("%s -version failed: %v", path, err)}
+	}
+	first, _, _ := strings.Cut(string(out.b), "\n")
+	fields := strings.Fields(first)
+	if len(fields) < 3 || fields[1] != "version" {
+		return Check{Name: name, Detail: fmt.Sprintf("%s does not say its version (its first line is %q)", path, truncate(first, 60))}
+	}
+	return Check{Name: name, OK: true, Version: fields[2], Detail: fields[2] + " at " + path}
+}
+
+// decoder asks blackbox_decode for the version extract keys the cache with.
+func decoder(ctx context.Context, tool string) Check {
+	path, version, err := blackbox.Version(ctx, tool)
+	if err != nil {
+		return Check{Name: "blackbox_decode", Detail: err.Error()}
+	}
+	return Check{Name: "blackbox_decode", OK: true, Version: version, Detail: version + " at " + path}
+}
+
+// cache checks the cache in order: on local disk and writable, its free space,
+// and the heavy slot. They run in one goroutine because the write check and
+// the opening of the store both touch the directory.
+func cache(dir string, minFree uint64) []Check {
+	shown := home(dir)
+	local := row("cache_dir", shown+" on local disk, writable", config.CheckCache(dir))
+	space := Check{Name: "cache_space"}
+	if free, err := freeBytes(dir); err != nil {
+		space.Detail = err.Error()
+	} else {
+		space.OK = free >= minFree
+		space.Detail = size(free) + " free"
+		if !space.OK {
+			space.Detail += ", below " + size(minFree)
+		}
+	}
+	slot := Check{Name: "heavy_slot"}
+	s, err := jobs.Open(dir)
+	if err != nil {
+		slot.Detail = err.Error()
+		return []Check{local, space, slot}
+	}
+	wedged, err := s.Wedged()
+	err = errors.Join(err, s.Close())
+	switch {
+	case err != nil:
+		slot.Detail = err.Error()
+	case wedged != "":
+		slot.Detail = wedged
+	default:
+		slot.OK, slot.Detail = true, "not wedged"
+	}
+	return []Check{local, space, slot}
+}
+
+// nearest is dir, or its nearest ancestor that exists.
+func nearest(dir string) string {
+	dir = filepath.Clean(dir)
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
+}
+
+// size writes a byte count in binary units.
+func size(n uint64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, prefix := float64(n), "KMGTPE"
+	i := -1
+	for value >= unit && i < len(prefix)-1 {
+		value /= unit
+		i++
+	}
+	return fmt.Sprintf("%.1f %ciB", value, prefix[i])
+}
+
+// home shows a path under the home directory with ~, as the config writes it.
+func home(path string) string {
+	dir, err := os.UserHomeDir()
+	if err != nil || dir == "" {
+		return path
+	}
+	if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return path
+}
+
+// capped keeps the first few kilobytes a tool writes and drops the rest, so a
+// tool that prints without end cannot fill memory.
+type capped struct{ b []byte }
+
+func (c *capped) Write(p []byte) (int, error) {
+	const limit = 4 << 10
+	if room := limit - len(c.b); room > 0 {
+		c.b = append(c.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// Write prints the report as one JSON document or as text, one row per check.
+func (r Report) Write(w io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(r)
+	}
+	if r.Error != "" {
+		if _, err := fmt.Fprintf(w, "error: %s\n", r.Error); err != nil {
+			return err
+		}
+	}
+	for _, c := range r.Checks {
+		status := "PASS"
+		if !c.OK {
+			status = "FAIL"
+		}
+		if _, err := fmt.Fprintf(w, "%s  %-15s  %s\n", status, c.Name, c.Detail); err != nil {
+			return err
+		}
+	}
+	return nil
+}
