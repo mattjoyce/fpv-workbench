@@ -242,7 +242,9 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	defer func() { _ = s.root.Remove(tmp) }()
 	runErr := runBounded(ctx, j, f, 2*env.bound)
 
-	if !errors.Is(runErr, ctx.Err()) {
+	// A run that returned nil finished, even if the deadline passed as it did.
+	// A failure after the deadline is also the deadline's doing.
+	if runErr != nil && !errors.Is(runErr, ctx.Err()) {
 		runErr = errors.Join(runErr, ctx.Err())
 	}
 	// A wedged tool and a stop asked for by the caller are not the input's fault,
@@ -251,7 +253,7 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 		return Manifest{}, errors.Join(runErr, w)
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return Manifest{}, runErr
+		return Manifest{}, errors.Join(runErr, ctx.Err())
 	}
 	return s.settle(j, path, tmp, runErr)
 }

@@ -463,3 +463,25 @@ func TestRemoteCacheIsRefusedBeforeAnythingIsCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A function that returns nil as its deadline passes has finished, and its
+// output is the result. It is not stored as a timeout.
+func TestSuccessAtTheDeadlineWins(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 100 * time.Millisecond
+	s, q := fixture(t, p)
+	j := job()
+	j.Run = func(ctx context.Context, f *os.File) error {
+		<-ctx.Done()
+		_, err := f.WriteString("done")
+		return err
+	}
+	m := mustRun(t, q, j, false)
+	if m.Result != "ok" || m.Retryable || m.Reason != "" {
+		t.Fatalf("%+v", m)
+	}
+	if got, err := s.Lookup(j.Key); err != nil || got.Result != "ok" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
