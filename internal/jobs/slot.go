@@ -3,35 +3,33 @@ package jobs
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 )
 
 // ErrBusy means another job or prune owns the heavy slot.
 var ErrBusy = errors.New("heavy slot busy")
 
-// ErrWedged means a timed-out tool could not be stopped within the kill bound.
+// ErrWedged means a tool survived its kill and still holds the heavy slot.
 var ErrWedged = errors.New("heavy slot wedged")
 
-// Wedged reports the persisted reason, or an empty string for a healthy slot.
-func (s *Store) Wedged() (string, error) {
-	b, err := s.root.ReadFile("heavy.wedged")
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	return string(b), err
-}
 func (s *Store) slot() (*os.File, error) {
 	f, err := s.root.OpenFile("heavy.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
 	err = tryLock(f)
-	if err == nil {
-		var reason string
-		reason, err = s.Wedged()
-		if reason != "" {
-			err = fmt.Errorf("%w: %s", ErrWedged, reason)
+	switch {
+	case errors.Is(err, ErrBusy):
+		// A wedged tool holds the lock it inherited, so busy may mean wedged.
+		if why, _ := s.Wedged(); why != "" {
+			err = fmt.Errorf("%w: %s", ErrWedged, why)
+		}
+	case err == nil:
+		var why string
+		if why, err = s.Wedged(); err == nil && why != "" {
+			err = fmt.Errorf("%w: %s", ErrWedged, why)
+		} else if err == nil {
+			err = s.clearStaleWedge()
 		}
 	}
 	if err != nil {

@@ -5,6 +5,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -54,7 +55,10 @@ func TestTimeoutKillsGroup(t *testing.T) {
 type blockedWriter struct{ release chan struct{} }
 
 func (w blockedWriter) Write(p []byte) (int, error) { <-w.release; return len(p), nil }
-func TestWedgedWait(t *testing.T) {
+
+// A tool that is dead but whose output reader is stuck leaves nothing running,
+// so it must not mark the slot wedged.
+func TestStuckOutputIsNotWedged(t *testing.T) {
 	t.Parallel()
 	p := policy()
 	p.Timeout = 300 * time.Millisecond
@@ -63,24 +67,156 @@ func TestWedgedWait(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	j.Run = func(ctx context.Context, _ *os.File) error {
-		cmd := exec.Command("sh", "-c", "echo ready; exec sleep 20")
+		cmd := exec.Command("sh", "-c", "echo ready; exec sleep 26")
 		cmd.Stdout = blockedWriter{release}
 		return RunTool(ctx, cmd)
 	}
 	m := mustRun(t, q, j, false)
-	if !strings.Contains(m.Reason, ErrWedged.Error()) {
+	if m.Result != "failed" || strings.Contains(m.Reason, ErrWedged.Error()) {
 		t.Fatal(m)
 	}
-	reason, err := s.Wedged()
-	if err != nil || reason == "" {
-		t.Fatal(reason, err)
+	if reason, err := s.Wedged(); err != nil || reason != "" {
+		t.Fatalf("slot marked wedged with nothing running: %q %v", reason, err)
 	}
-	if err = s.Prune(time.Time{}); !errors.Is(err, ErrWedged) {
+	if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("marker written: %v", err)
+	}
+	if err := s.Prune(time.Time{}); err != nil {
+		t.Fatalf("the next job is refused: %v", err)
+	}
+}
+
+// A callback that is slow to notice its cancel is abandoned. That alone does
+// not wedge the slot or fail every later job.
+func TestSlowCallbackIsNotWedged(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 100 * time.Millisecond
+	s, q := fixture(t, p)
+	s.env.bound = 50 * time.Millisecond
+	j := job()
+	release := make(chan struct{})
+	defer close(release)
+	j.Run = func(context.Context, *os.File) error { <-release; return nil }
+	m := mustRun(t, q, j, false)
+	if m.Result != "failed" || strings.Contains(m.Reason, ErrWedged.Error()) {
+		t.Fatal(m)
+	}
+	if reason, _ := s.Wedged(); reason != "" {
+		t.Fatalf("slot wedged by a slow callback: %q", reason)
+	}
+	other := job()
+	other.Source = strings.Repeat("b", 64)
+	if m := mustRun(t, q, other, false); m.Result != "ok" {
+		t.Fatalf("a later job was refused: %+v", m)
+	}
+}
+
+// A tool that survives its kill wedges the slot. The marker names its group and
+// start time. It clears itself once the group is gone, and the job that was
+// running stores no failure.
+func TestSurvivingToolWedgesUntilItIsGone(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 300 * time.Millisecond
+	s, q := fixture(t, p)
+	s.env.bound = 100 * time.Millisecond
+	s.env.kill = func(int) error { return nil } // a tool that cannot be killed
+	pidfile := filepath.Join(t.TempDir(), "pid")
+	j := job()
+	j.Run = func(ctx context.Context, _ *os.File) error {
+		return RunTool(ctx, exec.Command("sh", "-c", "echo $$ > "+pidfile+"; exec sleep 27"))
+	}
+	_, err := q.Do(t.Context(), j, false)
+	if !errors.Is(err, ErrWedged) {
+		t.Fatalf("got %v, want a wedge", err)
+	}
+	var pid int
+	if b, err := os.ReadFile(pidfile); err != nil {
+		t.Fatal(err)
+	} else if pid, err = strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
 		t.Fatal(err)
 	}
-	r, err := s.Show()
-	if err != nil || r.Wedged != reason {
-		t.Fatalf("%+v %v", r, err)
+	t.Cleanup(func() { _ = unix.Kill(-pid, unix.SIGKILL) })
+	w, ok := s.readWedge()
+	if !ok || w.PID != pid || w.PGID != pid || w.Start == "" || w.At == "" {
+		t.Fatalf("marker %+v", w)
+	}
+	if _, err := s.Lookup(j.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a wedge stored a result for the input: %v", err)
+	}
+	for name, err := range map[string]error{"prune": s.Prune(time.Time{}), "slot": func() error { _, err := s.slot(); return err }()} {
+		if !errors.Is(err, ErrWedged) {
+			t.Errorf("%s while the tool lives: %v", name, err)
+		}
+	}
+	if reason, _ := s.Wedged(); reason == "" {
+		t.Fatal("Wedged is empty while the tool lives")
+	}
+	// The tool dies, as it would when the stuck call returns.
+	if err := unix.Kill(-pid, unix.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if reason, _ := s.Wedged(); reason == "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if reason, _ := s.Wedged(); reason != "" {
+		t.Fatalf("still wedged after the group is gone: %q", reason)
+	}
+	s.env.kill = nil
+	if err := s.Prune(time.Time{}); err != nil {
+		t.Fatalf("slot did not recover: %v", err)
+	}
+	if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale marker kept: %v", err)
+	}
+	if m := mustRun(t, q, job(), false); m.Result != "ok" {
+		t.Fatal(m)
+	}
+}
+
+// A marker whose leader pid now belongs to a different process, or that nobody
+// can read, names nothing to wait for.
+func TestStaleMarkersClear(t *testing.T) {
+	t.Parallel()
+	s, _ := fixture(t, policy())
+	cmd := exec.Command("sleep", "25")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	real := processStart(cmd.Process.Pid)
+	if real == "" {
+		t.Fatal("no start time for a running process")
+	}
+	for name, marker := range map[string]string{
+		"leader pid reused":  fmt.Sprintf(`{"pid":%d,"pgid":%d,"start":"not the start","at":"x"}`, cmd.Process.Pid, cmd.Process.Pid),
+		"group long gone":    `{"pid":2147483000,"pgid":2147483000,"at":"x"}`,
+		"unreadable marker":  "heavy slot wedged: written by an older version",
+		"marker with no pid": `{}`,
+	} {
+		if err := s.root.WriteFile(wedgeFile, []byte(marker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The group is not ours, so only the live leader case can look alive.
+		if err := s.Prune(time.Time{}); err != nil {
+			t.Errorf("%s: slot refused: %v", name, err)
+		}
+		if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: marker kept", name)
+		}
+	}
+	// With the right start time the same marker is live, and refuses.
+	live := fmt.Sprintf(`{"pid":%d,"pgid":%d,"start":%q,"at":"x"}`, cmd.Process.Pid, cmd.Process.Pid, real)
+	if err := s.root.WriteFile(wedgeFile, []byte(live), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prune(time.Time{}); !errors.Is(err, ErrWedged) {
+		t.Fatalf("a live group did not refuse: %v", err)
 	}
 }
 
@@ -141,7 +277,7 @@ func TestToolKeepsTheSlotWhenTheWorkbenchDies(t *testing.T) {
 			if unix.Kill(pid, 0) == nil {
 				t.Fatal("the heavy slot is free while the orphaned tool still runs")
 			}
-			if err = releaseSlot(lock); err != nil {
+			if err = releaseSlot(lock, false); err != nil {
 				t.Fatal(err)
 			}
 			return

@@ -143,11 +143,15 @@ func (q *Queue) worker(ctx context.Context, exited chan struct{}) {
 	}
 }
 
+// errAbandoned means a job's function was still running after its context ended
+// and the time allowed to stop. It writes only to an unlinked temp file.
+var errAbandoned = errors.New("job did not stop after it was cancelled and was abandoned")
+
 var errWorkerExit = errors.New("job worker exited unexpectedly")
 
 // The callback owns the output descriptor until it exits. A wedged callback
 // can only keep writing to its unlinked temp file.
-func runBounded(ctx context.Context, j Job, f *os.File) error {
+func runBounded(ctx context.Context, j Job, f *os.File, wait time.Duration) error {
 	done := make(chan error, 1)
 	go func() {
 		var err error
@@ -167,14 +171,16 @@ func runBounded(ctx context.Context, j Job, f *os.File) error {
 		return err
 	case <-ctx.Done():
 	}
-	// Give RunTool time to kill its group and reap the process.
-	timer := time.NewTimer(2 * time.Second)
+	// Give RunTool time to kill its group and reap the process. A callback that
+	// is still running after that holds no tool: RunTool has already recorded a
+	// group that would not die. It is abandoned, not a reason to refuse the next job.
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case err := <-done:
 		return err
 	case <-timer.C:
-		return ErrWedged
+		return errAbandoned
 	}
 }
 

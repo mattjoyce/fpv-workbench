@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -35,4 +37,23 @@ func kindLinux(magic uint32) string {
 // workbench dies.
 func sysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+}
+
+// processStart names when a process started, in clock ticks since boot, or ""
+// if it is not there. The field is the 22nd of /proc/<pid>/stat, counted after
+// the command name, which may itself hold spaces and brackets.
+func processStart(pid int) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return ""
+	}
+	i := strings.LastIndex(string(b), ") ")
+	if i < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(b)[i+2:])
+	if len(fields) < 20 {
+		return ""
+	}
+	return fields[19]
 }

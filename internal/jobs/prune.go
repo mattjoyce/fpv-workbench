@@ -73,7 +73,7 @@ func (s *Store) Prune(cutoff time.Time) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, releaseSlot(lock)) }()
+	defer func() { err = errors.Join(err, releaseSlot(lock, false)) }()
 	return fs.WalkDir(s.root.FS(), "v1", func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil

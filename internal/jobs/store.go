@@ -11,16 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
-// slotKey carries the held heavy-slot lock file in a job's context, for RunTool
-// to hand to the tool.
-type slotKey struct{}
-
 // Store holds a rooted handle to the machine cache.
-type Store struct{ root *os.Root }
+type Store struct {
+	root *os.Root
+	// env is the template for each job's tool environment. Tests change it.
+	env toolEnv
+}
 
 // Open creates a cache on local disk.
 func Open(path string) (*Store, error) {
@@ -42,7 +43,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
-	return &Store{root}, nil
+	return &Store{root: root, env: toolEnv{bound: defaultBound}}, nil
 }
 func checkLocal(path, kind string) error {
 	if strings.Contains(kind, "fuse") || kind == "nfs" || kind == "smbfs" || kind == "cifs" || kind == "afpfs" || kind == "remote" {
@@ -96,8 +97,15 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer func() { err = errors.Join(err, releaseSlot(lock)) }()
-	ctx = context.WithValue(ctx, slotKey{}, lock)
+	var wedge atomic.Pointer[WedgedError]
+	defer func() { err = errors.Join(err, releaseSlot(lock, wedge.Load() != nil)) }()
+	env := s.env
+	env.lock = lock
+	env.wedged = func(w *WedgedError) {
+		wedge.Store(w)
+		_ = s.writeWedge(w) // the error below still says it if this fails
+	}
+	ctx = context.WithValue(ctx, envKey{}, env)
 	if m, hit, err := s.cached(j.Key, retry); hit || err != nil {
 		return m, err
 	}
@@ -114,18 +122,18 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 		return Manifest{}, err
 	}
 	defer func() { _ = s.root.Remove(tmp) }()
-	runErr := runBounded(ctx, j, f)
+	runErr := runBounded(ctx, j, f, 2*env.bound)
 
 	if !errors.Is(runErr, ctx.Err()) {
 		runErr = errors.Join(runErr, ctx.Err())
 	}
-	if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(runErr, ErrWedged) {
-		return Manifest{}, runErr
+	// A wedged tool and a stop asked for by the caller are not the input's fault,
+	// so no result is stored for either: the same job may be asked again.
+	if w := wedge.Load(); w != nil {
+		return Manifest{}, errors.Join(runErr, w)
 	}
-	if errors.Is(runErr, ErrWedged) {
-		if err = s.root.WriteFile("heavy.wedged", []byte(runErr.Error()), 0600); err != nil {
-			return Manifest{}, errors.Join(runErr, err)
-		}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return Manifest{}, runErr
 	}
 	m := Manifest{Key: j.Key, Result: "ok"}
 	if runErr != nil {

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 
@@ -26,3 +27,12 @@ func kindDarwin(name string, flags uint32) string {
 // sysProcAttr puts a tool in its own group. macOS has no parent-death signal;
 // the inherited lock keeps the slot taken while the tool runs instead.
 func sysProcAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setpgid: true} }
+
+// processStart names when a process started, or "" if it is not there.
+func processStart(pid int) string {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || int(k.Proc.P_pid) != pid {
+		return ""
+	}
+	return fmt.Sprintf("%d.%06d", k.Proc.P_starttime.Sec, k.Proc.P_starttime.Usec)
+}
