@@ -28,6 +28,13 @@ go run ./cmd/workbench extract 2026-12-12-peace-park --retry
 
 A failure is a result, stored with the reason. It is not tried again until the inputs change or you pass `--retry`, except for a failure the environment caused (a timeout, a full disk, an unreadable file), which `retry_may_help` marks and the next run tries again. Ctrl-C stops the decoder with the workbench.
 
+Rung 2.4 adds `doctor` and `status`, the two commands an agent runs first. `doctor` checks the data root, Anam and its reader token, `ffmpeg`, `ffprobe` and `blackbox_decode` with their versions, and the cache (local disk, free space, a wedged heavy slot). Every probe runs at once under a deadline, so a hung NAS mount is reported as not answering and never waited on. `status` lists each evidence file of a session as extracted or not (or failed, with the reason), aligned or not, proposed or not, and on Anam or not. With Anam down it still answers, marks that column unknown and exits 3. Both print text, or one JSON document with `--json`.
+
+```bash
+go run ./cmd/workbench doctor
+go run ./cmd/workbench status 2026-12-12-peace-park --json
+```
+
 ## Local quality gate
 
 Use the patched Go toolchain named in `go.mod`, or a newer patched release. Clone [go-quality](https://github.com/mattjoyce/go-quality) at `~/Projects/go-quality`. In each new workbench clone run `git config core.hooksPath .githooks`. The hook runs the same gate as CI before each push.
