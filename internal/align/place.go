@@ -3,8 +3,10 @@ package align
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -157,6 +159,123 @@ func dedupe(boxes []*box) (kept []*box, dups map[boxKey]Duplicate) {
 	return kept, dups
 }
 
+// flashOrder puts the kept logs in the order they were written to the flash,
+// which is the order the pairing walks. Files are taken by name with the runs of
+// digits compared as numbers, so btfl_1000 comes after btfl_101, and the logs
+// of a file by index. A file of several logs, such as the whole-flash dump,
+// knows the true order of its logs. A log found only in such a file is moved to
+// sit after the kept log that its predecessor in that file repeats, or before
+// the one its successor repeats when it is the first, so it pairs in its real
+// place and not after every single-log file.
+func flashOrder(kept, all []*box, dups map[boxKey]Duplicate) []*box {
+	byName := func(a, b *box) int {
+		return cmp.Or(naturalCompare(a.file, b.file), cmp.Compare(a.index, b.index))
+	}
+	order := slices.Clone(kept)
+	slices.SortStableFunc(order, byName)
+	keptAt := map[boxKey]*box{}
+	for _, b := range kept {
+		keptAt[b.key()] = b
+	}
+	files := map[string][]*box{}
+	for _, b := range all {
+		if !b.single {
+			files[b.file] = append(files[b.file], b)
+		}
+	}
+	names := slices.Collect(maps.Keys(files))
+	slices.SortFunc(names, naturalCompare)
+	for _, name := range names {
+		logs := files[name]
+		slices.SortFunc(logs, byName)
+		// anchor[i] is the kept log that log i of the file repeats, or the log
+		// itself when it is kept.
+		anchor := make([]*box, len(logs))
+		only := make([]bool, len(logs))
+		for i, b := range logs {
+			if d, ok := dups[b.key()]; ok {
+				anchor[i] = keptAt[boxKey{d.Of, d.OfLog}]
+			} else if k, ok := keptAt[b.key()]; ok {
+				anchor[i], only[i] = k, true
+			}
+		}
+		for i := range logs {
+			if !only[i] || anchor[i] == nil {
+				continue
+			}
+			other, after := neighbour(anchor, only, i)
+			order = moveNextTo(order, anchor[i], other, after)
+		}
+	}
+	return order
+}
+
+// neighbour finds where log i of a file of several belongs: after the kept log
+// that the nearest earlier log of the file stands for, or, with none, before
+// the one the nearest later log stands for. The bool says after.
+func neighbour(anchor []*box, only []bool, i int) (*box, bool) {
+	for j := i - 1; j >= 0; j-- {
+		if anchor[j] != nil {
+			return anchor[j], true
+		}
+	}
+	for j := i + 1; j < len(anchor); j++ {
+		if anchor[j] != nil && !only[j] {
+			return anchor[j], false
+		}
+	}
+	return nil, false
+}
+
+// moveNextTo moves b to sit just after, or just before, another log of the
+// order. With no other log it leaves the order as it is.
+func moveNextTo(order []*box, b, other *box, after bool) []*box {
+	if other == nil || other == b {
+		return order
+	}
+	order = slices.DeleteFunc(order, func(x *box) bool { return x == b })
+	at := slices.Index(order, other)
+	if at < 0 {
+		return append(order, b)
+	}
+	if after {
+		at++
+	}
+	return slices.Insert(order, at, b)
+}
+
+// naturalCompare compares two file names with each run of digits read as a
+// number, so "btfl_99" < "btfl_100" < "btfl_1000". Names equal as numbers, such
+// as "a01" and "a1", fall back to their bytes, so the order is total.
+func naturalCompare(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if isDigit(a[i]) && isDigit(b[j]) {
+			ei, ej := digitsEnd(a, i), digitsEnd(b, j)
+			na, nb := strings.TrimLeft(a[i:ei], "0"), strings.TrimLeft(b[j:ej], "0")
+			if c := cmp.Or(cmp.Compare(len(na), len(nb)), strings.Compare(na, nb)); c != 0 {
+				return c
+			}
+			i, j = ei, ej
+			continue
+		}
+		if c := cmp.Compare(a[i], b[j]); c != 0 {
+			return c
+		}
+		i, j = i+1, j+1
+	}
+	return cmp.Or(cmp.Compare(len(a)-i, len(b)-j), strings.Compare(a, b))
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+func digitsEnd(s string, i int) int {
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+	return i
+}
+
 // pairUp pairs armed radio logs with blackbox logs in time order. Both lists run
 // forward in time, so a pairing never crosses itself, and a pair must be close in
 // length: a radio log runs from the arm and the blackbox from the same arm, and
@@ -294,9 +413,7 @@ func compute(in input) outcome {
 		}
 	}
 	slices.SortStableFunc(radios, func(a, b *radio) int { return cmp.Compare(a.startMs, b.startMs) })
-	slices.SortStableFunc(boxes, func(a, b *box) int {
-		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.index, b.index))
-	})
+	boxes = flashOrder(boxes, usable, dups)
 	pairs := pairUp(radios, boxes)
 
 	var arms []*arm

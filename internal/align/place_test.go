@@ -339,3 +339,78 @@ func TestTheFitMatchesTheLegacyOnTheMath(t *testing.T) {
 		t.Errorf("a constant series correlates: %v", c)
 	}
 }
+
+func TestLogsPairInFlashOrderWithNumbersReadAsNumbers(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), moving(2), moving(3)}, 12, []int{3})
+	// By bytes, btfl_100 and btfl_101 would come before btfl_99, and each log
+	// would pair with another flight's radio log.
+	for i, name := range []string{"btfl_99.bbl", "btfl_100.bbl", "btfl_101.bbl"} {
+		in.boxes[i].file = name
+	}
+	o := compute(in)
+	for i := range truth {
+		pl := place(t, o, in, i)
+		if pl.RadioFile != in.radios[i].file || pl.Method != MethodThrottle {
+			t.Errorf("%s paired with %s by %s", pl.File, pl.RadioFile, pl.Method)
+		}
+		near(t, pl.File, pl.StartMs, truth[i], 10)
+	}
+}
+
+func TestALogOnlyInTheWholeFlashDumpPairsInItsPlace(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), moving(2), moving(3)}, 12, []int{3})
+	// The dump holds all three logs; only the first and third have a file of
+	// their own, so the second is kept from the dump.
+	var dump []*box
+	for i, b := range in.boxes {
+		l := b.log
+		l.Index = i + 1
+		c := boxOf("btfl_all.bbl", false, l)
+		c.digest = b.digest
+		dump = append(dump, c)
+	}
+	in.boxes[0].file, in.boxes[2].file = "btfl_001.bbl", "btfl_003.bbl"
+	in.boxes = []*box{in.boxes[0], in.boxes[2], dump[0], dump[1], dump[2]}
+	o := compute(in)
+	if len(o.dups) != 2 || len(o.placements) != 3 {
+		t.Fatalf("%d duplicates, %d placements, unplaced %v", len(o.dups), len(o.placements), o.unplaced)
+	}
+	for i, k := range []boxKey{{"btfl_001.bbl", 1}, {"btfl_all.bbl", 2}, {"btfl_003.bbl", 1}} {
+		pl, ok := o.placements[k]
+		if !ok {
+			t.Fatalf("%v not placed: %q", k, o.unplaced[k])
+		}
+		if pl.RadioFile != in.radios[i].file || pl.Method != MethodThrottle {
+			t.Errorf("%s log %d paired with %s by %s", pl.File, pl.Log, pl.RadioFile, pl.Method)
+		}
+		near(t, pl.File, pl.StartMs, truth[i], 10)
+	}
+}
+
+func TestFlashOrderPutsADumpOnlyLogBeforeTheNextWhenItIsFirst(t *testing.T) {
+	t.Parallel()
+	a := &box{file: "btfl_002.bbl", index: 1, single: true}
+	only := &box{file: "btfl_all.bbl", index: 1}
+	copyOfA := &box{file: "btfl_all.bbl", index: 2}
+	dups := map[boxKey]Duplicate{copyOfA.key(): {Log: 2, Of: a.file, OfLog: 1}}
+	got := flashOrder([]*box{a, only}, []*box{a, only, copyOfA}, dups)
+	if len(got) != 2 || got[0] != only || got[1] != a {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestNaturalCompareReadsDigitRunsAsNumbers(t *testing.T) {
+	t.Parallel()
+	want := []string{"btfl_9.bbl", "btfl_099.bbl", "btfl_99.bbl", "btfl_101.bbl", "btfl_1000.bbl", "btfl_all.bbl", "btfl_x.bbl"}
+	got := slices.Clone(want)
+	slices.Reverse(got)
+	slices.SortFunc(got, naturalCompare)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	if naturalCompare("a1", "a1") != 0 || naturalCompare("a01", "a1") == 0 {
+		t.Error("equal numbers with other spellings must still order")
+	}
+}
