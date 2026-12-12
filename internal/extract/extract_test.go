@@ -551,6 +551,23 @@ func TestSessionAndDataRootProblems(t *testing.T) {
 	}
 }
 
+// A folder the filesystem fails to read is a dependency down, not a usage error.
+func TestUnreadableFolderExits3(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	w := newWorld(t, fakedecoder.Options{})
+	locked := filepath.Join(w.root, "flights", w.session, "evidence", "RadioLogs")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if r := w.run(Options{}); r.ExitCode() != 3 || !strings.Contains(r.Error, "permission denied") {
+		t.Fatalf("exit %d %+v", r.ExitCode(), r)
+	}
+}
+
 func TestSessionName(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{

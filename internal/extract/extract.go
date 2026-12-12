@@ -264,7 +264,8 @@ func (r *Report) finish() {
 
 // ReadFolder reads the session folder, bounded by a deadline because a hung
 // mount blocks a call that no context reaches. An unreachable data root is a
-// dependency problem and a missing session is a usage problem.
+// dependency problem, as is a folder the filesystem failed to read, and a
+// missing or invalid session is a usage problem.
 func ReadFolder(dataRoot, name string, deadline time.Duration) (session.Folder, int, error) {
 	type outcome struct {
 		f    session.Folder
@@ -278,7 +279,11 @@ func ReadFolder(dataRoot, name string, deadline time.Duration) (session.Folder, 
 			return
 		}
 		f, err := session.ReadFolder(dataRoot, name)
-		done <- outcome{f: f, err: err, code: 2}
+		code := 2
+		if errors.Is(err, session.ErrUnreadable) {
+			code = 3
+		}
+		done <- outcome{f: f, err: err, code: code}
 	}()
 	timer := time.NewTimer(deadline)
 	defer timer.Stop()

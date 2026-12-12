@@ -117,8 +117,10 @@ type Report struct {
 }
 
 // ExitCode follows the CLI contract: 0 when every source answered, 2 for an
-// unknown session, and 3 when a dependency (the data root, the cache, the
-// decoder or Anam) did not answer, so some column is unknown for that reason.
+// unknown session or a folder that is not valid evidence, and 3 when a
+// dependency (the data root, the cache, the decoder, Anam or align) failed or
+// did not answer, so some column, or the whole report, is unknown for that
+// reason.
 func (r Report) ExitCode() int { return r.code }
 
 // Holdings reads what Anam holds for a session's files. *anam.Reader is one.
@@ -167,9 +169,12 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	// syscall and is abandoned; the report says the data root is not answering.
 	local, err := config.Within("data root", opt.Deadline, func() (localView, error) { return readLocal(cfg.DataRoot, r.Session) })
 	if err != nil {
+		// A session that is not there, or a folder that is not valid evidence, is
+		// the caller's input. A data root that is gone or silent, and a folder
+		// the filesystem failed to read, are a dependency.
 		r.Error, r.code = err.Error(), 2
 		var root rootError
-		if errors.Is(err, config.ErrNotAnswering) || errors.As(err, &root) {
+		if errors.Is(err, config.ErrNotAnswering) || errors.As(err, &root) || errors.Is(err, session.ErrUnreadable) {
 			r.code = 3
 		}
 		r.Anam.Reason = "not read: the session folder could not be read"

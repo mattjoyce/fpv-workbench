@@ -451,6 +451,25 @@ func TestStatusOfAnUnknownSession(t *testing.T) {
 	}
 }
 
+// A folder the filesystem fails to read after the data root answered is a
+// dependency down, exit 3, and not a usage error.
+func TestStatusOfAnUnreadableFolderIsExit3(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	w := newWorld(t)
+	locked := filepath.Join(w.root, filepath.FromSlash(evdir), "blackbox")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	r := Run(context.Background(), w.cfg, name, Options{Version: "test"})
+	if r.ExitCode() != 3 || r.OK || !strings.Contains(r.Error, "permission denied") {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
 // hung, when set, is a channel the data-root stat waits on, as it would on a
 // dead mount. The hook is set once, in init, so no test writes a variable an
 // abandoned goroutine may still read.
