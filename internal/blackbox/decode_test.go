@@ -57,6 +57,9 @@ func TestVersionRefusesOtherPrograms(t *testing.T) {
 	if err := os.WriteFile(notIt, []byte("#!/bin/sh\necho hello\n"), 0o700); err != nil { //nolint:gosec,nolintlint // A test script must be executable.
 		t.Fatal(err)
 	}
+	if err := fakedecoder.Warm(notIt); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := Version(t.Context(), notIt); err == nil || !strings.Contains(err.Error(), "is not blackbox_decode") {
 		t.Errorf("another program passed: %v", err)
 	}

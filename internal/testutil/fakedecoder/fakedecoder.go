@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -61,10 +62,20 @@ func Main(m *testing.M) int {
 // Warm runs an executable once with args and ignores how it exits, so that the
 // system's check of a new executable is paid here and not inside a deadline a
 // test measures. It waits at most two minutes.
+//
+// A script just written can be refused with ETXTBSY on Linux: a process
+// another test forks at that moment holds a copy of the descriptor it was
+// written through until that process execs. So Warm tries again while the
+// refusal lasts. Once it has run, no descriptor writes the file, and later
+// runs are not refused.
 func Warm(path string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	err := exec.CommandContext(ctx, path, args...).Run() //nolint:gosec // a test's own script
+	for errors.Is(err, syscall.ETXTBSY) && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		err = exec.CommandContext(ctx, path, args...).Run() //nolint:gosec // a test's own script
+	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s did not start: %w", path, ctx.Err())
 	}
