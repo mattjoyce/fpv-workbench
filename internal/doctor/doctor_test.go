@@ -109,6 +109,7 @@ type invented struct {
 	status map[string]any
 	refuse bool
 	hang   bool // every call waits until the caller gives up
+	echo   bool // every /v1 call is a 503 whose body echoes the Authorization header
 }
 
 func newInvented(t *testing.T) *invented {
@@ -127,6 +128,10 @@ func newInvented(t *testing.T) *invented {
 		switch {
 		case r.URL.Path == "/healthz":
 			_, _ = w.Write([]byte("ready\n"))
+		case a.echo:
+			echo := r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "proxy saw " + echo, "code": echo})
 		case a.refuse || r.Header.Get("Authorization") != "Bearer "+token:
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
@@ -216,6 +221,29 @@ func TestDoctorTokenRefusedAfterAHealthyDaemon(t *testing.T) {
 	raw, _ := json.Marshal(r)
 	if strings.Contains(string(raw), token) {
 		t.Fatal("the report holds the token")
+	}
+}
+
+// A 503 whose body echoes the request never puts the token in the report.
+func TestDoctorNeverPrintsAnEchoedToken(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.anam.set(func(a *invented) { a.echo = true })
+	r := m.run(Options{})
+	if c := check(t, r, "anam"); c.OK || !strings.Contains(c.Detail, "HTTP 503") {
+		t.Fatal(c)
+	}
+	var text, doc strings.Builder
+	if err := r.Write(&text, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Write(&doc, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{text.String(), doc.String()} {
+		if strings.Contains(out, token) {
+			t.Fatal("the report holds the token")
+		}
 	}
 }
 

@@ -395,6 +395,57 @@ func TestServiceUnavailableIsNotAnswering(t *testing.T) {
 	}
 }
 
+// A handler in front of Anam that echoes the request puts the Authorization
+// header in its answer. No error built from an answer to a call that carried
+// the token quotes that answer; a code Anam names is kept.
+func TestAnErrorNeverQuotesAnAuthenticatedAnswer(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusInternalServerError, http.StatusBadRequest} {
+		f := newFake(t)
+		f.override = func(w http.ResponseWriter, r *http.Request) bool {
+			echo := r.Header.Get("Authorization")
+			writeJSON(w, status, map[string]string{"error": "upstream said " + echo, "code": echo})
+			return true
+		}
+		_, err := f.client().Status(t.Context())
+		var e *Error
+		if !errors.As(err, &e) || e.Status != status || e.Code != "" || strings.Contains(err.Error(), testToken) || strings.Contains(fmt.Sprintf("%+v", e), testToken) {
+			t.Fatalf("HTTP %d: %v", status, err)
+		}
+	}
+	// Anam's own code survives.
+	f := newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": r.Header.Get("Authorization"), "code": "cursor_invalid"})
+		return true
+	}
+	if _, err := f.client().Status(t.Context()); !strings.HasSuffix(err.Error(), ": cursor_invalid") || strings.Contains(err.Error(), testToken) {
+		t.Fatal(err)
+	}
+	// An entry whose type echoes the header is not quoted either.
+	f = newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/timeline" {
+			return false
+		}
+		entry := map[string]any{"facet_id": "f1", "type": r.Header.Get("Authorization"), "status": "admitted", "payload": map[string]any{}}
+		writeJSON(w, http.StatusOK, map[string]any{"w": 100, "entries": []any{entry}})
+		return true
+	}
+	if _, err := NewReader(f.client()).Holdings(t.Context(), "session:x"); err == nil || strings.Contains(err.Error(), testToken) {
+		t.Fatal(err)
+	}
+	// /healthz carries no token, so its text may be shown.
+	f = newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		http.Error(w, "ledger unreadable", http.StatusServiceUnavailable)
+		return true
+	}
+	if err := f.client().Health(t.Context()); !strings.Contains(err.Error(), "ledger unreadable") {
+		t.Fatal(err)
+	}
+}
+
 func TestTimeout(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)

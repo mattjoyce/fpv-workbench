@@ -155,6 +155,7 @@ type invented struct {
 	mu      sync.Mutex
 	entries map[string][]map[string]any
 	refuse  bool
+	echo    bool // every /v1 call is a 503 whose body echoes the Authorization header
 }
 
 func newInvented(t *testing.T) *invented {
@@ -184,6 +185,12 @@ func (a *invented) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if a.echo {
+		echo := r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "proxy saw " + echo, "code": echo})
+		return
+	}
 	if a.refuse || r.Header.Get("Authorization") != "Bearer "+token {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
@@ -321,6 +328,32 @@ func TestStatusWithTokenRefused(t *testing.T) {
 	r := w.status(Options{})
 	if r.ExitCode() != 3 || r.Anam.State != Unknown || !strings.Contains(r.Anam.Reason, "refused the token") || strings.Contains(r.Anam.Reason, token) {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), r.Anam)
+	}
+}
+
+// A 503 whose body echoes the request never puts the token in the report.
+func TestStatusNeverPrintsAnEchoedToken(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.anam.mu.Lock()
+	w.anam.echo = true
+	w.anam.mu.Unlock()
+	r := w.status(Options{})
+	if r.ExitCode() != 3 || r.Anam.State != Unknown || !strings.Contains(r.Anam.Reason, "HTTP 503") {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r.Anam)
+	}
+	var text strings.Builder
+	if err := r.WriteText(&text); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{text.String(), string(doc)} {
+		if strings.Contains(out, token) {
+			t.Fatal("the report holds the token")
+		}
 	}
 }
 

@@ -140,7 +140,7 @@ func (c *Client) fetch(ctx context.Context, path string, q url.Values, auth bool
 	if len(body) > maxBody {
 		return response{}, unexpected(op, "answer is larger than %d MiB", maxBody>>20)
 	}
-	return classify(op, resp.StatusCode, body)
+	return classify(op, resp.StatusCode, body, auth)
 }
 
 // transportError says why a call got no answer. It drops the URL from a url.Error
@@ -160,19 +160,30 @@ func (c *Client) transportError(ctx context.Context, op string, err error) error
 	return &Error{Kind: ErrNotAnswering, Op: op, Detail: cause.Error(), Err: cause}
 }
 
-func classify(op string, status int, body []byte) (response, error) {
+// classify turns an answer into a response or a typed error. An error never
+// quotes the body of an answer to a call that carried the token: a proxy or a
+// diagnostic handler in front of Anam may echo the request, Authorization
+// header and all, and the error reaches doctor's and status's reports. Such an
+// error keeps the operation, the HTTP status and Anam's own error code, when
+// it is one Anam names. An answer to /healthz, which carries no token, keeps a
+// short form of its text.
+func classify(op string, status int, body []byte, auth bool) (response, error) {
+	f := failure(body)
+	detail := f.Error
+	if auth {
+		detail = ""
+	}
 	switch {
 	case status >= 200 && status < 300, status == http.StatusRequestEntityTooLarge:
 		return response{status, body}, nil
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		return response{}, &Error{Kind: ErrTokenRefused, Op: op, Status: status}
 	case status == http.StatusBadGateway, status == http.StatusServiceUnavailable, status == http.StatusGatewayTimeout:
-		return response{}, &Error{Kind: ErrNotAnswering, Op: op, Status: status, Detail: failure(body).Error}
+		return response{}, &Error{Kind: ErrNotAnswering, Op: op, Status: status, Code: f.Code, Detail: detail}
 	case status >= 300 && status < 400:
 		return response{}, &Error{Kind: ErrUnexpected, Op: op, Status: status, Detail: "redirect refused"}
 	}
-	f := failure(body)
-	return response{}, &Error{Kind: ErrUnexpected, Op: op, Status: status, Code: f.Code, Detail: f.Error}
+	return response{}, &Error{Kind: ErrUnexpected, Op: op, Status: status, Code: f.Code, Detail: detail}
 }
 
 // apiError is the body of every non-success answer.
@@ -187,14 +198,21 @@ type apiError struct {
 	} `json:"too_large"`
 }
 
+// knownCodes are the error codes Anam's /v1 names (anam internal/api/api.go).
+// Any other code is text the answer chose, and is dropped.
+var knownCodes = map[string]bool{"result_too_large": true, "cursor_invalid": true}
+
 // failure decodes an error body, best effort. A body that is not Anam's error
-// shape is reported as short plain text.
+// shape is reported as short plain text. A code Anam does not name is dropped.
 func failure(body []byte) apiError {
 	var e apiError
 	if json.Unmarshal(body, &e) != nil || e.Error == "" {
 		e = apiError{Error: shorten(string(body))}
 	}
 	e.Error = shorten(e.Error)
+	if !knownCodes[e.Code] {
+		e.Code = ""
+	}
 	return e
 }
 
