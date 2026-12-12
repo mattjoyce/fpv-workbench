@@ -20,6 +20,13 @@ const (
 	stickMoves = 20.0
 )
 
+// Every product that is added to something below is written float64(a*b). Go
+// lets arm64 fuse a*b+c into one instruction that rounds once, and amd64 does
+// not, so without the conversion the Mac and the amd64 CI round differently,
+// and a score that ties or nearly ties can pick another shift. An explicit
+// conversion forces the product to be rounded first, on every machine, which is
+// also how numpy computed the legacy placements.
+
 // interp is numpy's interp for one column: linear between samples and held at
 // the ends. The queries must be sorted, which radio times are.
 func interp(q []float64, t, v []float64) []float64 {
@@ -39,7 +46,7 @@ func interp(q []float64, t, v []float64) []float64 {
 		}
 		// Now t[j] < x <= t[j+1].
 		f := (x - t[j]) / (t[j+1] - t[j])
-		out[i] = v[j] + f*(v[j+1]-v[j])
+		out[i] = v[j] + float64(f*(v[j+1]-v[j]))
 	}
 	return out
 }
@@ -60,7 +67,7 @@ func std(a []float64) float64 {
 	m := mean(a)
 	var s float64
 	for _, x := range a {
-		s += (x - m) * (x - m)
+		s += float64((x - m) * (x - m))
 	}
 	return math.Sqrt(s / float64(len(a)))
 }
@@ -74,9 +81,9 @@ func corr(a, b []float64) float64 {
 	var sab, saa, sbb float64
 	for i := range a {
 		da, db := a[i]-ma, b[i]-mb
-		sab += da * db
-		saa += da * da
-		sbb += db * db
+		sab += float64(da * db)
+		saa += float64(da * da)
+		sbb += float64(db * db)
 	}
 	return sab / math.Sqrt(saa*sbb)
 }
@@ -137,7 +144,9 @@ func (p *pair) sample(axis, lo, hi int, shift float64) []float64 {
 }
 
 // search tries every shift within three seconds of "first frame is first row"
-// and keeps the best. A shift is scored on the given axes. The throttle is
+// and keeps the best. Of shifts that score the same it keeps the one nearest
+// zero, so a tie never depends on the order of the search, and the fit stays
+// at "first frame is first row" when the data cannot tell the shifts apart. A shift is scored on the given axes. The throttle is
 // scored as the legacy matcher did, by correlation, or by mean absolute
 // difference when one side is constant. The other sticks are scored by the mean
 // correlation of those that move on both sides, since a stick that does not move
@@ -147,13 +156,13 @@ func (p *pair) search(on []int) (fit, bool) {
 	found := false
 	steps := int(math.Round(2*searchSpan/searchStep)) + 1
 	for i := range steps {
-		d := -searchSpan + float64(i)*searchStep
+		d := -searchSpan + float64(float64(i)*searchStep)
 		lo, hi := p.span(d)
 		if hi-lo < minOverlap {
 			continue
 		}
 		score, ok := p.score(on, lo, hi, d)
-		if ok && score > best.score {
+		if ok && (score > best.score || score == best.score && math.Abs(d) < math.Abs(best.shift)) {
 			best, found = fit{shift: d, score: score, overlap: hi - lo}, true
 		}
 	}
@@ -225,7 +234,7 @@ func (p *pair) check(f fit) []Agreement {
 		var sq, worst float64
 		for i := range x {
 			res[i] = y[i] - x[i]
-			sq += res[i] * res[i]
+			sq += float64(res[i] * res[i])
 			worst = max(worst, math.Abs(res[i]))
 		}
 		if len(x) > 0 {
@@ -236,10 +245,10 @@ func (p *pair) check(f fit) []Agreement {
 			mx, my := mean(x), mean(y)
 			var sxy float64
 			for i := range x {
-				sxy += (x[i] - mx) * (y[i] - my)
+				sxy += float64((x[i] - mx) * (y[i] - my))
 			}
 			g := sxy / (sx * sx * float64(len(x)))
-			ag.OffsetUs = round(my-g*mx, 1)
+			ag.OffsetUs = round(my-float64(g*mx), 1)
 			g = round(g, 4)
 			ag.Gain = &g
 		} else if len(x) > 0 {

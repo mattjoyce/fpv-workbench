@@ -176,7 +176,7 @@ func pairUp(radios []*radio, boxes []*box) map[int]int {
 	}
 	diff := func(i, j int) (float64, bool) {
 		d := math.Abs(radios[i].duration - boxes[j].duration)
-		return d, d <= durationSlackS+durationSlackFrac*boxes[j].duration
+		return d, d <= durationSlackS+float64(durationSlackFrac*boxes[j].duration)
 	}
 	for i := 1; i <= n; i++ {
 		for j := 1; j <= m; j++ {
