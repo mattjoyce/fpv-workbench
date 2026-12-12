@@ -134,3 +134,75 @@ func TestInvalidInputs(t *testing.T) {
 		}
 	}
 }
+
+// sha256sum run on ./* writes names with a ./ prefix, and they name the same
+// files as the plain form.
+func TestManifestNamesMayStartWithDotSlash(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	digests := map[string]string{}
+	if err := readSums("group/SHA256SUMS", []byte(digest+"  ./one.txt\n"+digest+" *././two.txt\n"), digests); err != nil {
+		t.Fatal(err)
+	}
+	if digests["group/one.txt"] != digest || digests["group/two.txt"] != digest || len(digests) != 2 {
+		t.Fatal(digests)
+	}
+	// The plain form of a name already listed is a duplicate.
+	if err := readSums("SHA256SUMS", []byte(digest+"  ./x\n"+digest+"  x\n"), map[string]string{}); err == nil {
+		t.Fatal("accepted the same file twice")
+	}
+	for _, bad := range []string{digest + "  ./", digest + "  ./../x", digest + "  .//x"} {
+		if err := readSums("SHA256SUMS", []byte(bad), map[string]string{}); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+// writeFolder makes flights/example/evidence with the named files. A content
+// that starts with -> makes a symlink to the rest of it.
+func writeFolder(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	evidence := filepath.Join(root, "flights", "example", "evidence")
+	if err := os.MkdirAll(evidence, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		p := filepath.Join(evidence, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if target, ok := strings.CutPrefix(content, "->"); ok {
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// A manifest entry with no file is an error, and the error is the same on every
+// run: it lists the missing names in order, not whichever the map gave first.
+func TestManifestEntryWithoutAFile(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	var sums strings.Builder
+	for _, name := range []string{"present.txt", "m.txt", "z.txt", "b.txt", "k.txt", "a.txt", "c.txt", "d.txt"} {
+		sums.WriteString(digest + "  ./" + name + "\n")
+	}
+	root := writeFolder(t, map[string]string{"SHA256SUMS": sums.String(), "present.txt": "x"})
+	want := "manifest names missing evidence: a.txt, b.txt, c.txt, d.txt, k.txt and 2 more"
+	for range 30 {
+		if _, err := ReadFolder(root, "example"); err == nil || err.Error() != want {
+			t.Fatalf("%v, want %q", err, want)
+		}
+	}
+	// A manifest that lists a file that is there is fine, with a ./ prefix too.
+	ok := writeFolder(t, map[string]string{"SHA256SUMS": digest + "  ./present.txt\n", "present.txt": "x"})
+	f, err := ReadFolder(ok, "example")
+	if err != nil || len(f.Evidence()) != 1 || f.Evidence()[0].SHA256 != digest {
+		t.Fatal(f.Evidence(), err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -119,11 +120,24 @@ func inventory(dir fs.FS, prefix string) ([]Evidence, error) {
 		delete(digests, file.Path)
 		files[i].Path = path.Join(prefix, file.Path)
 	}
-	for missing := range digests {
-		return nil, fmt.Errorf("manifest names missing evidence: %s", missing)
+	if len(digests) > 0 {
+		return nil, missingEvidence(digests)
 	}
 	slices.SortFunc(files, func(a, b Evidence) int { return cmp.Compare(a.Path, b.Path) })
 	return files, nil
+}
+
+// missingEvidence names the manifest entries that have no file. The error is the
+// same on every run: the names are sorted, and a long list is cut short.
+func missingEvidence(digests map[string]string) error {
+	const shown = 5
+	names := slices.Sorted(maps.Keys(digests))
+	more := ""
+	if len(names) > shown {
+		more = fmt.Sprintf(" and %d more", len(names)-shown)
+		names = names[:shown]
+	}
+	return fmt.Errorf("manifest names missing evidence: %s%s", strings.Join(names, ", "), more)
 }
 
 func readSums(manifest string, raw []byte, digests map[string]string) error {
@@ -133,14 +147,22 @@ func readSums(manifest string, raw []byte, digests map[string]string) error {
 			continue
 		}
 		digest, name, ok := strings.Cut(s, " ")
-		if !ok || len(name) < 2 || (name[0] != ' ' && name[0] != '*') || !resolver.ValidEvidencePath(name[1:]) {
+		if !ok || len(name) < 2 || (name[0] != ' ' && name[0] != '*') {
+			return fmt.Errorf("%s line %d: invalid checksum entry", manifest, i+1)
+		}
+		// sha256sum run as `sha256sum ./*` writes names with a ./ prefix.
+		name = name[1:]
+		for strings.HasPrefix(name, "./") {
+			name = name[2:]
+		}
+		if !resolver.ValidEvidencePath(name) {
 			return fmt.Errorf("%s line %d: invalid checksum entry", manifest, i+1)
 		}
 		digest, err := resolver.Digest(digest)
 		if err != nil {
 			return fmt.Errorf("%s line %d: %w", manifest, i+1, err)
 		}
-		key := path.Join(path.Dir(manifest), name[1:])
+		key := path.Join(path.Dir(manifest), name)
 		if _, exists := digests[key]; exists {
 			return fmt.Errorf("%s line %d: duplicate evidence %s", manifest, i+1, key)
 		}
