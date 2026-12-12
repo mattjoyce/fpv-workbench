@@ -245,8 +245,8 @@ func paged(f *fake, total int, pageSize int, broken func(cursor string) bool) {
 		switch r.URL.Path {
 		case "/v1/timeline":
 			es, pg := pageAt(0)
-			writeJSON(w, 200, map[string]any{"w": 100, "shown": total, "entries": es, "receipt_hash": "sha256:abc", "receipt": map[string]any{"principal": "reader"}, "page": pg})
-		case "/v1/receipts/sha256:abc":
+			writeJSON(w, 200, map[string]any{"w": 100, "shown": total, "entries": es, "receipt_hash": testReceipt, "receipt": map[string]any{"principal": "reader"}, "page": pg})
+		case "/v1/receipts/" + testReceipt:
 			c := r.URL.Query().Get("cursor")
 			if broken != nil && broken(c) {
 				writeJSON(w, 400, map[string]any{"error": "cursor invalid: offset is outside the receipt", "code": "cursor_invalid"})
@@ -255,11 +255,57 @@ func paged(f *fake, total int, pageSize int, broken func(cursor string) bool) {
 			var off int
 			_, _ = fmt.Sscanf(c, "cursor-%d", &off)
 			es, pg := pageAt(off)
-			writeJSON(w, 200, map[string]any{"hash": "sha256:abc", "entries": es, "page": pg})
+			writeJSON(w, 200, map[string]any{"hash": testReceipt, "entries": es, "page": pg})
 		default:
 			return false
 		}
 		return true
+	}
+}
+
+// testReceipt is a receipt hash in the shape Anam's contract gives one.
+var testReceipt = "sha256:" + strings.Repeat("0a", 32)
+
+// A receipt hash comes from an answer to a call that carried the token and goes
+// into the next request's path. One that is not a hash is refused before any
+// request, and a failing receipt request names its route, never the hash.
+func TestAReceiptHashIsNeverQuoted(t *testing.T) {
+	t.Parallel()
+	// The credential here has a hash's shape, so it passes the check and is
+	// sent; the error must still not hold it.
+	hashToken := "sha256:" + strings.Repeat("5e", 32)
+	for _, tc := range []struct {
+		token string
+		sent  bool
+	}{{testToken, false}, {hashToken, true}} {
+		f := newFake(t)
+		if err := os.WriteFile(f.token, []byte(tc.token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var receipts atomic.Int32
+		f.override = func(w http.ResponseWriter, r *http.Request) bool {
+			echo := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			switch {
+			case r.URL.Path == "/v1/timeline":
+				es := []Entry{{FacetID: "f0", Type: typeFlight, Status: "admitted", Payload: json.RawMessage(`{}`)}}
+				pg := map[string]any{"offset": 0, "returned_count": 1, "total_count": 2, "next_cursor": "c1"}
+				writeJSON(w, 200, map[string]any{"w": 100, "entries": es, "receipt_hash": echo, "page": pg})
+			case strings.HasPrefix(r.URL.Path, "/v1/receipts/"):
+				receipts.Add(1)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": echo})
+			default:
+				return false
+			}
+			return true
+		}
+		_, err := (&read{c: f.client()}).entries(t.Context(), typeFlight, window{})
+		var e *Error
+		if !errors.As(err, &e) || e.Op != "GET /v1/receipts/{hash}" || strings.Contains(err.Error(), tc.token) {
+			t.Fatalf("%v", err)
+		}
+		if sent := receipts.Load() > 0; sent != tc.sent {
+			t.Fatalf("receipt request sent %v, want %v: %v", sent, tc.sent, err)
+		}
 	}
 }
 
@@ -290,9 +336,9 @@ func TestShortPagedListIsAnError(t *testing.T) {
 	paged(f, 7, 3, nil)
 	inner := f.override
 	f.override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/v1/receipts/sha256:abc" && r.URL.Query().Get("cursor") == "cursor-3" {
+		if r.URL.Path == "/v1/receipts/"+testReceipt && r.URL.Query().Get("cursor") == "cursor-3" {
 			// the last page is missing: the walk ends early with no cursor
-			writeJSON(w, 200, map[string]any{"hash": "sha256:abc", "entries": []Entry{{FacetID: "a", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "b", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "c", Type: typeFlight, Payload: json.RawMessage(`{}`)}}, "page": map[string]any{"offset": 3, "returned_count": 3, "total_count": 7}})
+			writeJSON(w, 200, map[string]any{"hash": testReceipt, "entries": []Entry{{FacetID: "a", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "b", Type: typeFlight, Payload: json.RawMessage(`{}`)}, {FacetID: "c", Type: typeFlight, Payload: json.RawMessage(`{}`)}}, "page": map[string]any{"offset": 3, "returned_count": 3, "total_count": 7}})
 			return true
 		}
 		return inner(w, r)

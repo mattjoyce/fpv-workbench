@@ -106,9 +106,10 @@ type response struct {
 
 // fetch makes one GET under its own deadline. A 2xx answer and a 413 come back as
 // a response. A redirect, a token refusal, a daemon that cannot answer and any
-// other status come back as a typed error.
-func (c *Client) fetch(ctx context.Context, path string, q url.Values, auth bool) (response, error) {
-	op := "GET " + path
+// other status come back as a typed error. op names the call in an error, as a
+// fixed route such as "GET /v1/receipts/{hash}", so a path that holds a value
+// from an earlier answer is never quoted.
+func (c *Client) fetch(ctx context.Context, op, path string, q url.Values, auth bool) (response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, http.NoBody)
 	if err != nil {
 		return response{}, unexpected(op, "cannot build the request")
@@ -236,7 +237,7 @@ func decode(op string, r response, out any) error {
 // Health asks /healthz, which needs no token. It returns nil when Anam can read
 // its ledger.
 func (c *Client) Health(ctx context.Context) error {
-	r, err := c.fetch(ctx, "/healthz", nil, false)
+	r, err := c.fetch(ctx, "GET /healthz", "/healthz", nil, false)
 	if err != nil {
 		return err
 	}
@@ -268,7 +269,7 @@ type Status struct {
 // Status reads /v1/status.
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	const op = "GET /v1/status"
-	r, err := c.fetch(ctx, "/v1/status", nil, true)
+	r, err := c.fetch(ctx, op, "/v1/status", nil, true)
 	if err != nil {
 		return Status{}, err
 	}

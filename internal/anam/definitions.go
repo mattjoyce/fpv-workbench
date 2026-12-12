@@ -19,7 +19,7 @@ type DefinitionSummary struct {
 // Definitions lists every type Anam admits, with its current version.
 func (c *Client) Definitions(ctx context.Context) ([]DefinitionSummary, error) {
 	const op = "GET /v1/definitions"
-	r, err := c.fetch(ctx, "/v1/definitions", nil, true)
+	r, err := c.fetch(ctx, op, "/v1/definitions", nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (c *Client) Definition(ctx context.Context, typ string) (Definition, error)
 	if typ == "" || strings.ContainsAny(typ, "/?#\\ ") {
 		return Definition{}, unexpected(op, "not a facet type name")
 	}
-	r, err := c.fetch(ctx, "/v1/definitions/"+url.PathEscape(typ), nil, true)
+	r, err := c.fetch(ctx, op, "/v1/definitions/"+url.PathEscape(typ), nil, true)
 	if err != nil {
 		return Definition{}, err
 	}

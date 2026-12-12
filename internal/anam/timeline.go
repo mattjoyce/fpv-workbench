@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"time"
 )
@@ -90,11 +91,11 @@ func (r *read) pin(op string, w *int64) error {
 	return nil
 }
 
-func (r *read) get(ctx context.Context, path string, q url.Values) (response, error) {
+func (r *read) get(ctx context.Context, op, path string, q url.Values) (response, error) {
 	if r.reads++; r.reads > maxReads {
-		return response{}, &Error{Kind: ErrTooLarge, Op: "GET " + path, Detail: "too many requests for one snapshot"}
+		return response{}, &Error{Kind: ErrTooLarge, Op: op, Detail: "too many requests for one snapshot"}
 	}
-	return r.c.fetch(ctx, path, q, true)
+	return r.c.fetch(ctx, op, path, q, true)
 }
 
 // entries reads every live-or-not entry of one type in win at the snapshot's W.
@@ -111,7 +112,7 @@ func (r *read) entries(ctx context.Context, typ string, win window) ([]Entry, er
 	if r.pinned && r.w > 0 {
 		q.Set("w", strconv.FormatUint(r.w, 10))
 	}
-	resp, err := r.get(ctx, "/v1/timeline", q)
+	resp, err := r.get(ctx, op, "/v1/timeline", q)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +164,9 @@ func (r *read) split(ctx context.Context, typ string, win window, f apiError) ([
 	return append(first, second...), nil
 }
 
+// receiptHash is the shape of a receipt's hash in Anam's /v1 contract.
+var receiptHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // follow returns the answer's entries, and when the answer is a page of a filed
 // receipt, every later page, or an error. A list that cannot be proved whole is
 // never returned.
@@ -183,6 +187,10 @@ func (r *read) follow(ctx context.Context, a answer) ([]Entry, error) {
 		if a.ReceiptHash == "" || pages >= maxPages || len(a.Entries) == 0 {
 			return nil, unexpected(op, "the answer has a next page but no way to read it")
 		}
+		// The hash goes into the next request's path, so it must be one.
+		if !receiptHash.MatchString(a.ReceiptHash) {
+			return nil, unexpected(op, "the receipt hash is not sha256: and 64 hex digits")
+		}
 		next, err := r.nextPage(ctx, a.ReceiptHash, cursor, len(got))
 		if err != nil {
 			return nil, err
@@ -199,7 +207,7 @@ func (r *read) follow(ctx context.Context, a answer) ([]Entry, error) {
 // nextPage reads one page by cursor and checks that it is the one asked for.
 func (r *read) nextPage(ctx context.Context, hash, cursor string, have int) (answer, error) {
 	const op = "GET /v1/receipts/{hash}"
-	resp, err := r.get(ctx, "/v1/receipts/"+url.PathEscape(hash), url.Values{"cursor": {cursor}})
+	resp, err := r.get(ctx, op, "/v1/receipts/"+url.PathEscape(hash), url.Values{"cursor": {cursor}})
 	if err != nil {
 		return answer{}, err
 	}
