@@ -538,3 +538,25 @@ func TestAFitOfOnePunchThatFitsAnotherShiftAsWellDoesNotPlaceTheLog(t *testing.T
 		t.Errorf("notes %v", pl.Notes)
 	}
 }
+
+func TestAStickFitThePackDoesNotExplainSaysWhichPackTheLogStaysIn(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), turtle(2), moving(3)}, 12, []int{3})
+	// The turtle's FC clock reads 200 ms more than the pack's would give it, so
+	// the pack places it 200 ms late and its own stick fit does not agree.
+	tc := in.boxes[1].log.Columns[0]
+	for i := range tc.Data {
+		tc.Data[i] += 200_000
+	}
+	o := compute(in)
+	pl := place(t, o, in, 1)
+	near(t, "turtle", pl.StartMs, truth[1], 10)
+	if pl.Method != MethodSticks || pl.Pack != 1 {
+		t.Fatalf("%+v", pl)
+	}
+	if !slices.ContainsFunc(pl.Notes, func(n string) bool {
+		return strings.Contains(n, "does not explain this log") && strings.Contains(n, "stays in pack 1")
+	}) {
+		t.Errorf("notes %v", pl.Notes)
+	}
+}

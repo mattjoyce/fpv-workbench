@@ -616,7 +616,7 @@ func (in input) place(a *arm, packs []*pack) Placement {
 				// better evidence, and the disagreement is worth saying.
 				pl.Method, shiftFit, axesFitted = MethodSticks, *a.stk, movingSticks(a.p)
 				pl.StartMs = a.startMs(shiftFit)
-				pl.Notes = append(pl.Notes, fmt.Sprintf("the stick fit is %d ms from the pack's power-on, so the pack's clock does not explain this log; the fit is used", gap))
+				pl.Notes = append(pl.Notes, fmt.Sprintf("the stick fit is %d ms from the pack's power-on, so the pack's clock does not explain this log; the fit is used, and the log stays in pack %d, since the power-on this fit gives is within %d ms of the pack's", gap, a.pack+1, packWindowMs))
 			} else {
 				pl.Notes = append(pl.Notes, fmt.Sprintf("the stick fit agrees with the pack's power-on to %d ms", gap))
 			}
