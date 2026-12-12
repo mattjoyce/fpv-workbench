@@ -156,7 +156,7 @@ func TestDoctorAllPass(t *testing.T) {
 	if c := check(t, r, "anam"); c.Version != "v0-test" || c.Detail != "answering, subject matt-fpv, W 42, daemon v0-test" {
 		t.Fatal(c)
 	}
-	if c := check(t, r, "ffmpeg"); c.Version != "9.9-test" || !strings.HasPrefix(c.Detail, "9.9-test at /") {
+	if c := check(t, r, "ffmpeg"); c.Version != "9.9-test" || !strings.HasPrefix(c.Detail, "9.9-test at ") || !strings.HasSuffix(c.Detail, "/ffmpeg") {
 		t.Fatal(c)
 	}
 	if c := check(t, r, "ffprobe"); c.Version != "9.9-test" {

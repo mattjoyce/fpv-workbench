@@ -250,7 +250,7 @@ func toolVersion(ctx context.Context, name, tool string) Check {
 	if len(fields) < 3 || fields[1] != "version" {
 		return Check{Name: name, Detail: fmt.Sprintf("%s does not say its version (its first line is %q)", path, truncate(first, 60))}
 	}
-	return Check{Name: name, OK: true, Version: fields[2], Detail: fields[2] + " at " + path}
+	return Check{Name: name, OK: true, Version: fields[2], Detail: fields[2] + " at " + home(path)}
 }
 
 // decoder asks blackbox_decode for the version extract keys the cache with.
@@ -259,7 +259,7 @@ func decoder(ctx context.Context, tool string) Check {
 	if err != nil {
 		return Check{Name: "blackbox_decode", Detail: err.Error()}
 	}
-	return Check{Name: "blackbox_decode", OK: true, Version: version, Detail: version + " at " + path}
+	return Check{Name: "blackbox_decode", OK: true, Version: version, Detail: version + " at " + home(path)}
 }
 
 // cache checks the cache in order: on local disk and writable, its free space,

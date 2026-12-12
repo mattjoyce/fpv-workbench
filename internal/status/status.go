@@ -144,6 +144,15 @@ type Options struct {
 	Deadline time.Duration
 }
 
+// ErrorReport is the report of a run that could not start, such as one whose
+// config did not load. code is its exit code.
+func ErrorReport(version, session string, err error, code int) Report {
+	return Report{
+		Schema: ReportSchema, Version: version, Session: session, Error: err.Error(), Files: []File{},
+		Anam: AnamState{State: Unknown, Reason: "not read"}, Summary: summarize(nil), code: code,
+	}
+}
+
 // Run builds the status of one session. It always returns a report.
 func Run(ctx context.Context, cfg config.Config, name string, opt Options) Report {
 	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Files: []File{}, Anam: AnamState{State: Unknown}}
