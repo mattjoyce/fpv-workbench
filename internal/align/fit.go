@@ -113,6 +113,9 @@ type pair struct {
 	rt  []float64
 	rad [axes][]float64
 	bt  []float64
+	// bt0 is the blackbox's row zero, its first frame, which may come before
+	// bt[0] when the first rows have a stick with no reading.
+	bt0 float64
 	bb  [axes][]float64 // rcCommand as the radio's channel would read it
 	// moving says which sticks moved on both sides, so can tell the two clocks apart.
 	moving [axes]bool
@@ -134,14 +137,14 @@ type fit struct {
 // span is the radio rows inside the blackbox log when its first frame is at
 // shift: the half-open index range.
 func (p *pair) span(shift float64) (int, int) {
-	return window(p.rt, shift, shift+p.bt[len(p.bt)-1]-p.bt[0])
+	return window(p.rt, shift, shift+p.bt[len(p.bt)-1]-p.bt0)
 }
 
 // sample interpolates a blackbox column at the radio rows lo to hi.
 func (p *pair) sample(axis, lo, hi int, shift float64) []float64 {
 	q := make([]float64, hi-lo)
 	for i := range q {
-		q[i] = p.rt[lo+i] + p.bt[0] - shift
+		q[i] = p.rt[lo+i] + p.bt0 - shift
 	}
 	return interp(q, p.bt, p.bb[axis])
 }

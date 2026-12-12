@@ -574,3 +574,43 @@ func TestRadioTracesWithoutExactlyOneLogAreAFailureNotASilence(t *testing.T) {
 		t.Fatalf("%+v %v", rd, err)
 	}
 }
+
+// spoil sets the first n cells of a column to no reading.
+func spoil(t *testing.T, l traces.Log, name string, n int) {
+	t.Helper()
+	c, ok := l.Column(name)
+	if !ok {
+		t.Fatalf("no %s", name)
+	}
+	for i := range n {
+		c.Data[i] = traces.Missing
+	}
+}
+
+func TestLeadingMissingSticksDoNotMoveThePlacement(t *testing.T) {
+	t.Parallel()
+	for _, side := range []string{"radio", "blackbox"} {
+		t.Run(side, func(t *testing.T) {
+			t.Parallel()
+			leadingMissing(t, side)
+		})
+	}
+}
+
+// leadingMissing leaves the first second of one side's roll stick without a
+// reading and checks the log is still placed where it is.
+func leadingMissing(t *testing.T, side string) {
+	t.Helper()
+	in, truth := world([]flight{moving(1)}, 12, []int{1})
+	if side == "radio" {
+		spoil(t, in.radios[0].log, "stick_roll", 10) // the first second of radio rows
+	} else {
+		spoil(t, in.boxes[0].log, "rc_roll", 200) // the first second of frames
+	}
+	pl := place(t, compute(in), in, 0)
+	if pl.Method != MethodThrottle {
+		t.Fatalf("%+v", pl)
+	}
+	near(t, "start", pl.StartMs, truth[0], 10)
+	near(t, "offset", pl.OffsetMs, 40, 10)
+}

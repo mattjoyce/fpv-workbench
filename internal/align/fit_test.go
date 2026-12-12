@@ -85,7 +85,7 @@ func TestSumsOfProductsRoundTheSameOnEveryMachine(t *testing.T) {
 // it tried.
 func TestATieBetweenShiftsKeepsTheSmallerShift(t *testing.T) {
 	t.Parallel()
-	p := &pair{}
+	p := &pair{bt0: 5}
 	for i := range 200 { // 20 s of radio rows
 		p.rt = append(p.rt, float64(i)*0.1)
 		p.rad[throttle] = append(p.rad[throttle], 1000)

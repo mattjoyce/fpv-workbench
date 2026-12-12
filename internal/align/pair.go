@@ -13,16 +13,18 @@ var (
 )
 
 // sticks reads the named columns of a log as float series, leaving out the rows
-// in which any of them has no reading.
-func sticks(l traces.Log, clock string, names [axes]string, scale float64) (t []float64, v [axes][]float64, err error) {
+// in which any of them has no reading. origin is the clock of the log's row
+// zero, whether or not that row is kept, since placements count from row zero.
+func sticks(l traces.Log, clock string, names [axes]string, scale float64) (t []float64, v [axes][]float64, origin float64, err error) {
 	tc, ok := l.Column(clock)
-	if !ok {
-		return nil, v, fmt.Errorf("no %s column", clock)
+	if !ok || len(tc.Data) == 0 {
+		return nil, v, 0, fmt.Errorf("no %s column", clock)
 	}
+	origin = float64(tc.Data[0]) / scale
 	var cols [axes]traces.Column
 	for a, name := range names {
 		if cols[a], ok = l.Column(name); !ok {
-			return nil, v, fmt.Errorf("no %s column", name)
+			return nil, v, 0, fmt.Errorf("no %s column", name)
 		}
 	}
 	for i := range tc.Data {
@@ -40,26 +42,28 @@ func sticks(l traces.Log, clock string, names [axes]string, scale float64) (t []
 			v[a] = append(v[a], float64(cols[a].Data[i]))
 		}
 	}
-	return t, v, nil
+	return t, v, origin, nil
 }
 
 // newPair puts the sticks of a radio log and a blackbox log on one scale. The
-// radio clock is taken relative to its first row, so the numbers stay small. The
-// blackbox rcCommand is centred on zero and its yaw has the opposite sign of the
-// stick, as the legacy matcher found; throttle is already 1000 to 2000.
+// radio clock is taken relative to its row zero, so the numbers stay small, and
+// the blackbox's first frame is its row zero: a shift is measured between the
+// two rows a placement is reported from, even when the first rows of either log
+// have a stick with no reading and are left out of the fit. The blackbox
+// rcCommand is centred on zero and its yaw has the opposite sign of the stick,
+// as the legacy matcher found; throttle is already 1000 to 2000.
 func newPair(radio, box traces.Log) (*pair, error) {
-	rt, rad, err := sticks(radio, "time_ms", radioSticks, 1000)
+	rt, rad, first, err := sticks(radio, "time_ms", radioSticks, 1000)
 	if err != nil {
 		return nil, fmt.Errorf("radio log: %w", err)
 	}
-	bt, bb, err := sticks(box, "time_us", boxSticks, 1e6)
+	bt, bb, bt0, err := sticks(box, "time_us", boxSticks, 1e6)
 	if err != nil {
 		return nil, fmt.Errorf("blackbox log: %w", err)
 	}
 	if len(rt) < minOverlap || len(bt) < 2 {
 		return nil, fmt.Errorf("too few rows to compare (%d radio, %d blackbox)", len(rt), len(bt))
 	}
-	first := rt[0]
 	for i := range rt {
 		rt[i] -= first
 	}
@@ -71,7 +75,7 @@ func newPair(radio, box traces.Log) (*pair, error) {
 			bb[a][i] += 1500
 		}
 	}
-	p := &pair{rt: rt, rad: rad, bt: bt, bb: bb}
+	p := &pair{rt: rt, rad: rad, bt: bt, bt0: bt0, bb: bb}
 	for a := range axes {
 		p.moving[a] = std(rad[a]) >= stickMoves && std(bb[a]) >= stickMoves
 	}
