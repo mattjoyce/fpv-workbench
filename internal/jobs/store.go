@@ -64,10 +64,36 @@ type Manifest struct {
 	resolver.Key
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
+	// Retryable marks a failure the environment caused: a timeout, a full disk,
+	// or an input that could not be read. The same inputs may succeed later, so
+	// the next request derives it again. A failure without it is the input's own,
+	// and stays until the key changes or the caller asks to retry.
+	Retryable bool `json:"retryable,omitempty"`
 	// OutputBytes and OutputSHA256 describe the output of an ok result, so a
 	// truncated or altered file is noticed and derived again.
 	OutputBytes  int64  `json:"output_bytes,omitempty"`
 	OutputSHA256 string `json:"output_sha256,omitempty"`
+}
+
+type transientError struct{ error }
+
+func (t transientError) Unwrap() error { return t.error }
+
+// Transient marks an error as the environment's doing, such as an input file the
+// share could not deliver. The job's result is then Retryable.
+func Transient(err error) error {
+	if err == nil {
+		return nil
+	}
+	return transientError{err}
+}
+
+// retryable says whether a failure belongs to the environment: a job that ran out
+// of time or disk, or one that marked its error Transient.
+func retryable(err error) bool {
+	var t transientError
+	return errors.As(err, &t) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
 
 // ErrDamaged means a manifest exists but cannot be believed: it does not parse,
@@ -207,6 +233,7 @@ func (s *Store) settle(j Job, path, tmp string, runErr error) (m Manifest, err e
 	if runErr != nil {
 		m.Result = "failed"
 		m.Reason = runErr.Error()
+		m.Retryable = retryable(runErr)
 		// An older output would sit beside a failure the manifest does not describe.
 		if err = s.root.Remove(filepath.Join(path, "output")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return Manifest{}, err
@@ -285,7 +312,8 @@ func (s *Store) syncDir(path string) error {
 }
 
 // cached returns a result that can be reused. A missing, damaged or altered
-// entry is a miss. A failed result is a miss when the caller asks to retry.
+// entry is a miss. A failed result is a miss when the caller asks to retry, and
+// when the environment caused it.
 func (s *Store) cached(k resolver.Key, retry bool) (Manifest, bool, error) {
 	m, err := s.Lookup(k)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrDamaged) {
@@ -294,7 +322,7 @@ func (s *Store) cached(k resolver.Key, retry bool) (Manifest, bool, error) {
 	if err != nil {
 		return Manifest{}, false, err
 	}
-	if retry && m.Result == "failed" {
+	if m.Result == "failed" && (retry || m.Retryable) {
 		return Manifest{}, false, nil
 	}
 	if err = s.verified(k, m); errors.Is(err, ErrDamaged) {

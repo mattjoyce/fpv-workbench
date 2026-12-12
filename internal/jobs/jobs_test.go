@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -362,5 +364,74 @@ func TestFailureRemovesStaleOutput(t *testing.T) {
 	}
 	if _, err := s.root.Stat(filepath.Join(dir, "output")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stale output kept: %v", err)
+	}
+}
+
+func TestOnlyTheInputsOwnFailureIsSticky(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err       error
+		retryable bool
+	}{
+		"will not decode":   {errors.New("bad input"), false},
+		"disk full":         {fmt.Errorf("writing output: %w", syscall.ENOSPC), true},
+		"quota":             {fmt.Errorf("writing output: %w", syscall.EDQUOT), true},
+		"unreadable input":  {Transient(errors.New("read: i/o error")), true},
+		"transient, joined": {errors.Join(errors.New("copy"), Transient(errors.New("share went away"))), true},
+		"timed out":         {context.DeadlineExceeded, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, q := fixture(t, policy())
+			var runs atomic.Int32
+			j := counting(job(), &runs)
+			j.Run = func(ctx context.Context, f *os.File) error {
+				runs.Add(1)
+				_, _ = f.WriteString("partial")
+				return tc.err
+			}
+			m := mustRun(t, q, j, false)
+			if m.Result != "failed" || m.Retryable != tc.retryable {
+				t.Fatalf("%+v", m)
+			}
+			stored, err := s.Lookup(j.Key)
+			if err != nil || stored.Retryable != tc.retryable || stored.Reason == "" {
+				t.Fatalf("stored %+v %v", stored, err)
+			}
+			mustRun(t, q, j, false)
+			if got, want := runs.Load(), map[bool]int32{true: 2, false: 1}[tc.retryable]; got != want {
+				t.Fatalf("%d runs after two requests, want %d", got, want)
+			}
+			mustRun(t, q, j, true)
+			if got, want := runs.Load(), map[bool]int32{true: 3, false: 2}[tc.retryable]; got != want {
+				t.Fatalf("%d runs after a retry, want %d", got, want)
+			}
+		})
+	}
+}
+
+// A job that really times out is retryable, and a stop asked for by the caller
+// stores nothing at all.
+func TestTimeoutIsRetryableAndCancelStoresNothing(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 100 * time.Millisecond
+	_, q := fixture(t, p)
+	j := job()
+	j.Run = func(ctx context.Context, _ *os.File) error { <-ctx.Done(); return ctx.Err() }
+	if m := mustRun(t, q, j, false); !m.Retryable || m.Result != "failed" {
+		t.Fatalf("%+v", m)
+	}
+	c := job()
+	c.Source = strings.Repeat("c", 64)
+	started := make(chan struct{})
+	c.Run = func(ctx context.Context, _ *os.File) error { close(started); <-ctx.Done(); return ctx.Err() }
+	s2, q2 := fixture(t, policy())
+	go func() { <-started; q2.Close() }()
+	if _, err := q2.Do(t.Context(), c, false); err == nil {
+		t.Fatal("a stopped job reported success")
+	}
+	if _, err := s2.Lookup(c.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a cancelled job stored a result: %v", err)
 	}
 }
