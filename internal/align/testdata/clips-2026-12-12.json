@@ -1,0 +1,12 @@
+{
+ "provenance": "The recordings of the 12-12 session as placed by hand, reading the OSD flight timer's first tick from 00:00 to 00:01 by eye at 20 frames a second and taking the arm from the radio log: copied from fpv anam/placements-2026-12-12.json (recordings[].file and .at) on 2026-12-12. Times are the clip's first frame on the radio clock, good to about 0.2 s by that reading. VID00001 has no placement there: the goggles recorded with no pack connected. Only the file name and time are kept.",
+ "session": "2026-12-12-peace-park",
+ "clips": [
+  {"file": "VID00001.mov"},
+  {"file": "VID00002.mov", "at": "2026-12-12T05:37:19.9+11:00"},
+  {"file": "VID00003.mov", "at": "2026-12-12T05:42:13.4+11:00"},
+  {"file": "VID00004.mov", "at": "2026-12-12T05:48:19.6+11:00"},
+  {"file": "VID00005.mov", "at": "2026-12-12T05:53:57.5+11:00"},
+  {"file": "VID00006.mov", "at": "2026-12-12T05:59:22.1+11:00"}
+ ]
+}

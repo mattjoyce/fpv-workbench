@@ -30,8 +30,8 @@ const (
 	coarsePeaks = 4
 	// gridSpanFrames is how far either side of a coarse shift the grid search goes,
 	// in frames, and gridStepS its step. The coarse shift is good to half a frame.
-	gridSpanFrames = 1.5
-	gridStepS      = 0.003
+	gridSpanFrames = 1.0
+	gridStepS      = 0.004
 	// refineSpanS is how far either side of the best grid point the fine search
 	// goes, and fineStepS its step.
 	refineSpanS = 0.008
@@ -157,6 +157,10 @@ type clipFit struct {
 	coarse, runnerUp float64
 	// neff is how many independent samples the fit rests on.
 	neff float64
+	// blocks is the largest distance, in seconds, between the whole fit's offset and
+	// the offset a quarter of the overlap gives alone. It is set for a fit that places
+	// a clip.
+	blocks float64
 	// frames is how many samples of the clip were over the log.
 	frames int
 	// overlapS is how much of the log the clip covers, in seconds.
@@ -477,7 +481,7 @@ const nreg = 5
 // finding more to throw away.
 const trimFrac = 0.2
 
-// evalOffset fits each of the picture's three motions to the gyro's angle turned
+// evalRate fits each of the picture's three motions to the gyro's angle turned
 // over the same stretch of time, at one offset, by least squares with every
 // axis, so how the camera is mounted is part of the fit and not assumed. It
 // returns the share of the picture's motion the gyro explains, averaged over the
@@ -486,17 +490,17 @@ const trimFrac = 0.2
 // the samples is left out of the second fit, which is the one reported. With
 // keep set it also works out what is left over, for the residual and the number
 // of independent samples.
-func evalOffset(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
-	return evalRate(v, g, offset, rate, keep)
+func evalRate(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
+	return evalSpan(v, g, offset, rate, 0, v.Len(), keep)
 }
 
-func evalRate(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
-	n := v.Len()
+// evalSpan is evalRate over the samples k0 to k1 of the clip alone.
+func evalSpan(v video.Series, g gyro, offset, rate float64, k0, k1 int, keep bool) fineFit {
 	fps := v.FPS()
 	cur := cursor{g: g}
 	var xs [][nreg]float64
 	var ks []int
-	for k := 0; k < n; k++ {
+	for k := k0; k < k1; k++ {
 		ta := rate*float64(v.Time[k])/1e6 + offset
 		tb := ta + rate/fps
 		if ta < 0 || tb > g.duration() {
@@ -543,9 +547,22 @@ func evalRate(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
 			cost[i] += e * e / first.variance[c]
 		}
 	}
-	order := slices.Clone(all)
-	slices.SortFunc(order, func(a, b int) int { return cmp.Compare(cost[a], cost[b]) })
-	kept := order[:max(8, int(float64(m)*(1-trimFrac)))]
+	// The cut is the cost below which the best (1-trimFrac) of the samples lie.
+	nKeep := max(8, int(float64(m)*(1-trimFrac)))
+	cut := kthSmallest(slices.Clone(cost), nKeep-1)
+	kept := make([]int, 0, nKeep)
+	for i, c := range cost {
+		if c < cut && len(kept) < nKeep {
+			kept = append(kept, i)
+		}
+	}
+	// Samples exactly at the cut fill what is left, in order, so a tie never makes
+	// the set bigger than asked.
+	for i, c := range cost {
+		if c == cut && len(kept) < nKeep {
+			kept = append(kept, i)
+		}
+	}
 	slices.Sort(kept)
 	second, ok := lsFit(xs, ys, kept)
 	if !ok {
@@ -582,6 +599,38 @@ func evalRate(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
 	return out
 }
 
+// kthSmallest is the k-th smallest of x, counting from zero, by quickselect. It
+// reorders x.
+func kthSmallest(x []float64, k int) float64 {
+	lo, hi := 0, len(x)-1
+	for lo < hi {
+		pivot := x[(lo+hi)/2]
+		i, j := lo, hi
+		for i <= j {
+			for x[i] < pivot {
+				i++
+			}
+			for x[j] > pivot {
+				j--
+			}
+			if i <= j {
+				x[i], x[j] = x[j], x[i]
+				i++
+				j--
+			}
+		}
+		switch {
+		case k <= j:
+			hi = j
+		case k >= i:
+			lo = i
+		default:
+			return x[k]
+		}
+	}
+	return x[k]
+}
+
 // lsResult is a least squares fit of the three motions to the regressors over a
 // set of samples.
 type lsResult struct {
@@ -607,6 +656,15 @@ func lsFit(xs [][nreg]float64, ys [3][]float64, idx []int) (lsResult, bool) {
 		for c := 0; c < r; c++ {
 			xtx[r][c] = xtx[c][r]
 		}
+	}
+	// A whisker of ridge keeps the system solvable when a gyro axis never moved in
+	// the log, which fits that axis nothing and the rest as before.
+	var trace float64
+	for r := 0; r < nreg; r++ {
+		trace += xtx[r][r]
+	}
+	for r := 0; r < nreg; r++ {
+		xtx[r][r] += 1e-9*trace/nreg + 1e-12
 	}
 	var res lsResult
 	for c := range ys {
@@ -723,4 +781,44 @@ func solve(a [nreg][nreg]float64, b [nreg]float64) ([nreg]float64, bool) {
 		x[r] = s / a[r][r]
 	}
 	return x, true
+}
+
+// blockCount is the number of stretches a fit is split into to see how well they
+// agree with each other, and blockSpanS how far either side of the whole fit's
+// offset each is searched.
+const (
+	blockCount     = 4
+	blockSpanS     = 0.06
+	blockStepS     = 0.003
+	minBlockFrames = 150
+)
+
+// blockDeviation is the largest distance of the offset a stretch of the clip
+// gives from the whole fit's offset, in seconds. The log's overlap with the clip
+// is cut into blockCount stretches of equal length, and each is fitted on its own
+// near the whole's offset. The stretches share nothing but the offset they fit,
+// so how far they disagree says how far a placement is from being a single
+// number, in a way that no assumption about the noise does. A stretch too short to
+// say anything is left out, and none left is no deviation.
+func blockDeviation(v video.Series, g gyro, rate, offset float64) float64 {
+	fps := v.FPS()
+	// The samples of the clip over the log: those whose time in the log is inside it.
+	k0 := int(math.Ceil(-offset / rate * fps))
+	k1 := int(math.Floor((g.duration() - offset) / rate * fps))
+	k0, k1 = max(k0, 0), min(k1, v.Len())
+	if k1-k0 < blockCount*minBlockFrames {
+		return 0
+	}
+	var worst float64
+	for b := 0; b < blockCount; b++ {
+		lo, hi := k0+b*(k1-k0)/blockCount, k0+(b+1)*(k1-k0)/blockCount
+		bestR, bestO := math.Inf(-1), offset
+		for o := offset - blockSpanS; o <= offset+blockSpanS+1e-9; o += blockStepS {
+			if f := evalSpan(v, g, o, rate, lo, hi, false); f.n > 0 && f.r2 > bestR {
+				bestR, bestO = f.r2, o
+			}
+		}
+		worst = math.Max(worst, math.Abs(bestO-offset))
+	}
+	return worst
 }

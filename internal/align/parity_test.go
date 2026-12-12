@@ -20,6 +20,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 const (
@@ -147,7 +148,7 @@ func negativeControl(t *testing.T, cfg config.Config, session string, report Rep
 	var boxes []*box
 	for _, ev := range folder.Evidence() {
 		kind, ok := extract.Kind(ev)
-		if !ok {
+		if !ok || kind == traces.KindVideo { // the logs are what this control fits
 			continue
 		}
 		f := l.load(ev, kind)

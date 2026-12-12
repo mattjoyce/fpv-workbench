@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
@@ -27,14 +29,16 @@ const (
 )
 
 // The bars a fit must clear to place a clip, and the evidence for them. They were
-// set on the 12-12 clips and logs: the clips' true fits have a correlation of at
-// least 0.81 and a margin of at least 0.33 (and 0.08 for one), and the best of
-// the wrong pairs has 0.74 and 0.18. The wrong fits are the ones with the
-// short logs left out; a log needs to be long enough to say anything.
+// set on the 12-12 clips and logs, so they are measured on one session and not
+// proved: the clips' true fits on logs of 20 s or more have a correlation of 0.80
+// to 0.98 (all but two over 0.86) and a margin of 0.30 to 0.62 (0.08 for one),
+// and the best of the wrong pairs has a correlation of 0.74 and a margin of 0.18.
+// The negative control in the parity test reads the wrong pairs again on every
+// run and fails if one nears a bar.
 const (
 	// minFitCorr is the weakest correlation of the picture's turning with the gyro
 	// that places a clip on a log.
-	minFitCorr = 0.80
+	minFitCorr = 0.85
 	// minFitMargin is how far the fit's correlation must stand above the best fit
 	// in another place in the same pair. A fit that no other place falls short of
 	// is as likely to be chance as a match.
@@ -47,11 +51,20 @@ const (
 	// pictures show nothing: a camera with no power, so no flight, such as a clip
 	// recorded with no pack connected. A real scene has 30 or more.
 	minPictureContrast = 5.0
-	// rateAllowanceMsPerS is how much the clip's clock rate is trusted: a log that
-	// far from the clip's start in seconds adds this many milliseconds a second to
-	// the placement's uncertainty. The two logs furthest apart in a clip agree with
-	// each other to 0.03 ms a second.
+	// rateAllowanceMsPerS is how much the clip's clock rate is trusted when the data
+	// settled it: a log that far from the clip's start in seconds adds this many
+	// milliseconds a second to the placement's uncertainty. The two logs furthest
+	// apart in a clip agree with each other to 0.03 ms a second. When the data did not
+	// settle it the allowance is rateUnsettledMsPerS, the whole difference between
+	// the two clocks.
 	rateAllowanceMsPerS = 0.05
+	rateUnsettledMsPerS = 1.0
+	// rateGain is how much less of the picture's motion one clock must leave
+	// unexplained than the other, as a ratio, for the data to settle the clock. On
+	// the 12-12 logs of a minute or more it is 1.3 to 1.8 where the NTSC clock is
+	// the clip's, and over a short log the two clocks differ by a few tens of
+	// milliseconds and fit alike.
+	rateGain = 1.25
 	// highCorr and highMargin make a placement high confidence.
 	highCorr   = 0.90
 	highMargin = 0.30
@@ -78,10 +91,13 @@ type ClipPlacement struct {
 	// camera and the link take to deliver a picture.
 	OffsetMs int64 `json:"offset_ms"`
 	// UncertaintyMs bounds OffsetMs in whole milliseconds, rounded up, by the
-	// method's own reckoning: the larger of one frame and three standard
-	// deviations of the fit, and the allowance for the clip's clock rate over the
-	// time between the clip's start and the log's.
+	// method's own reckoning: the largest of one frame, three standard deviations
+	// of the fit and BlockDeviationMs, and the allowance for the clip's clock rate
+	// over the time between the clip's start and the log's.
 	UncertaintyMs int64 `json:"uncertainty_ms"`
+	// BlockDeviationMs is the most that a quarter of the overlap, fitted on its
+	// own, puts the offset from the whole fit's, in milliseconds.
+	BlockDeviationMs int64 `json:"block_deviation_ms"`
 	// Start is the clip's first frame on the radio clock, derived by the chain: the
 	// reference log's start plus OffsetMs. It is as in a blackbox placement, the
 	// radio's wall clock as text and as StartMs.
@@ -109,8 +125,10 @@ type ClipPlacement struct {
 	ResidualPx          float64  `json:"residual_px"`
 	// ClipRate is how many seconds of the log pass for each second of the clip's
 	// own clock: 1.001001 for a recorder that stamps NTSC frames as 60 a second, and
-	// 1 for a true clock. It is a model of the clip, chosen for the clip as a whole.
-	ClipRate float64 `json:"clip_rate"`
+	// 1 for a true clock. It is a model of the clip, chosen for the clip as a whole,
+	// and ClipRateBasis says how.
+	ClipRate      float64 `json:"clip_rate"`
+	ClipRateBasis string  `json:"clip_rate_basis"`
 	// OverlapS is how much of the log the clip covers, in seconds of the log.
 	OverlapS   float64  `json:"overlap_s"`
 	Confidence string   `json:"confidence"`
@@ -153,8 +171,10 @@ type ClipSummary struct {
 	// the fit's own check on itself: each log is a separate piece of evidence for
 	// the same number. It is absent when one log placed the clip.
 	SpreadMs *int64 `json:"spread_ms,omitempty"`
-	// Rate is the clip's clock rate the placements were made at.
-	Rate float64 `json:"clip_rate,omitempty"`
+	// Rate is the clip's clock rate the placements were made at, and RateBasis how it
+	// was settled (see BasisAgreement).
+	Rate      float64 `json:"clip_rate,omitempty"`
+	RateBasis string  `json:"clip_rate_basis,omitempty"`
 	// Contrast is the median spread of grey levels in the pictures.
 	Contrast float64   `json:"picture_contrast"`
 	Fits     []ClipFit `json:"fits"`
@@ -198,40 +218,52 @@ func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlaceme
 		sum.Detail = fmt.Sprintf("the pictures show nothing: their grey levels spread by %.1f of 255 (a real scene has 30 or more), as with a camera that has no power, so there was no flight to fit", sum.Contrast)
 		return nil, sum
 	}
-	// Two models of the clip's clock are tried. A fit at each, for every log long
-	// enough, is kept, and the clock that places more of the clips' logs better is
-	// the clip's.
-	type attempt struct {
-		rate float64
-		fits []tried
+	// Two models of the clip's clock are tried, the NTSC one first. A fit at each,
+	// for every log long enough, is kept, and the clock that places the clip's logs
+	// better is the clip's.
+	// Every fit is a function of the clip and one log and shares nothing with the
+	// others, so they run side by side, each writing its own slot.
+	rates := []float64{RateNTSC, RateTrue}
+	attempts := make([]attempt, len(rates))
+	for i, rate := range rates {
+		attempts[i] = attempt{rate: rate, fits: make([]tried, len(logs))}
 	}
-	var attempts []attempt
-	for _, rate := range []float64{RateNTSC, RateTrue} {
-		a := attempt{rate: rate}
-		for _, l := range logs {
-			a.fits = append(a.fits, tryFit(c.series, l, rate))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i := range rates {
+		for j := range logs {
+			wg.Add(1)
+			slots <- struct{}{}
+			go func() {
+				defer func() { <-slots; wg.Done() }()
+				attempts[i].fits[j] = tryFit(c.series, logs[j], rates[i])
+			}()
 		}
-		attempts = append(attempts, a)
 	}
-	score := func(a attempt) (s float64) {
-		for _, t := range a.fits {
+	wg.Wait()
+	for i := range attempts {
+		a := &attempts[i]
+		lo, hi := int64(math.MaxInt64), int64(math.MinInt64)
+		for j, t := range a.fits {
 			if t.placed {
-				s += t.fit.overlapS * t.fit.corr
+				a.placed++
+				start := logs[j].pl.StartMs + int64(math.Round(t.fit.offset*1000))
+				lo, hi = min(lo, start), max(hi, start)
 			}
 		}
-		return s
+		if a.placed > 1 {
+			a.spread = hi - lo
+		}
 	}
-	chosen := attempts[0]
-	if score(attempts[1]) > score(chosen) {
-		chosen = attempts[1]
-	}
+	chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/c.series.FPS())))
+	sum.RateBasis = basis
 	for _, t := range chosen.fits {
 		sum.Fits = append(sum.Fits, t.record(chosen.rate))
 	}
 	var made []ClipPlacement
 	for i, t := range chosen.fits {
 		if t.placed {
-			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate))
+			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate, basis))
 		}
 	}
 	if len(made) == 0 {
@@ -261,6 +293,62 @@ func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlaceme
 		sum.SpreadMs = &spread
 	}
 	return made, sum
+}
+
+// attempt is the fits of a clip to every log at one model of the clip's clock.
+type attempt struct {
+	rate   float64
+	fits   []tried
+	placed int
+	spread int64 // how far apart the placed fits put the clip's start
+}
+
+// How the clip's clock rate was settled. Agreement: logs far apart in the clip
+// agree about where it starts at this rate and not at the other. Fit: this rate
+// explains the logs clearly better. Assumed: the data do not say, so the clock the
+// container states is taken to be true, and the placement's uncertainty carries the
+// other model's difference.
+const (
+	BasisAgreement = "agreement"
+	BasisFit       = "fit"
+	BasisAssumed   = "assumed"
+)
+
+// chooseRate settles the clock of a clip. It is taken to be true unless the
+// evidence is for the NTSC one. Logs far apart in a clip must agree about where it
+// starts, and under a clock that runs a thousandth off they differ by a
+// thousandth of the distance, so where both clocks place two logs or more, the
+// one that brings them together is used if the other does not. Failing that, the
+// clock that leaves less of the picture's motion unexplained is used when it
+// leaves a good deal less (rateGain times).
+func chooseRate(ntsc, truth attempt, frameMs int64) (attempt, string) {
+	if ntsc.placed > 1 && truth.placed > 1 {
+		switch {
+		case truth.spread > 2*ntsc.spread+frameMs:
+			return ntsc, BasisAgreement
+		case ntsc.spread > 2*truth.spread+frameMs:
+			return truth, BasisAgreement
+		}
+	}
+	// The unexplained share, over the logs that either clock placed, each as heavy
+	// as the stretch of log it rests on.
+	var un, ut, w float64
+	for i := range ntsc.fits {
+		n, tr := ntsc.fits[i], truth.fits[i]
+		if !n.ran || !tr.ran || (!n.placed && !tr.placed) {
+			continue
+		}
+		un += n.fit.overlapS * (1 - n.fit.corr*n.fit.corr)
+		ut += tr.fit.overlapS * (1 - tr.fit.corr*tr.fit.corr)
+		w += n.fit.overlapS
+	}
+	switch {
+	case w > 0 && ut > rateGain*un:
+		return ntsc, BasisFit
+	case w > 0 && un > rateGain*ut:
+		return truth, BasisFit
+	}
+	return truth, BasisAssumed
 }
 
 // chainBound orders placements by chain uncertainty, with an unknown one last.
@@ -336,25 +424,30 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 		t.why = fmt.Sprintf("the fit, %.2f, stands only %.2f above the best fit in another place, %.2f, under the %.2f the fit needs to be more than chance", f.corr, margin, f.runnerUp, minFitMargin)
 	default:
 		t.placed = true
+		t.fit.blocks = blockDeviation(v, g, rate, f.offset)
 	}
 	return t
 }
 
 // clipPlacement builds the placement of a clip on a log.
-func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64) ClipPlacement {
+func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, basis string) ClipPlacement {
 	off := int64(math.Round(f.offset * 1000))
 	frameMs := 1000 / c.series.FPS()
 	// How far into the clip the log starts, in seconds, is how far the clip's clock
 	// rate is extrapolated to reach the clip's start.
 	distance := math.Max(0, -f.offset)
-	u := int64(math.Ceil(math.Max(frameMs, 3*f.sigma*1000))) + int64(math.Ceil(distance*rateAllowanceMsPerS))
+	allowance := rateAllowanceMsPerS
+	if basis == BasisAssumed {
+		allowance = rateUnsettledMsPerS
+	}
+	u := int64(math.Ceil(math.Max(frameMs, math.Max(3*f.sigma, f.blocks)*1000))) + int64(math.Ceil(distance*allowance))
 	p := ClipPlacement{
 		Schema: PlacementSchema, Kind: "clip", File: c.file, SHA256: c.sha,
 		ReferenceFile: l.box.file, ReferenceSHA256: l.box.sha, ReferenceLog: l.box.index, RadioFile: l.pl.RadioFile,
-		OffsetMs: off, UncertaintyMs: u,
+		OffsetMs: off, UncertaintyMs: u, BlockDeviationMs: int64(math.Round(f.blocks * 1000)),
 		StartMs: l.pl.StartMs + off, ReferenceStartMs: l.pl.StartMs, ReferenceOffsetMs: l.pl.OffsetMs, ReferenceMethod: l.pl.Method,
 		ReferenceUncertaintyMs: l.pl.UncertaintyMs, Method: MethodGyroMotion,
-		Correlation: f.corr, ResidualPx: f.residualPx, ClipRate: rate, OverlapS: f.overlapS, Notes: []string{},
+		Correlation: f.corr, ResidualPx: f.residualPx, ClipRate: rate, ClipRateBasis: basis, OverlapS: f.overlapS, Notes: []string{},
 	}
 	p.Start = clock(p.StartMs, in.offset)
 	if f.runnerUp > 0 {
@@ -368,6 +461,9 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64) C
 	p.Confidence = Medium
 	if f.corr >= highCorr && f.corr-f.runnerUp >= highMargin {
 		p.Confidence = High
+	}
+	if basis == BasisAssumed {
+		p.Notes = append(p.Notes, "the data did not settle the clip's clock rate, so the clock the container states is taken to be true, and the uncertainty carries the difference to an NTSC clock")
 	}
 	if rate != RateTrue {
 		p.Notes = append(p.Notes, fmt.Sprintf("the clip's clock runs a thousandth slow against the log's (rate %.6f), as a recorder that stamps NTSC frames as 60 a second does, and the offset is at the clip's start", rate))
