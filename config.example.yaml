@@ -19,3 +19,10 @@ listen_address: 127.0.0.1:8810
 job_timeout: 10m
 worker_restarts: 3
 worker_restart_window: 1m
+
+# Optional external tools. Leave these out to find each one on PATH. A bare name
+# is looked up on PATH; a path is used as written (~/ is your home directory, a
+# relative path is relative to this file).
+# blackbox_decode: ~/Projects/blackbox-tools/obj/blackbox_decode
+# ffmpeg: /usr/local/bin/ffmpeg
+# ffprobe: /usr/local/bin/ffprobe

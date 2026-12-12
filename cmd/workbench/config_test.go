@@ -106,6 +106,9 @@ func TestConfigLayersAndChecks(t *testing.T) {
 		"worker_restarts":       {"3", "default:worker_restarts"},
 		"worker_restart_window": {"1m", "default:worker_restart_window"},
 		"listen_address":        {"localhost:8001", "explicit:--listen-address"},
+		"blackbox_decode":       {"blackbox_decode", "default:blackbox_decode"},
+		"ffmpeg":                {"ffmpeg", "default:ffmpeg"},
+		"ffprobe":               {"ffprobe", "default:ffprobe"},
 	}
 	for _, s := range report.Settings {
 		expected := want[s.Key]
@@ -290,5 +293,74 @@ func TestLoadFailureIsAnErrorObject(t *testing.T) {
 	}
 	if strings.Contains(out.String(), `"settings":null`) {
 		t.Fatal("settings is null")
+	}
+}
+
+func TestToolPathsDefaultToPathAndCanBeSet(t *testing.T) {
+	clearMachineEnv(t)
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir()) // none of the tools is on PATH
+	t.Chdir(t.TempDir())
+	// A tool kept outside PATH, as blackbox_decode is on a machine that built it.
+	tool := filepath.Join(home, "tools", "blackbox_decode")
+	if err := os.MkdirAll(filepath.Dir(tool), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tool, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "machine.yaml")
+	base := fmt.Sprintf("data_root: %s\nanam_url: http://localhost:8807\ncache_dir: %s\nlisten_address: localhost:8800\n", dir, t.TempDir())
+	writeFixture(t, path, base)
+	got := map[string][2]string{}
+	r := checkJSON(t, false, "--config", path)
+	for _, s := range r.Settings {
+		got[s.Key] = [2]string{s.Value, s.Source}
+	}
+	for _, k := range []string{"blackbox_decode", "ffmpeg", "ffprobe"} {
+		if got[k] != [2]string{k, "default:" + k} {
+			t.Errorf("%s = %v, want the bare name from the default", k, got[k])
+		}
+	}
+	for _, c := range r.Checks {
+		if (c.Name == "blackbox_decode" || c.Name == "ffmpeg" || c.Name == "ffprobe") && c.OK {
+			t.Errorf("%s found with an empty PATH", c.Name)
+		}
+	}
+
+	// Set in the file with a home-relative path, and the check uses it.
+	writeFixture(t, path, base+"blackbox_decode: ~/tools/blackbox_decode\nffmpeg: bin/ffmpeg\n")
+	r = checkJSON(t, false, "--config", path)
+	for _, s := range r.Settings {
+		switch s.Key {
+		case "blackbox_decode":
+			if s.Value != tool || !strings.Contains(s.Source, "machine.yaml") {
+				t.Errorf("blackbox_decode %+v", s)
+			}
+		case "ffmpeg":
+			if s.Value != filepath.Join(dir, "bin", "ffmpeg") {
+				t.Errorf("a relative tool path should follow the config file: %+v", s)
+			}
+		}
+	}
+	for _, c := range r.Checks {
+		if c.Name == "blackbox_decode" && (!c.OK || c.Detail != tool) {
+			t.Errorf("check ignored the configured path: %+v", c)
+		}
+		if c.Name == "ffmpeg" && c.OK {
+			t.Errorf("a missing configured ffmpeg passed: %+v", c)
+		}
+	}
+
+	// The environment and a flag override the file, like every other setting.
+	t.Setenv("FPV_WORKBENCH_FFPROBE", tool)
+	r = checkJSON(t, false, "--config", path, "--ffmpeg", tool)
+	for _, c := range r.Checks {
+		if (c.Name == "ffprobe" || c.Name == "ffmpeg") && !c.OK {
+			t.Errorf("override not used: %+v", c)
+		}
 	}
 }

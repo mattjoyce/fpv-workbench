@@ -95,9 +95,12 @@ func Check(path string, flags map[string]string, version string) Report {
 		}
 		r.Checks = append(r.Checks, probe(key, c))
 	}
-	for _, tool := range []string{"ffmpeg", "ffprobe", "blackbox_decode"} {
-		found, err := bounded(tool, func() (string, error) { return exec.LookPath(tool) })
-		r.Checks = append(r.Checks, result(tool, found, err))
+	for _, tool := range []struct{ name, path string }{{"ffmpeg", c.FFmpeg}, {"ffprobe", c.FFprobe}, {"blackbox_decode", c.BlackboxDecode}} {
+		if tool.path == "" { // the config did not load: look for the default name
+			tool.path = tool.name
+		}
+		found, err := bounded(tool.name, func() (string, error) { return exec.LookPath(tool.path) })
+		r.Checks = append(r.Checks, result(tool.name, found, err))
 	}
 	r.OK = true
 	for _, c := range r.Checks {

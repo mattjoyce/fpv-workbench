@@ -22,10 +22,15 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "ffmpeg", "ffprobe"}
 }
 
-var jobDefaults = map[string]string{"job_timeout": "10m", "worker_restarts": "3", "worker_restart_window": "1m"}
+// defaults are the values used when no layer sets a key. A tool name without a
+// directory is looked up on PATH.
+var defaults = map[string]string{
+	"job_timeout": "10m", "worker_restarts": "3", "worker_restart_window": "1m",
+	"blackbox_decode": "blackbox_decode", "ffmpeg": "ffmpeg", "ffprobe": "ffprobe",
+}
 
 // Setting is one effective value as text, with the layer it came from.
 type Setting struct {
@@ -44,6 +49,10 @@ type Config struct {
 	JobTimeout          time.Duration
 	WorkerRestarts      int
 	WorkerRestartWindow time.Duration
+	// Tool paths are absolute, or a bare name that is looked up on PATH.
+	BlackboxDecode string
+	FFmpeg         string
+	FFprobe        string
 
 	settings []Setting
 }
@@ -102,6 +111,19 @@ func Load(path string, flags map[string]string) (Config, error) {
 	if err := validator.Validate(resolved.Root(), secretRedactor); err != nil {
 		return Config{}, err
 	}
+	c, err := typed(resolved, path)
+	if err != nil {
+		return Config{}, err
+	}
+	if within(c.DataRoot, c.CacheDir) {
+		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
+	}
+	return c, nil
+}
+
+// typed reads every setting from the resolved tree, resolves file paths against
+// the config file's directory and records where each value came from.
+func typed(resolved yamlconfig.Resolved, path string) (Config, error) {
 	safe := resolved.Sanitize(false)
 	var c Config
 	for _, key := range Keys() {
@@ -112,8 +134,10 @@ func Load(path string, flags map[string]string) (Config, error) {
 			value, _ = node.NumberLexeme()
 		}
 		origin := resolved.Root().At(ptr).Provenance().Effective
-		switch key {
-		case "data_root", "cache_dir", "token_file":
+		var err error
+		switch {
+		case key == "data_root" || key == "cache_dir" || key == "token_file",
+			(key == "blackbox_decode" || key == "ffmpeg" || key == "ffprobe") && isPath(value):
 			value, err = resolveFilePath(value, origin.Kind == ashlar.OriginFile, filepath.Dir(path))
 			if err != nil {
 				return Config{}, fmt.Errorf("%s: %w", key, err)
@@ -123,9 +147,6 @@ func Load(path string, flags map[string]string) (Config, error) {
 		if err := c.set(key, value); err != nil {
 			return Config{}, err
 		}
-	}
-	if within(c.DataRoot, c.CacheDir) {
-		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
 	}
 	return c, nil
 }
@@ -142,6 +163,12 @@ func (c *Config) set(key, value string) error {
 		c.CacheDir = value
 	case "listen_address":
 		c.ListenAddress = value
+	case "blackbox_decode":
+		c.BlackboxDecode = value
+	case "ffmpeg":
+		c.FFmpeg = value
+	case "ffprobe":
+		c.FFprobe = value
 	case "job_timeout", "worker_restart_window":
 		d, err := time.ParseDuration(value)
 		if err != nil || d <= 0 {
@@ -172,6 +199,12 @@ func resolveFilePath(value string, fromFile bool, configDir string) (string, err
 	return filepath.Join(configDir, value), nil
 }
 
+// isPath reports whether a tool setting names a location rather than a program
+// to find on PATH.
+func isPath(value string) bool {
+	return strings.HasPrefix(value, "~") || strings.ContainsAny(value, `/\`) || filepath.IsAbs(value)
+}
+
 // within reports whether path is dir or lies below it. Both must be absolute.
 func within(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
@@ -182,7 +215,7 @@ func options(flags map[string]string) yamlconfig.ResolveOptions {
 	opts := yamlconfig.ResolveOptions{Env: yamlconfig.EnvBinding{Bindings: make(map[ashlar.Pointer]string)}}
 	token := ashlar.StringValue("~/.config/secrets/anam_fpv/reader.token", ashlar.Provenance{})
 	opts.Defaults = []yamlconfig.Override{yamlconfig.DefaultSetting("/token_file", "token_file", token)}
-	for k, v := range jobDefaults {
+	for k, v := range defaults {
 		opts.Defaults = append(opts.Defaults, yamlconfig.DefaultSetting(ashlar.Pointer("/"+k), k, ashlar.StringValue(v, ashlar.Provenance{})))
 	}
 	for _, key := range Keys() {
