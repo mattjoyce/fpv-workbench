@@ -195,10 +195,11 @@ func (p *pair) score(on []int, lo, hi int, d float64) (float64, bool) {
 // rows of the overlap.
 type Agreement struct {
 	Axis string `json:"axis"`
-	// Corr is Pearson's correlation, null when a side does not move.
+	// Corr is Pearson's correlation, null unless the radio stick moved.
 	Corr *float64 `json:"correlation"`
 	// Gain and OffsetUs are the least-squares line of the blackbox against the
-	// radio, null when the radio stick does not move.
+	// radio, with no gain unless the radio stick moved. A stick that did not move
+	// has the mean difference as its offset.
 	Gain     *float64 `json:"gain"`
 	OffsetUs float64  `json:"offset_us"`
 	RMSUs    float64  `json:"rms_us"`
@@ -215,7 +216,8 @@ func (p *pair) check(f fit) []Agreement {
 		x := p.rad[a][lo:hi]
 		y := p.sample(a, lo, hi, f.shift)
 		ag := Agreement{Axis: axisNames[a], Moves: std(x) >= stickMoves}
-		if c := corr(x, y); !math.IsNaN(c) {
+		// A stick that did not move has only noise to correlate and no line to fit.
+		if c := corr(x, y); ag.Moves && !math.IsNaN(c) {
 			c = round(c, 4)
 			ag.Corr = &c
 		}
@@ -230,7 +232,7 @@ func (p *pair) check(f fit) []Agreement {
 			ag.RMSUs = round(math.Sqrt(sq/float64(len(x))), 1)
 			ag.MaxUs = round(worst, 1)
 		}
-		if sx := std(x); sx > 0 {
+		if sx := std(x); ag.Moves {
 			mx, my := mean(x), mean(y)
 			var sxy float64
 			for i := range x {

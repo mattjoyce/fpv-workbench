@@ -82,6 +82,10 @@ func TestAThrottleHeldStillIsPlacedByItsPacksPowerOn(t *testing.T) {
 	if pl.Correlation == nil || *pl.Correlation < 0.99 {
 		t.Errorf("the sticks do not agree at the placement: %v", pl.Correlation)
 	}
+	// A stick that did not move has no correlation or gain to show.
+	if th := pl.CrossChecks[3]; th.Axis != "throttle" || th.Moves || th.Corr != nil || th.Gain != nil {
+		t.Errorf("%+v", th)
+	}
 	if o.packs.List[0].PowerOnFrom != MethodThrottle || len(o.packs.List[0].Arms) != 3 {
 		t.Errorf("%+v", o.packs.List[0])
 	}
