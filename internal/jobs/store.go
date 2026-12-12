@@ -4,14 +4,18 @@ package jobs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
@@ -60,20 +64,78 @@ type Manifest struct {
 	resolver.Key
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
+	// OutputBytes and OutputSHA256 describe the output of an ok result, so a
+	// truncated or altered file is noticed and derived again.
+	OutputBytes  int64  `json:"output_bytes,omitempty"`
+	OutputSHA256 string `json:"output_sha256,omitempty"`
 }
 
-// Lookup reads a published result without taking the heavy slot.
+// ErrDamaged means a manifest exists but cannot be believed: it does not parse,
+// names no known result, or belongs to another key. A damaged entry is derived
+// again and overwritten.
+var ErrDamaged = errors.New("damaged cache manifest")
+
+// Lookup reads a published result without taking the heavy slot. A manifest
+// that cannot be believed is ErrDamaged.
 func (s *Store) Lookup(k resolver.Key) (Manifest, error) {
 	path, err := k.Path()
 	if err != nil {
 		return Manifest{}, err
 	}
 	data, err := s.root.ReadFile(filepath.Join(path, "manifest.json"))
-	var m Manifest
-	if err == nil {
-		err = json.Unmarshal(data, &m)
+	if err != nil {
+		return Manifest{}, err
 	}
-	return m, err
+	var m Manifest
+	if err = json.Unmarshal(data, &m); err != nil {
+		return Manifest{}, fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	if m.Result != "ok" && m.Result != "failed" {
+		return Manifest{}, fmt.Errorf("%w: result %q", ErrDamaged, m.Result)
+	}
+	if want, got := normalized(k), normalized(m.Key); want != got {
+		return Manifest{}, fmt.Errorf("%w: it names another key", ErrDamaged)
+	}
+	return m, nil
+}
+
+// normalized gives the path of a key, which names all its inputs.
+func normalized(k resolver.Key) string {
+	p, err := k.Path()
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+// verified checks that an ok result's output is the file the manifest describes.
+// It reads the output once. A failed result has no output.
+func (s *Store) verified(k resolver.Key, m Manifest) error {
+	if m.Result != "ok" {
+		return nil
+	}
+	path, err := k.Path()
+	if err != nil {
+		return err
+	}
+	f, err := s.root.Open(filepath.Join(path, "output"))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	size, sum, err := measure(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if size != m.OutputBytes || sum != m.OutputSHA256 {
+		return fmt.Errorf("%w: the output is not the one recorded", ErrDamaged)
+	}
+	return nil
+}
+
+func measure(r io.Reader) (int64, string, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, r)
+	return n, hex.EncodeToString(h.Sum(nil)), err
 }
 
 // OpenOutput reads a successful job's derived bytes.
@@ -135,14 +197,27 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Manifest{}, runErr
 	}
-	m := Manifest{Key: j.Key, Result: "ok"}
+	return s.settle(j, path, tmp, runErr)
+}
+
+// settle turns a finished run into a published result: the output renamed into
+// place with its size and digest, or the failure and its reason.
+func (s *Store) settle(j Job, path, tmp string, runErr error) (m Manifest, err error) {
+	m = Manifest{Key: j.Key, Result: "ok"}
 	if runErr != nil {
 		m.Result = "failed"
 		m.Reason = runErr.Error()
-	} else if err = s.root.Rename(tmp, filepath.Join(path, "output")); err != nil {
-		return Manifest{}, err
-	}
-	if m.Result == "ok" {
+		// An older output would sit beside a failure the manifest does not describe.
+		if err = s.root.Remove(filepath.Join(path, "output")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return Manifest{}, err
+		}
+	} else {
+		if m.OutputBytes, m.OutputSHA256, err = s.measureFile(tmp); err != nil {
+			return Manifest{}, err
+		}
+		if err = s.root.Rename(tmp, filepath.Join(path, "output")); err != nil {
+			return Manifest{}, err
+		}
 		defer func() {
 			if err != nil {
 				_ = s.root.Remove(filepath.Join(path, "output"))
@@ -158,6 +233,19 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	return m, nil
 }
 
+// measureFile reads a file in the cache once for its size and digest.
+func (s *Store) measureFile(name string) (int64, string, error) {
+	f, err := s.root.Open(name)
+	if err != nil {
+		return 0, "", err
+	}
+	n, sum, err := measure(f)
+	return n, sum, errors.Join(err, f.Close())
+}
+
+// publish writes the manifest by rename, after the output is on disk, and makes
+// both durable: each file is synced before its rename and the directory after,
+// so a crash leaves the old state or the new one and never an empty manifest.
 func (s *Store) publish(path, tmp string, m Manifest) error {
 	manifestTmp := tmp + ".json"
 	defer func() { _ = s.root.Remove(manifestTmp) }()
@@ -165,19 +253,54 @@ func (s *Store) publish(path, tmp string, m Manifest) error {
 	if err != nil {
 		return err
 	}
-	if err = s.root.WriteFile(manifestTmp, data, 0600); err != nil {
+	f, err := s.root.OpenFile(manifestTmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	if err = s.root.Rename(manifestTmp, filepath.Join(path, "manifest.json")); err != nil {
 		return err
 	}
-	return nil
+	return s.syncDir(path)
 }
 
+// syncDir makes renames in a directory durable. A filesystem that cannot sync a
+// directory has nothing more to offer, so that is not an error.
+func (s *Store) syncDir(path string) error {
+	d, err := s.root.Open(path)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		err = nil
+	}
+	return errors.Join(err, d.Close())
+}
+
+// cached returns a result that can be reused. A missing, damaged or altered
+// entry is a miss. A failed result is a miss when the caller asks to retry.
 func (s *Store) cached(k resolver.Key, retry bool) (Manifest, bool, error) {
 	m, err := s.Lookup(k)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrDamaged) {
 		return Manifest{}, false, nil
 	}
-	return m, err == nil && (!retry || m.Result != "failed"), err
+	if err != nil {
+		return Manifest{}, false, err
+	}
+	if retry && m.Result == "failed" {
+		return Manifest{}, false, nil
+	}
+	if err = s.verified(k, m); errors.Is(err, ErrDamaged) {
+		return Manifest{}, false, nil
+	} else if err != nil {
+		return Manifest{}, false, err
+	}
+	return m, true, nil
 }

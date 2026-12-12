@@ -14,6 +14,9 @@ type Summary struct {
 	Bytes    int64  `json:"bytes"`
 	Entries  int    `json:"entries"`
 	Failures int    `json:"failures"`
+	// Damaged counts manifests that cannot be read. The next run of the job
+	// replaces them.
+	Damaged int `json:"damaged,omitempty"`
 	// Wedged is why the heavy slot is refusing work. Remove heavy.wedged
 	// from the cache directory once the stuck tool is gone.
 	Wedged string `json:"wedged,omitempty"`
@@ -54,8 +57,9 @@ func (s *Store) Show() (Summary, error) {
 				return err
 			}
 			var m Manifest
-			if err = json.Unmarshal(data, &m); err != nil {
-				return err
+			if json.Unmarshal(data, &m) != nil || (m.Result != "ok" && m.Result != "failed") {
+				r.Damaged++
+				return nil
 			}
 			r.Entries++
 			if m.Result == "failed" {

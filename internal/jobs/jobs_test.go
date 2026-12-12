@@ -4,6 +4,9 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -12,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,5 +248,119 @@ func TestLocalDisk(t *testing.T) {
 		if err := checkLocal("/cache", kind); err == nil || !strings.Contains(err.Error(), "/cache") {
 			t.Fatal(kind, err)
 		}
+	}
+}
+
+// runs counts how many times a job's function runs.
+func counting(j Job, n *atomic.Int32) Job {
+	run := j.Run
+	j.Run = func(ctx context.Context, f *os.File) error { n.Add(1); return run(ctx, f) }
+	return j
+}
+
+func TestDamagedEntriesAreDerivedAgain(t *testing.T) {
+	t.Parallel()
+	for name, damage := range map[string]func(t *testing.T, s *Store, dir string){
+		"empty manifest": func(t *testing.T, s *Store, dir string) {
+			if err := s.root.WriteFile(filepath.Join(dir, "manifest.json"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"manifest of braces": func(t *testing.T, s *Store, dir string) {
+			if err := s.root.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"manifest of another key": func(t *testing.T, s *Store, dir string) {
+			other := job().Key
+			other.Version = "2"
+			data, _ := json.Marshal(Manifest{Key: other, Result: "ok"})
+			if err := s.root.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"output truncated": func(t *testing.T, s *Store, dir string) {
+			if err := s.root.WriteFile(filepath.Join(dir, "output"), []byte("do"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"output altered": func(t *testing.T, s *Store, dir string) {
+			if err := s.root.WriteFile(filepath.Join(dir, "output"), []byte("DONE"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"output gone": func(t *testing.T, s *Store, dir string) {
+			if err := s.root.Remove(filepath.Join(dir, "output")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, q := fixture(t, policy())
+			var runs atomic.Int32
+			j := counting(job(), &runs)
+			mustRun(t, q, j, false)
+			dir, err := j.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			damage(t, s, dir)
+			if sum, err := s.Show(); err != nil {
+				t.Fatalf("cache show failed on a damaged entry: %v", err)
+			} else if name == "empty manifest" && sum.Damaged != 1 {
+				t.Fatalf("damaged entry not counted: %+v", sum)
+			}
+			m := mustRun(t, q, j, false)
+			if m.Result != "ok" || runs.Load() != 2 {
+				t.Fatalf("%+v after %d runs, want a second run", m, runs.Load())
+			}
+			f, err := s.OpenOutput(j.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(f)
+			if err = errors.Join(err, f.Close()); err != nil || string(b) != "done" {
+				t.Fatalf("%q %v", b, err)
+			}
+			mustRun(t, q, j, false)
+			if runs.Load() != 2 {
+				t.Fatal("the repaired entry was derived again")
+			}
+		})
+	}
+}
+
+func TestManifestRecordsTheOutput(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	m := mustRun(t, q, j, false)
+	sum := sha256.Sum256([]byte("done"))
+	if m.OutputBytes != 4 || m.OutputSHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("%+v", m)
+	}
+	got, err := s.Lookup(j.Key)
+	if err != nil || got.OutputSHA256 != m.OutputSHA256 || got.OutputBytes != m.OutputBytes || got.Result != m.Result {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// A failure after an earlier success must not leave the old output beside it.
+func TestFailureRemovesStaleOutput(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	mustRun(t, q, j, false)
+	dir, _ := j.Path()
+	if err := s.root.Remove(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	j.Run = func(context.Context, *os.File) error { return errors.New("bad input") }
+	if m := mustRun(t, q, j, false); m.Result != "failed" {
+		t.Fatal(m)
+	}
+	if _, err := s.root.Stat(filepath.Join(dir, "output")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale output kept: %v", err)
 	}
 }

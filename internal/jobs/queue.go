@@ -165,6 +165,9 @@ func runBounded(ctx context.Context, j Job, f *os.File, wait time.Duration) erro
 		}()
 		err = j.Run(ctx, f)
 		returned = true
+		if err == nil {
+			err = f.Sync() // the output is on disk before it is renamed into place
+		}
 	}()
 	select {
 	case err := <-done:
