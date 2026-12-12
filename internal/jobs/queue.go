@@ -25,6 +25,14 @@ type Job struct {
 	// is done with the job and Run has returned, even if the caller left
 	// before then or the job was abandoned. A Run that would start after that
 	// fails as transient without running.
+	//
+	// Release runs while the queue holds the job's ownership lock, on the
+	// worker goroutine that settles the job (on the caller's goroutine when
+	// the job never reaches the worker, and on Run's when Run returns after
+	// the job was abandoned). It must not block: it does not wait for the
+	// caller, for a lock the caller holds, or for Run, and a Release that
+	// blocks stalls the worker, and every job queued behind it. Closing a
+	// file or dropping a reference is the size of it.
 	Release func()
 }
 
