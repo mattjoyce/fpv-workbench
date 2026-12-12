@@ -331,6 +331,22 @@ func TestDoctorMissingToolsAndData(t *testing.T) {
 	}
 }
 
+// ffmpeg and ffprobe set the wrong way round both fail: each names itself.
+func TestDoctorSwappedTools(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["ffmpeg"], m.flags["ffprobe"] = m.flags["ffprobe"], m.flags["ffmpeg"]
+	r := m.run(Options{})
+	for name, other := range map[string]string{"ffmpeg": "ffprobe", "ffprobe": "ffmpeg"} {
+		if c := check(t, r, name); c.OK || !strings.HasSuffix(c.Detail, " is "+other+", not "+name) {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	if r.ExitCode() != 3 {
+		t.Fatal(r.ExitCode())
+	}
+}
+
 func TestDoctorConfigThatDoesNotLoad(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)

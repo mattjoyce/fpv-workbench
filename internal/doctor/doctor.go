@@ -270,7 +270,8 @@ func late(ctx context.Context, d time.Duration, err error) error {
 }
 
 // toolVersion runs `<tool> -version`, as ffmpeg and ffprobe take it, and reads
-// the version from the first line, "<name> version <v> ...".
+// the version from the first line, "<name> version <v> ...". A tool that names
+// itself otherwise, such as ffmpeg set as ffprobe, fails.
 func toolVersion(ctx context.Context, name, tool string) Check {
 	path, err := exec.LookPath(tool)
 	if err != nil {
@@ -289,6 +290,9 @@ func toolVersion(ctx context.Context, name, tool string) Check {
 	fields := strings.Fields(first)
 	if len(fields) < 3 || fields[1] != "version" {
 		return Check{Name: name, Detail: fmt.Sprintf("%s does not say its version (its first line is %q)", path, truncate(first, 60))}
+	}
+	if fields[0] != name {
+		return Check{Name: name, Detail: fmt.Sprintf("%s is %s, not %s", path, truncate(fields[0], 30), name)}
 	}
 	return Check{Name: name, OK: true, Version: fields[2], Detail: fields[2] + " at " + home(path)}
 }
