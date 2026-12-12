@@ -6,10 +6,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
 )
 
@@ -89,6 +91,109 @@ func TestDecodeFailuresSayWhy(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", mode, err)
 		}
+	}
+}
+
+func TestDecodeComparesRowsWithTheDecodersFrameCount(t *testing.T) {
+	t.Parallel()
+	good := okLog(5)
+	short := okLog(5)
+	short.Frames = 6
+	noCount := okLog(3)
+	noCount.NoSummary = true
+	// Only the log with a count that differs fails the file, and the message names it.
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{good, short, noCount}})
+	_, err := Decode(t.Context(), tool, workDir(t))
+	if err == nil || !strings.Contains(err.Error(), "log 2 has 5 rows and the decoder counted 6 frames") || strings.Contains(err.Error(), "log 1") || strings.Contains(err.Error(), "log 3") {
+		t.Fatalf("%v", err)
+	}
+	// A log the decoder printed no count for is kept, with a note.
+	tool = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{good, noCount}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil || len(f.Logs) != 2 || len(f.Logs[0].Notes) != 0 || len(f.Logs[1].Notes) != 1 || !strings.Contains(f.Logs[1].Notes[0], "no frame count") {
+		t.Fatalf("%v %+v", err, f.Logs)
+	}
+}
+
+func TestASkippedRowStillCountsAsAFrameTheDecoderWrote(t *testing.T) {
+	t.Parallel()
+	// The decoder counts 5 frames and writes 5 rows, one of them with a time the
+	// parser cannot read, so 4 are kept and the file is whole.
+	bad := okLog(5)
+	bad.CSV = strings.Replace(bad.CSV, "1010000", "10x0000", 1)
+	if bad.CSV == okLog(5).CSV {
+		t.Fatal("the time cell was not spoiled")
+	}
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{bad}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil {
+		t.Fatalf("one bad time cell failed the file: %v", err)
+	}
+	if l := f.Logs[0]; l.Rows != 4 || !slices.Contains(l.Notes, "1 rows skipped because their time could not be read") {
+		t.Fatalf("rows %d, notes %v", l.Rows, l.Notes)
+	}
+	// A real shortfall is still caught when a row is skipped too: the decoder
+	// counted 6 frames and wrote 5 rows.
+	bad.Frames = 6
+	tool = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{bad}})
+	if _, err := Decode(t.Context(), tool, workDir(t)); err == nil || !strings.Contains(err.Error(), "log 1 has 5 rows and the decoder counted 6 frames") {
+		t.Fatalf("a short CSV passed: %v", err)
+	}
+}
+
+func TestALogTheDecoderCountedButDidNotWriteFailsTheFile(t *testing.T) {
+	t.Parallel()
+	gone := okLog(4)
+	gone.NoFiles = true
+	for name, logs := range map[string][]fakedecoder.Log{
+		"beside a good one": {okLog(5), gone},
+		"the only one":      {gone},
+	} {
+		tool := fakedecoder.New(t, fakedecoder.Options{Logs: logs})
+		_, err := Decode(t.Context(), tool, workDir(t))
+		if err == nil || !jobs.IsTransient(err) || !strings.Contains(err.Error(), "has no CSV and the decoder counted 4 frames") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestOneUnreadableLogDoesNotCostTheOthers(t *testing.T) {
+	t.Parallel()
+	cutHeader := fakedecoder.Log{NoSummary: true, Headers: fakedecoder.Headers(alpha)}
+	noClock := fakedecoder.Log{CSV: "loopIteration, rcCommand[0]\n1, 2\n", NoSummary: true}
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(5), cutHeader, noClock, okLog(3)}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil || len(f.Logs) != 4 {
+		t.Fatalf("%v %+v", err, f.Logs)
+	}
+	for i, rows := range []int{5, 0, 0, 3} {
+		if f.Logs[i].Index != i+1 || f.Logs[i].Rows != rows {
+			t.Errorf("log %d: %+v", i+1, f.Logs[i])
+		}
+	}
+	for _, i := range []int{1, 2} {
+		l := f.Logs[i]
+		if l.Info[UnreadableKey] != "true" || len(l.Notes) != 1 {
+			t.Errorf("log %d: %+v", i+1, l)
+		}
+	}
+	if f.Logs[1].Info["firmware"] == "" {
+		t.Error("the headers of the cut log were dropped")
+	}
+	if f.Logs[0].Info[UnreadableKey] != "" || len(f.Logs[0].Notes) != 0 {
+		t.Errorf("a good log was marked: %+v", f.Logs[0])
+	}
+}
+
+func TestDecodeRefusesACSVThatStopsInARow(t *testing.T) {
+	t.Parallel()
+	// The last row has all its fields but no newline, so the count cannot tell.
+	cut := okLog(5)
+	cut.CSV = strings.TrimSuffix(cut.CSV, "\n")
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{cut}})
+	_, err := Decode(t.Context(), tool, workDir(t))
+	if err == nil || !strings.Contains(err.Error(), "stops in the middle of a row") {
+		t.Fatalf("%v", err)
 	}
 }
 

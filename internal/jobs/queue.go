@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
@@ -18,6 +19,63 @@ import (
 type Job struct {
 	resolver.Key
 	Run func(context.Context, *os.File) error
+	// Release, when set, frees what Run reads, such as a staged copy of its
+	// input. The queue owns it from Do on and calls it once: at once when Run
+	// will not run (a cached result, a refusal), and otherwise when the worker
+	// is done with the job and Run has returned, even if the caller left
+	// before then or the job was abandoned. A Run that would start after that
+	// fails as transient without running.
+	Release func()
+}
+
+// ownership holds a job's Release until both the dispatcher has settled the
+// job and Run is not running.
+type ownership struct {
+	mu               sync.Mutex
+	release          func()
+	running, settled bool
+	released         bool
+}
+
+func (o *ownership) wrap(run func(context.Context, *os.File) error) func(context.Context, *os.File) error {
+	return func(ctx context.Context, f *os.File) error {
+		o.mu.Lock()
+		if o.released {
+			o.mu.Unlock()
+			return Transient(errors.New("the job's input was released before it ran"))
+		}
+		o.running = true
+		o.mu.Unlock()
+		defer func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.running = false
+			if o.settled {
+				o.free()
+			}
+		}()
+		return run(ctx, f)
+	}
+}
+
+// settle says the dispatcher is done with the job. Release runs now, or when
+// a Run still running returns.
+func (o *ownership) settle() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.settled = true
+	if !o.running {
+		o.free()
+	}
+}
+
+func (o *ownership) free() {
+	if !o.released {
+		o.released = true
+		if o.release != nil {
+			o.release()
+		}
+	}
 }
 
 // Policy bounds a job and the number of worker restarts in a rolling window.
@@ -38,6 +96,7 @@ type request struct {
 	job   Job
 	retry bool
 	reply chan result
+	own   *ownership
 }
 
 // Queue serves jobs serially. The supervisor owns its worker's restart history.
@@ -78,18 +137,25 @@ func (q *Queue) Down() bool {
 // the job belongs to the queue even if its caller leaves.
 func (q *Queue) Do(ctx context.Context, j Job, retry bool) (Manifest, error) {
 	j = j.snapshot()
+	own := &ownership{release: j.Release}
 	if m, hit, err := q.store.cached(j.Key, retry); hit || err != nil {
+		own.settle()
 		return m, err
 	}
 	if j.Run == nil {
+		own.settle()
 		return Manifest{}, errors.New("missing job function")
 	}
-	r := request{j, retry, make(chan result, 1)}
+	j.Run = own.wrap(j.Run)
+	r := request{j, retry, make(chan result, 1), own}
 	select {
 	case q.requests <- r:
+		// Accepted: the worker settles the job, whenever the caller leaves.
 	case <-ctx.Done():
+		own.settle()
 		return Manifest{}, ctx.Err()
 	case <-q.done:
+		own.settle()
 		if q.Down() {
 			return Manifest{}, ErrDown
 		}
@@ -131,6 +197,7 @@ func (q *Queue) worker(ctx context.Context, exited chan struct{}) {
 		case r := <-q.requests:
 
 			m, err := func() (Manifest, error) {
+				defer r.own.settle()
 				jobCtx, cancel := context.WithTimeout(ctx, q.policy.Timeout)
 				defer cancel()
 				return q.store.execute(jobCtx, r.job, r.retry)

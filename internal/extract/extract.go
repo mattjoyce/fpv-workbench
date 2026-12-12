@@ -39,7 +39,17 @@ const (
 	radioVer  = "1"
 )
 
-func decodeVersion() string { return fmt.Sprintf("1-m%d", blackbox.ModeTableRevision) }
+// cacheKey names the cache entry of a file's traces. Both extract and the
+// commands that read its output build the key here, so they cannot disagree.
+// The decoder version matters only to a blackbox log.
+func cacheKey(kind, digest, decoderVersion string) resolver.Key {
+	if kind == traces.KindRadio {
+		return resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
+	}
+	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
+}
+
+func decodeVersion() string { return fmt.Sprintf("2-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
 const (
@@ -101,6 +111,10 @@ type LogSummary struct {
 	Firmware    string   `json:"firmware,omitempty"`
 	FlightModes []string `json:"flight_modes"`
 	CleanEnd    *bool    `json:"clean_end,omitempty"`
+	// Unreadable is set on a log with no rows because the decoder wrote nothing
+	// usable for it, such as a log whose header was cut. The warnings say why. The
+	// other logs of the file are kept.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // Options are the caller's choices.
@@ -125,14 +139,24 @@ type target struct {
 func plan(folder session.Folder) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
-		switch ext := strings.ToLower(path.Ext(ev.Path)); {
-		case ext == ".bbl" || ext == ".bfl":
-			out = append(out, target{ev, traces.KindBlackbox})
-		case ext == ".csv" && inRadioLogs(ev.Path):
-			out = append(out, target{ev, traces.KindRadio})
+		if kind, ok := Kind(ev); ok {
+			out = append(out, target{ev, kind})
 		}
 	}
 	return out
+}
+
+// Kind says what extract makes of an evidence file: traces.KindBlackbox for a
+// .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder, and
+// false for anything else.
+func Kind(ev session.Evidence) (string, bool) {
+	switch ext := strings.ToLower(path.Ext(ev.Path)); {
+	case ext == ".bbl" || ext == ".bfl":
+		return traces.KindBlackbox, true
+	case ext == ".csv" && inRadioLogs(ev.Path):
+		return traces.KindRadio, true
+	}
+	return "", false
 }
 
 func inRadioLogs(p string) bool {
@@ -160,7 +184,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	if opt.Deadline <= 0 {
 		opt.Deadline = 30 * time.Second
 	}
-	folder, code, err := readFolder(cfg.DataRoot, r.Session, opt.Deadline)
+	folder, code, err := ReadFolder(cfg.DataRoot, r.Session, opt.Deadline)
 	if err != nil {
 		r.Error, r.code = err.Error(), code
 		return r
@@ -215,10 +239,10 @@ func (r *Report) finish() {
 	}
 }
 
-// readFolder reads the session folder, bounded by a deadline because a hung
+// ReadFolder reads the session folder, bounded by a deadline because a hung
 // mount blocks a call that no context reaches. An unreachable data root is a
 // dependency problem and a missing session is a usage problem.
-func readFolder(dataRoot, name string, deadline time.Duration) (session.Folder, int, error) {
+func ReadFolder(dataRoot, name string, deadline time.Duration) (session.Folder, int, error) {
 	type outcome struct {
 		f    session.Folder
 		code int
@@ -290,7 +314,7 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 	}
 	// The key is the digest of the bytes on disk, never the declared one. A file
 	// that differs from its manifest is refused, and evidence is never fixed.
-	digest, err := e.digest(ctx, t.ev.Path)
+	st, err := e.stage(ctx, t.ev.Path)
 	if err != nil {
 		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, context.Canceled) {
 			return e.refused(res, err)
@@ -298,13 +322,17 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 		res.Status, res.Reason, res.RetryMayHelp = StatusFailed, err.Error(), true
 		return res
 	}
-	if declared := t.ev.SHA256; declared != "" && declared != digest {
-		res.SHA256 = digest
-		res.Status, res.Reason = StatusFailed, digestMismatch(t.ev.Path, digest, declared).Error()
+	res.SHA256 = st.digest
+	if declared := t.ev.SHA256; declared != "" && declared != st.digest {
+		_ = st.Close() // an unlinked copy; closing frees it, and nothing was written
+		res.Status, res.Reason = StatusFailed, digestMismatch(t.ev.Path, st.digest, declared).Error()
 		return res
 	}
-	res.SHA256 = digest
-	job, ran := e.job(t, res.SHA256)
+	// The copy has no name, so closing it frees it. The queue owns it from here
+	// and closes it once the job is done with it, which may be after this
+	// caller has gone, as when it is cancelled during the copy.
+	job, ran := e.job(t, st)
+	job.Release = func() { _ = st.Close() }
 	start := time.Now()
 	m, err := e.queue.Do(ctx, job, e.opt.Retry)
 	if err != nil {
@@ -362,46 +390,68 @@ func entryPath(k resolver.Key) string {
 
 // job builds the supervised job for one file. The flag it returns is set when
 // the job really runs, and stays clear when the result came from the cache.
-func (e *extractor) job(t target, digest string) (jobs.Job, *atomic.Bool) {
+func (e *extractor) job(t target, st *staged) (jobs.Job, *atomic.Bool) {
 	ran := &atomic.Bool{}
+	key := cacheKey(t.kind, st.digest, e.decoderVersion)
 	if t.kind == traces.KindRadio {
-		key := resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
 		return jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
 			ran.Store(true)
-			return e.parseRadio(t.ev.Path, digest, out)
+			return parseRadio(t.ev.Path, st, out)
 		}}, ran
 	}
-	key := resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": e.decoderVersion}}
 	return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
 		ran.Store(true)
-		return e.decode(ctx, t.ev.Path, digest, out)
+		return e.decode(ctx, t.ev.Path, st, out)
 	}}, ran
 }
 
-// digest hashes a file in the data root. A hung mount blocks a read that no
-// context reaches, so the read runs in a goroutine that is abandoned when the
-// job timeout passes.
-func (e *extractor) digest(ctx context.Context, rel string) (string, error) {
-	type outcome struct {
-		digest string
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() { d, err := e.hashFile(rel); done <- outcome{d, err} }()
-	timer := time.NewTimer(e.cfg.JobTimeout)
-	defer timer.Stop()
-	select {
-	case o := <-done:
-		return o.digest, o.err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-timer.C:
-		return "", fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, e.cfg.JobTimeout)
-	}
+// stage copies a file of the data root to the cache's disk, hashing it on the
+// way, so the share is read once, the copy is what a job reads, and memory stays
+// flat whatever the file's size. A cache hit costs the copy and no more.
+func (e *extractor) stage(ctx context.Context, rel string) (*staged, error) {
+	return bounded(ctx, e.cfg.JobTimeout, rel, func() (*staged, error) {
+		return stageFile(e.cfg.DataRoot, filepath.Join(e.cfg.CacheDir, "tmp"), rel)
+	}, func(st *staged) { _ = st.Close() })
 }
 
-func (e *extractor) hashFile(rel string) (string, error) {
-	src, err := resolver.Evidence(e.cfg.DataRoot, rel)
+// bounded runs read in a goroutine and returns what it returns, or gives up
+// when the context ends or the timeout passes. A hung mount blocks a read that
+// no context reaches, so a read that does not answer is abandoned rather than
+// waited for. If an abandoned read does finish, release, when set, frees what it
+// returned, since nobody else will.
+func bounded[T any](ctx context.Context, timeout time.Duration, rel string, read func() (T, error), release func(T)) (T, error) {
+	type outcome struct {
+		v   T
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() { v, err := read(); done <- outcome{v, err} }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var err error
+	select {
+	case o := <-done:
+		return o.v, o.err
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-timer.C:
+		err = fmt.Errorf("reading %s: data root %w after %s", rel, config.ErrNotAnswering, timeout)
+	}
+	if release != nil {
+		go func() {
+			if o := <-done; o.err == nil {
+				release(o.v)
+			}
+		}()
+	}
+	var zero T
+	return zero, err
+}
+
+// hashFile returns the sha256 of a file in the data root. It hashes the bytes as
+// they stream past and keeps none of them.
+func hashFile(dataRoot, rel string) (string, error) {
+	src, err := resolver.Evidence(dataRoot, rel)
 	if err != nil {
 		return "", err
 	}
@@ -437,6 +487,7 @@ func (e *extractor) summarize(res *Result, key resolver.Key) error {
 		if m := l.Info["flight_modes"]; m != "" {
 			s.FlightModes = strings.Split(m, ",")
 		}
+		s.Unreadable = l.Info[blackbox.UnreadableKey] == "true"
 		if v, ok := l.Info["clean_end"]; ok {
 			b := v == "true"
 			s.CleanEnd = &b

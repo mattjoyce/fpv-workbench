@@ -47,7 +47,8 @@ func Headers(revision string) string {
 // Options say what the script does on a decode.
 type Options struct {
 	// Mode is "ok" (default), "fail" (exit 1 with a message), "empty" (exit 0
-	// and no files), "hang" (write its pid to Marker, if set, and sleep far past any
+	// and no files), "signal" (kill itself with SIGKILL, as the OOM killer
+	// would), "hang" (write its pid to Marker, if set, and sleep far past any
 	// timeout), or "slow" (touch Marker, sleep two seconds, then do what "ok" does).
 	Mode string
 	// Logs are the decoded logs written as log.01.csv, log.02.csv and so on.
@@ -56,8 +57,24 @@ type Options struct {
 	Marker string
 }
 
-// Log is one decoded log.
-type Log struct{ CSV, Headers, Events string }
+// Log is one decoded log. The script prints the decoder's own summary for it
+// on stderr, with a frame count of Frames, or of the CSV's rows when Frames is
+// zero. NoSummary leaves the summary out, as the decoder does for a log it could
+// not parse. NoFiles writes none of the log's files but still prints its
+// summary, as a decoder that could not finish writing would.
+type Log struct {
+	CSV, Headers, Events string
+	Frames               int
+	NoSummary            bool
+	NoFiles              bool
+}
+
+func (l Log) frames() int {
+	if l.Frames != 0 {
+		return l.Frames
+	}
+	return max(strings.Count(l.CSV, "\n")-1, 0)
+}
 
 // New writes the script into a temp dir and returns its path.
 func New(t *testing.T, o Options) string {
@@ -74,6 +91,8 @@ func New(t *testing.T, o Options) string {
 		b.WriteString("echo 'Failed to parse the log: boom' >&2\nexit 1\n")
 	case "empty":
 		b.WriteString("echo 'Data file contained no logs'\nexit 0\n")
+	case "signal":
+		b.WriteString("kill -KILL $$\n")
 	case "hang":
 		if o.Marker != "" {
 			fmt.Fprintf(&b, "echo $$ > '%s'\n", o.Marker)
@@ -84,14 +103,26 @@ func New(t *testing.T, o Options) string {
 			fmt.Fprintf(&b, "touch '%s'\nsleep 2\n", o.Marker)
 		}
 		for i, l := range o.Logs {
+			if l.NoFiles {
+				continue
+			}
 			stem := fmt.Sprintf("log.%02d", i+1)
-			fmt.Fprintf(&b, "cat > \"$out/%s.csv\" <<'WBEOF'\n%sWBEOF\n", stem, l.CSV)
+			// printf, not a here document, so a CSV without a final newline stays cut.
+			fmt.Fprintf(&b, "printf '%%s' '%s' > \"$out/%s.csv\"\n", strings.ReplaceAll(l.CSV, "'", `'\''`), stem)
 			if l.Headers != "" {
 				fmt.Fprintf(&b, "cat > \"$out/%s.headers.csv\" <<'WBEOF'\n%sWBEOF\n", stem, l.Headers)
 			}
 			if l.Events != "" {
 				fmt.Fprintf(&b, "cat > \"$out/%s.event\" <<'WBEOF'\n%sWBEOF\n", stem, l.Events)
 			}
+		}
+		for i, l := range o.Logs {
+			if l.NoSummary {
+				continue
+			}
+			fmt.Fprintf(&b, "echo 'Log %d of %d, start 00:01.000, end 00:02.000, duration 00:01.000' >&2\n", i+1, len(o.Logs))
+			fmt.Fprintf(&b, "echo 'Statistics' >&2\necho 'I frames     %d   69.0 bytes avg    14360 bytes total' >&2\n", l.frames())
+			fmt.Fprintf(&b, "echo 'Frames %9d   41.6 bytes avg    60368 bytes total' >&2\n", l.frames())
 		}
 		b.WriteString("echo 'Decoded'\n")
 	}

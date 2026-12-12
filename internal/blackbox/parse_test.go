@@ -1,6 +1,7 @@
 package blackbox
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -165,9 +166,40 @@ func TestCleanEndFalseWithoutTheEvent(t *testing.T) {
 
 func TestParseRefusesWhatIsNotADecoderCSV(t *testing.T) {
 	t.Parallel()
-	for name, csv := range map[string]string{"empty": "", "no clock": "a, b\n1, 2\n"} {
-		if _, err := Parse(Decoded{CSV: strings.NewReader(csv)}); err == nil {
-			t.Errorf("%s accepted", name)
-		}
+	_, err := Parse(Decoded{CSV: strings.NewReader("a, b\n1, 2\n")})
+	var bad badLog
+	if !errors.As(err, &bad) {
+		t.Errorf("a CSV with no clock gave %v", err)
+	}
+}
+
+func TestARowWithAnUnreadableTimeIsSkippedAndCounted(t *testing.T) {
+	t.Parallel()
+	// Lines are the header and four rows with times 1000000, 1005000, 1010000 and
+	// 1015000. The second row gets a time that is not a number and the third none.
+	lines := strings.SplitAfter(fakedecoder.CSV(4, func(int) string { return "0" }), "\n")
+	lines[2] = strings.Replace(lines[2], "1005000", "12x4", 1)
+	lines[3] = strings.Replace(lines[3], "1010000", "", 1)
+	l := parse(t, strings.Join(lines, ""), "", "")
+	tm := col(t, l, "time_us")
+	if l.Rows != 2 || !slices.Equal(tm.Data, []int64{1_000_000, 1_015_000}) {
+		t.Fatalf("rows %d, times %v", l.Rows, tm.Data)
+	}
+	if !slices.Contains(l.Notes, "2 rows skipped because their time could not be read") {
+		t.Fatalf("notes %v", l.Notes)
+	}
+	if l.DurationUs != 15000 {
+		t.Fatalf("duration %d", l.DurationUs)
+	}
+}
+
+func TestAnEmptyCSVIsALogWithNoRows(t *testing.T) {
+	t.Parallel()
+	l, err := Parse(Decoded{Index: 4, CSV: strings.NewReader(""), Headers: strings.NewReader(fakedecoder.Headers(alpha))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Index != 4 || l.Rows != 0 || l.DurationUs != 0 || l.Info[UnreadableKey] != "true" || l.Info["firmware"] != "Betaflight 2026.6.0-alpha" || len(l.Notes) != 1 {
+		t.Fatalf("%+v", l)
 	}
 }

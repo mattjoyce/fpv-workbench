@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -21,7 +22,9 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 const (
@@ -258,6 +261,202 @@ func TestDecoderFailureIsAResultAndANewToolRetries(t *testing.T) {
 	w.cfg.BlackboxDecode = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(3)}})
 	if r := w.run(Options{}); r.ExitCode() != 0 || r.Summary.OK != 3 {
 		t.Fatalf("%+v", r.Summary)
+	}
+}
+
+func TestShortDecoderOutputIsNotStoredAsOK(t *testing.T) {
+	t.Parallel()
+	// The decoder counted seven frames and wrote six rows, and exited 0. This is
+	// what a full disk leaves behind, since the decoder does not check its writes.
+	short := okLog(6)
+	short.Frames = 7
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{short}})
+	for range 2 {
+		r := w.run(Options{})
+		bad := find(t, r, "btfl_001.bbl")
+		if bad.Status != StatusFailed || !bad.RetryMayHelp || bad.Cached || !strings.Contains(bad.Reason, "log 1 has 6 rows and the decoder counted 7 frames") {
+			t.Fatalf("%+v", bad)
+		}
+		if r.ExitCode() != 1 {
+			t.Fatalf("exit %d", r.ExitCode())
+		}
+	}
+	// With the disk back the decoder's count and the rows agree, and the file is ok.
+	w.cfg.BlackboxDecode = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6)}})
+	if r := w.run(Options{}); r.ExitCode() != 0 {
+		t.Fatalf("%+v", r.Summary)
+	}
+}
+
+func TestAnUnreadableLogIsReportedAndTheRestKept(t *testing.T) {
+	t.Parallel()
+	cut := fakedecoder.Log{NoSummary: true}
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6), cut, okLog(4)}})
+	r := w.run(Options{})
+	b := find(t, r, "btfl_001.bbl")
+	if r.ExitCode() != 0 || b.Status != StatusOK || len(b.Logs) != 3 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), b)
+	}
+	if b.Logs[0].Unreadable || !b.Logs[1].Unreadable || b.Logs[2].Unreadable || b.Logs[0].Frames != 6 || b.Logs[2].Frames != 4 {
+		t.Fatalf("%+v", b.Logs)
+	}
+	if !slices.ContainsFunc(b.Warnings, func(w string) bool { return strings.HasPrefix(w, "log 2: ") && strings.Contains(w, "empty CSV") }) {
+		t.Fatalf("warnings %v", b.Warnings)
+	}
+}
+
+func TestDecoderKilledFromOutsideIsRetryable(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Mode: "signal"})
+	r := w.run(Options{})
+	bad := find(t, r, "btfl_001.bbl")
+	if bad.Status != StatusFailed || !bad.RetryMayHelp || !strings.Contains(bad.Reason, "killed") {
+		t.Fatalf("%+v", bad)
+	}
+	// A retryable failure is derived again, never served from the cache.
+	if again := find(t, w.run(Options{}), "btfl_001.bbl"); again.Cached {
+		t.Fatalf("%+v", again)
+	}
+}
+
+func TestADecodeJobNeverGoesBackToTheShare(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{})
+	rel := "flights/" + w.session + "/evidence/blackbox/btfl_001.bbl"
+	st, err := stageFile(w.root, filepath.Join(w.cfg.CacheDir, "tmp"), rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if st.digest != sum("first log file") || st.size != int64(len("first log file")) {
+		t.Fatalf("%+v", st)
+	}
+	// The share's copy is gone once it has been staged, and the job still runs.
+	if err := os.Remove(filepath.Join(w.root, filepath.FromSlash(rel))); err != nil {
+		t.Fatal(err)
+	}
+	e := &extractor{cfg: w.cfg, decoder: w.cfg.BlackboxDecode}
+	out, err := os.Create(filepath.Join(t.TempDir(), "out")) //nolint:gosec,nolintlint // A test file in a temp dir.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	if err := e.decode(t.Context(), rel, st, out); err != nil {
+		t.Fatal(err)
+	}
+	// The staged copy has no name in the scratch directory.
+	if entries, err := os.ReadDir(filepath.Join(w.cfg.CacheDir, "tmp")); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch holds %v (%v)", entries, err)
+	}
+}
+
+// Not parallel: it measures what the whole process allocates, and the parallel
+// tests wait until the sequential ones are done.
+func TestExtractMemoryStaysFlatOnABigLog(t *testing.T) {
+	w := newWorld(t, fakedecoder.Options{})
+	bigFile(t, w.root, "flights/"+w.session+"/evidence/blackbox/big.bbl", 64<<20)
+	var cold, hit Report
+	coldBytes := allocated(func() { cold = w.run(Options{}) })
+	hitBytes := allocated(func() { hit = w.run(Options{}) })
+	if cold.ExitCode() != 0 || hit.ExitCode() != 0 || hit.Summary.Cached != 4 {
+		t.Fatalf("cold %+v, hit %+v", cold.Summary, hit.Summary)
+	}
+	if b := find(t, hit, "big.bbl"); !b.Cached || b.SHA256 == "" {
+		t.Fatalf("%+v", b)
+	}
+	t.Logf("a 64 MB log allocated %d bytes cold and %d on a cache hit", coldBytes, hitBytes)
+	if coldBytes > 16<<20 || hitBytes > 16<<20 {
+		t.Fatalf("a 64 MB log allocated %d bytes cold and %d on a cache hit", coldBytes, hitBytes)
+	}
+	if entries, err := os.ReadDir(filepath.Join(w.cfg.CacheDir, "tmp")); err == nil && len(entries) != 0 {
+		t.Fatalf("scratch left behind: %v", entries)
+	}
+}
+
+func TestTracesReadsWhatExtractLeft(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6), okLog(4)}})
+	folder, err := session.ReadFolder(w.root, w.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(suffix string) (traces.File, error) {
+		t.Helper()
+		tr, err := OpenTraces(w.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tr.Close() }()
+		for _, ev := range folder.Evidence() {
+			if strings.HasSuffix(ev.Path, suffix) {
+				return tr.Read(t.Context(), ev)
+			}
+		}
+		t.Fatalf("no evidence %s", suffix)
+		return traces.File{}, nil
+	}
+	if _, err := read("btfl_001.bbl"); !errors.Is(err, ErrNotExtracted) {
+		t.Fatalf("before extract: %v", err)
+	}
+	if r := w.run(Options{}); r.ExitCode() != 0 {
+		t.Fatalf("%+v", r)
+	}
+	f, err := read("btfl_001.bbl")
+	if err != nil || f.Kind != traces.KindBlackbox || len(f.Logs) != 2 || f.Logs[0].Rows != 6 || len(f.Logs[0].Columns[0].Data) != 6 {
+		t.Fatalf("%v %+v", err, f)
+	}
+	rad, err := read("Model-2026-01-02-100000.csv")
+	if err != nil || rad.Kind != traces.KindRadio || rad.Logs[0].Rows != 2 {
+		t.Fatalf("%v %+v", err, rad)
+	}
+	// A file the manifest does not list is found by its own digest.
+	write(t, filepath.Join(w.root, "flights", w.session, "evidence", "RadioLogs", "SHA256SUMS"), "")
+	if folder, err = session.ReadFolder(w.root, w.session); err != nil {
+		t.Fatal(err)
+	}
+	if rad, err = read("Model-2026-01-02-100000.csv"); err != nil || rad.Logs[0].Rows != 2 {
+		t.Fatalf("undeclared: %v %+v", err, rad)
+	}
+	if _, err := read("weather.csv"); err == nil {
+		t.Error("a file extract does not take was read")
+	}
+}
+
+func TestTracesSaysWhyAFileHasNone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{Mode: "signal"})
+	if r := w.run(Options{}); r.ExitCode() != 1 {
+		t.Fatalf("%+v", r.Summary)
+	}
+	folder, err := session.ReadFolder(w.root, w.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := OpenTraces(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr.Close() }()
+	var failed *FailedError
+	for _, ev := range folder.Evidence() {
+		if strings.HasSuffix(ev.Path, "btfl_001.bbl") {
+			if _, err := tr.Read(t.Context(), ev); !errors.As(err, &failed) || !failed.RetryMayHelp || !strings.Contains(failed.Reason, "killed") {
+				t.Fatalf("%v", err)
+			}
+		}
+	}
+	w.cfg.BlackboxDecode = filepath.Join(t.TempDir(), "no-such-decoder")
+	tr2, err := OpenTraces(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr2.Close() }()
+	for _, ev := range folder.Evidence() {
+		if strings.HasSuffix(ev.Path, "btfl_001.bbl") {
+			if _, err := tr2.Read(t.Context(), ev); !errors.Is(err, ErrNoDecoder) {
+				t.Fatalf("%v", err)
+			}
+		}
 	}
 }
 

@@ -14,6 +14,26 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
+// UnreadableKey is the info key of a log that has no rows because it could not
+// be read. Its note says why.
+const UnreadableKey = "unreadable"
+
+// badLog marks an error that belongs to one log's content, such as a cut
+// header, as against one in reading the file.
+type badLog struct{ error }
+
+func (b badLog) Unwrap() error { return b.error }
+
+// unreadable is the log kept for one the decoder wrote nothing usable for. It
+// has no rows and a note, so the other logs of the file are still used.
+func unreadable(index int, info map[string]string, why string) traces.Log {
+	if info == nil {
+		info = map[string]string{}
+	}
+	info[UnreadableKey] = "true"
+	return traces.Log{Index: index, Info: info, Columns: []traces.Column{}, Notes: []string{why}}
+}
+
 // Decoded is one log as blackbox_decode wrote it. Headers and Events are
 // optional.
 type Decoded struct {
@@ -123,9 +143,18 @@ func parseHeaders(r io.Reader) (headerInfo, error) {
 // with the mode table for the log's firmware. A firmware without a table gets no
 // flight_mode column and a note, and the raw labels stay in flags_raw.
 func Parse(d Decoded) (traces.Log, error) {
+	log, _, err := parseCounted(d)
+	return log, err
+}
+
+// parseCounted is Parse that also returns the rows the decoder wrote: those kept and
+// those skipped, as unreadable, cut or without a time. The decoder writes one
+// row for each frame it counts, so it is this total, and not the rows kept,
+// that must equal its count.
+func parseCounted(d Decoded) (traces.Log, int, error) {
 	hdr, err := parseHeaders(d.Headers)
 	if err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	cr := csv.NewReader(bufio.NewReaderSize(d.CSV, 1<<16))
 	cr.FieldsPerRecord = -1
@@ -133,28 +162,33 @@ func Parse(d Decoded) (traces.Log, error) {
 	cr.ReuseRecord = true
 	cr.LazyQuotes = true
 	head, err := cr.Read()
+	if errors.Is(err, io.EOF) {
+		// The decoder starts a CSV with its header line. A file without one is a
+		// log whose own header was cut, so there is nothing to read from it.
+		return unreadable(d.Index, hdr.info, "the decoder wrote an empty CSV, so the log has no rows"), 0, nil
+	}
 	if err != nil {
-		return traces.Log{}, fmt.Errorf("decoded csv header: %w", err)
+		return traces.Log{}, 0, badLog{fmt.Errorf("decoded csv header: %w", err)}
 	}
 	p, err := newParser(head)
 	if err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, badLog{err}
 	}
 	if err = p.readRows(cr); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	log := p.log(d.Index, hdr.info)
 	if d.Events != nil {
 		clean, err := cleanEnd(d.Events)
 		if err != nil {
-			return traces.Log{}, err
+			return traces.Log{}, 0, err
 		}
 		log.Info["clean_end"] = strconv.FormatBool(clean)
 	}
 	if p.flags >= 0 {
 		addModes(&log, hdr.firmware, p.flags)
 	}
-	return log, nil
+	return log, log.Rows + p.skipped + p.noClock, nil
 }
 
 // parser holds the columns being filled from a decoder CSV.
@@ -168,6 +202,7 @@ type parser struct {
 	labels  map[string]int
 	bad     []int
 	skipped int
+	noClock int // rows skipped for a time that could not be read
 }
 
 func newParser(head []string) (*parser, error) {
@@ -216,6 +251,13 @@ func (p *parser) readRows(cr *csv.Reader) error {
 			p.skipped++ // a cut-off last line, as the legacy scripts did
 			continue
 		}
+		// A row without a time has no place on any clock. Its other cells are not
+		// worth keeping, and the time column is 64 bits wide, so a Missing there
+		// would be a time of its own.
+		if _, ok := number(strings.TrimSpace(rec[p.at[p.time]]), 0, traces.I64); !ok {
+			p.noClock++
+			continue
+		}
 		for ci := range p.cols {
 			p.add(ci, strings.TrimSpace(rec[p.at[ci]]))
 		}
@@ -255,6 +297,9 @@ func (p *parser) log(index int, info map[string]string) traces.Log {
 	}
 	if p.skipped > 0 {
 		log.Notes = append(log.Notes, fmt.Sprintf("%d incomplete rows skipped", p.skipped))
+	}
+	if p.noClock > 0 {
+		log.Notes = append(log.Notes, fmt.Sprintf("%d rows skipped because their time could not be read", p.noClock))
 	}
 	for ci, n := range p.bad {
 		if n > 0 {

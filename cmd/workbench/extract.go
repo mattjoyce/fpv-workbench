@@ -57,7 +57,7 @@ func extractCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	return nil
 }
 
-func writeReport(w io.Writer, r extract.Report) error {
+func writeReport(w io.Writer, r any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(r)
