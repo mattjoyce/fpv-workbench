@@ -62,11 +62,7 @@ func statusCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 func statusReport(ctx context.Context, path, name string) status.Report {
 	cfg, err := config.Load(path, nil)
 	if err != nil {
-		code := exitUsage
-		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, config.ErrCacheUnproven) {
-			code = exitDependency
-		}
-		return status.ErrorReport(resolveVersion(), extract.SessionName(name), err, code)
+		return status.ErrorReport(resolveVersion(), extract.SessionName(name), err, exitCode(err))
 	}
 	opt := status.Options{Version: resolveVersion()}
 	// A client that cannot be made, for an invalid URL, leaves the Anam column
