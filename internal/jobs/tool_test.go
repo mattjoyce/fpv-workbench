@@ -288,7 +288,14 @@ func TestToolKeepsTheSlotWhenTheWorkbenchDies(t *testing.T) {
 	for range 150 {
 		lock, err := s.slot()
 		if err == nil {
-			// The slot is free, so the tool must be gone.
+			// The slot is free, so the tool is gone or on its way out: the kernel
+			// closes its descriptors a moment before it finishes exiting.
+			for range 100 {
+				if !running(pid) {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			if running(pid) {
 				t.Fatal("the heavy slot is free while the orphaned tool still runs")
 			}
