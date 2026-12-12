@@ -1,7 +1,8 @@
 // Package align places each blackbox log on the radio's clock. It reads only the
 // traces extract left in the cache and the session folder, so it runs with Anam
-// down, and it is not a heavy job: it starts no tool and never takes the heavy
-// slot.
+// down, and it is not a heavy job: the one tool it starts is blackbox_decode
+// --help, which prints the decoder's version that names a blackbox log's cache
+// entry and returns at once, and it never takes the heavy slot.
 package align
 
 import (
