@@ -238,14 +238,42 @@ const (
 	exitDependency = 3
 )
 
+// cachedTraces is what align reads traces through: extract.Traces.
+type cachedTraces interface {
+	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
+	Digest(ctx context.Context, ev session.Evidence) (string, error)
+}
+
 type loader struct {
 	ctx context.Context
-	tr  *extract.Traces
+	tr  cachedTraces
 	log *slog.Logger
+	// down is the first time the data root did not answer. A read that hangs
+	// is abandoned, not stopped, so after one, every file that would need the
+	// share again is skipped rather than given a timeout and a stuck reader of
+	// its own. A file whose digest is declared needs only the cache.
+	down error
 }
 
 func (l *loader) load(ev session.Evidence, kind string) loaded {
 	out := loaded{ev: ev, kind: kind}
+	if l.down != nil && ev.SHA256 == "" {
+		out.status, out.retry, out.code = StatusSkipped, true, exitDependency
+		out.reason = "not read, as the data root stopped answering for an earlier file: " + l.down.Error()
+		return out
+	}
+	return l.read(out)
+}
+
+// notAnswering keeps the first error that says the data root did not answer.
+func (l *loader) notAnswering(err error) {
+	if l.down == nil && errors.Is(err, config.ErrNotAnswering) {
+		l.down = err
+	}
+}
+
+func (l *loader) read(out loaded) loaded {
+	ev, kind := out.ev, out.kind
 	f, err := l.tr.Read(l.ctx, ev)
 	var failed *extract.FailedError
 	switch {
@@ -255,6 +283,7 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 		return out
 	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, err.Error(), true, exitDependency
+		l.notAnswering(err)
 		return out
 	case errors.As(err, &failed):
 		out.status, out.reason, out.retry = StatusFailed, failed.Error(), failed.RetryMayHelp
@@ -267,6 +296,7 @@ func (l *loader) load(ev session.Evidence, kind string) loaded {
 		out.status, out.reason, out.retry = StatusFailed, err.Error(), true
 		if errors.Is(err, config.ErrNotAnswering) {
 			out.status, out.code = StatusSkipped, exitDependency
+			l.notAnswering(err)
 		}
 		return out
 	}
