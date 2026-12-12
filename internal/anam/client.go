@@ -99,6 +99,19 @@ func (c *Client) readToken(op string) (string, error) {
 	return token, nil
 }
 
+// Echoes reports whether s holds the reader token, or is a part of it at
+// least eight bytes long, so that a caller can refuse to print a value an
+// answer may have copied from the request. It reads the token file for the
+// check and never returns the token. A token that cannot be read counts as
+// echoed, so a caller that cannot check prints nothing.
+func (c *Client) Echoes(s string) bool {
+	token, err := c.readToken("token check")
+	if err != nil {
+		return true
+	}
+	return strings.Contains(s, token) || len(s) >= 8 && strings.Contains(token, s)
+}
+
 type response struct {
 	status int
 	body   []byte

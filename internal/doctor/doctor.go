@@ -254,8 +254,13 @@ func anamDaemon(ctx context.Context, cfg config.Dependencies, d time.Duration) C
 	}
 	// The answer came back to a call that carried the token, so no text from it
 	// is printed unless it is a value the workbench knows: the subject only when
-	// it is ours, the version only in a version's shape.
+	// it is ours, and then as the constant, never the answer's bytes; the
+	// version only in a version's shape, and never when it holds the token or
+	// is part of it.
 	version := daemonVersion(st.Version)
+	if version != "" && c.Echoes(version) {
+		version = ""
+	}
 	subject := st.Subject
 	if subject == "" {
 		subject = st.Person
@@ -270,13 +275,17 @@ func anamDaemon(ctx context.Context, cfg config.Dependencies, d time.Duration) C
 	return Check{Name: name, OK: true, Version: version, Detail: fmt.Sprintf("answering, subject %s, W %d, daemon %s", Subject, st.W, shown)}
 }
 
-// versionShape is what a daemon version looks like, such as v0.840-1cfaf62.
-var versionShape = regexp.MustCompile(`^v[0-9][0-9A-Za-z.+-]{0,40}$`)
+// versionShape is what a daemon version looks like, such as v0.840-1cfaf62:
+// a v, a major and minor number, and a short build suffix.
+var versionShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+[0-9A-Za-z.+-]{0,20}$`)
+
+// maxVersion bounds a version's length, well under the reader token's 64.
+const maxVersion = 32
 
 // daemonVersion is the version the daemon gave, or "" when it does not look
 // like one and so may be anything the answer chose to echo.
 func daemonVersion(v string) string {
-	if versionShape.MatchString(v) {
+	if len(v) <= maxVersion && versionShape.MatchString(v) {
 		return v
 	}
 	return ""

@@ -731,3 +731,26 @@ func TestLiveChecksAgainstTheFake(t *testing.T) {
 	}
 	liveChecks(t, f.client())
 }
+
+// Echoes finds the token in a value, or a value cut from the token, and treats
+// a token it cannot read as echoed.
+func TestEchoesFindsTheToken(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	c := f.client()
+	for s, want := range map[string]bool{
+		testToken: true, "x" + testToken + "y": true, testToken[3:15]: true,
+		"v0.840-1cfaf62": false, testToken[:5]: false, "": false,
+	} {
+		if got := c.Echoes(s); got != want {
+			t.Errorf("%q: %v, want %v", s, got, want)
+		}
+	}
+	gone, err := New(f.srv.URL, filepath.Join(t.TempDir(), "absent.token"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gone.Echoes("v0.840-1cfaf62") {
+		t.Fatal("an unreadable token passed a value")
+	}
+}

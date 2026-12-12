@@ -162,13 +162,14 @@ type invented struct {
 	refuse bool
 	hang   bool // every call waits until the caller gives up
 	echo   bool // every /v1 call is a 503 whose body echoes the Authorization header
-	// reflect names /v1/status fields that echo the Authorization header.
+	// reflect names /v1/status fields that echo the token sent.
 	reflect []string
+	token   string // the token the daemon accepts
 }
 
 func newInvented(t *testing.T) *invented {
 	t.Helper()
-	a := &invented{status: map[string]any{"version": "v0-test", "subject": Subject, "person": Subject, "w": 42}}
+	a := &invented{token: token, status: map[string]any{"version": "v0.1-test", "subject": Subject, "person": Subject, "w": 42}}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		hang := a.hang
@@ -186,7 +187,7 @@ func newInvented(t *testing.T) *invented {
 			echo := r.Header.Get("Authorization")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "proxy saw " + echo, "code": echo})
-		case a.refuse || r.Header.Get("Authorization") != "Bearer "+token:
+		case a.refuse || r.Header.Get("Authorization") != "Bearer "+a.token:
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 		case r.URL.Path == "/v1/status":
@@ -195,7 +196,7 @@ func newInvented(t *testing.T) *invented {
 				answer[k] = v
 			}
 			for _, field := range a.reflect {
-				answer[field] = r.Header.Get("Authorization")
+				answer[field] = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			}
 			_ = json.NewEncoder(w).Encode(answer)
 		default:
@@ -229,7 +230,7 @@ func TestDoctorAllPass(t *testing.T) {
 	if c := check(t, r, "data_root"); !strings.HasSuffix(c.Detail, "reachable, 2 session folders") {
 		t.Fatal(c)
 	}
-	if c := check(t, r, "anam"); c.Version != "v0-test" || c.Detail != "answering, subject matt-fpv, W 42, daemon v0-test" {
+	if c := check(t, r, "anam"); c.Version != "v0.1-test" || c.Detail != "answering, subject matt-fpv, W 42, daemon v0.1-test" {
 		t.Fatal(c)
 	}
 	if c := check(t, r, "ffmpeg"); c.Version != "9.9-test" || !strings.HasPrefix(c.Detail, "9.9-test at ") || !strings.HasSuffix(c.Detail, "/ffmpeg") {
@@ -331,7 +332,7 @@ func TestDoctorNeverPrintsAReflectedStatus(t *testing.T) {
 		})
 		r := m.run(Options{})
 		c := check(t, r, "anam")
-		version := "v0-test"
+		version := "v0.1-test"
 		if slices.Contains(tc.fields, "version") {
 			version = ""
 		}
@@ -353,9 +354,36 @@ func TestDoctorNeverPrintsAReflectedStatus(t *testing.T) {
 	if v := daemonVersion("v0.840-1cfaf62"); v != "v0.840-1cfaf62" {
 		t.Fatal(v)
 	}
-	for _, bad := range []string{"", "Bearer abc", "v", "0.840", "v0.840 1cfaf62", "v1" + strings.Repeat("a", 41)} {
+	for _, bad := range []string{"", "Bearer abc", "v", "v0", "0.840", "v0.840 1cfaf62", "v1." + strings.Repeat("a", 22), "v1.2" + strings.Repeat("a", 29)} {
 		if v := daemonVersion(bad); v != "" {
 			t.Errorf("%q passed as %q", bad, v)
+		}
+	}
+}
+
+// A token echoed as the version is never printed: a 64-digit hex token fails
+// the version's shape, and a short token that has a version's shape is caught
+// by comparing it with the token file.
+func TestDoctorNeverPrintsATokenAsTheVersion(t *testing.T) {
+	t.Parallel()
+	for _, secret := range []string{strings.Repeat("3f", 32), "v1.2-5eaf00dc0ffee"} {
+		m := newMachine(t)
+		write(t, m.flags["token_file"], secret+"\n", 0o600)
+		m.anam.set(func(a *invented) { a.token, a.reflect = secret, []string{"version"} })
+		r := m.run(Options{})
+		c := check(t, r, "anam")
+		if !c.OK || c.Version != "" || c.Detail != "answering, subject matt-fpv, W 42, daemon of an unrecognised version" {
+			t.Errorf("%s: %+v", secret, c)
+		}
+		var text, doc strings.Builder
+		if err := r.Write(&text, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Write(&doc, true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text.String()+doc.String(), secret) {
+			t.Errorf("%s: the report holds the token", secret)
 		}
 	}
 }
