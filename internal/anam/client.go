@@ -239,6 +239,7 @@ type SourceStatus struct {
 type Status struct {
 	Version           string         `json:"version"`
 	Subject           string         `json:"subject"`
+	Person            string         `json:"person"` // the older name for Subject
 	LedgerID          string         `json:"ledger_id"`
 	W                 uint64         `json:"w"`
 	Since             string         `json:"since"`
