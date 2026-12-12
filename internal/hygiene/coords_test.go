@@ -57,6 +57,8 @@ func TestCoordinatesPattern(t *testing.T) {
 		{"t,vbat,cur,rpm\n1,16.8123,12.4567,3", ""},                                     // the same inside a longer row
 		{"Date,Time,GPS,Alt(m)\n2026-01-02,10:00:00.100,-12.34567 123.45678,5", "pair"}, // an EdgeTX GPS cell
 		{"a,b\n1,2\nthe end\n-12.3456 123.4567", "pair"},                                // a line that is not a row ends the table
+		{"voltage,current\n16.8123,12.4567\nlat,lon\n-12.3456,123.4567", "column"},      // a second header of the same width
+		{"lat,lon\n-12.3456,123.4567\nvoltage,current\n16.8123,12.4567", "column"},      // and back
 		{"16.8123,12.4567", "pair"},                                                     // unlabelled, so it may be a place
 		{"lat,flat\n1,12.3456", ""},                                                     // flat is not a key
 		{"lat,lon\n123.4567,-12.3456", "column"},                                        // the longitude is in range

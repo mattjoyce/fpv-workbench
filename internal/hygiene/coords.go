@@ -39,10 +39,11 @@ type Hit struct {
 //     whose header names a latitude or a longitude, within that range. A
 //     header row is a line of two or more names split by commas, semicolons
 //     or tabs, each with a letter and none holding a decimal number, and the
-//     table is the lines below it with as many fields. The header is trusted: two precise numbers side by
-//     side in columns it names otherwise, such as a voltage and a current,
-//     are not a hit. A cell that holds two numbers, as an EdgeTX GPS cell
-//     does, is still read by the pair rule.
+//     table is the lines below it with as many fields, up to the next header
+//     row. The header is trusted: two precise numbers side by side in columns
+//     it names otherwise, such as a voltage and a current, are not a hit. A
+//     cell that holds two numbers, as an EdgeTX GPS cell does, is still read
+//     by the pair rule.
 //   - pair, on a line that no header labels: two precise numbers next to each
 //     other, separated only by spaces and at most one comma or semicolon, one
 //     within 90 and the other within 180 in either order (GeoJSON puts the
@@ -65,13 +66,14 @@ func Coordinates(text []byte) []Hit {
 			hits = append(hits, Hit{i + 1, "keyed"})
 			continue
 		}
+		// Any row of names is a header, a new one when a table is open, so a
+		// second section of the same width is read by its own labels.
+		if h := header(line); h != nil {
+			t = h
+			continue
+		}
 		if t != nil && !t.holds(line) {
 			t = nil
-		}
-		if t == nil {
-			if t = header(line); t != nil {
-				continue
-			}
 		}
 		rule := ""
 		if t != nil {
