@@ -123,6 +123,9 @@ func probes(cfg config.Config, opt Options) []probe {
 	}
 }
 
+// grace is how much longer than its deadline a probe is waited for.
+const grace = 250 * time.Millisecond
+
 // runAll starts every probe at once and collects the rows in probe order. Each
 // result comes back on one channel; nothing else is shared between them.
 func runAll(ctx context.Context, ps []probe, d time.Duration) []Check {
@@ -135,7 +138,10 @@ func runAll(ctx context.Context, ps []probe, d time.Duration) []Check {
 		go func() {
 			pctx, cancel := context.WithTimeout(ctx, d)
 			defer cancel()
-			checks, err := config.Within(p.what, d, func() ([]Check, error) { return p.run(pctx), nil })
+			// A probe that heeds its context stops at d and says why itself. The
+			// wait is a little longer, so only a call stuck where no context
+			// reaches, such as a syscall on a hung mount, is cut off here.
+			checks, err := config.Within(p.what, d+grace, func() ([]Check, error) { return p.run(pctx), nil })
 			if err != nil {
 				checks = make([]Check, len(p.names))
 				for j, name := range p.names {
@@ -210,10 +216,12 @@ func anamDaemon(ctx context.Context, cfg config.Config, d time.Duration) Check {
 	}
 	defer c.Close()
 	if err := c.Health(ctx); err != nil {
-		return Check{Name: name, Detail: err.Error()}
+		return Check{Name: name, Detail: late(ctx, d, err).Error()}
 	}
 	st, err := c.Status(ctx)
 	switch {
+	case ctx.Err() != nil:
+		return Check{Name: name, Detail: "daemon up, " + late(ctx, d, err).Error()}
 	case errors.Is(err, anam.ErrTokenRefused):
 		return Check{Name: name, Detail: fmt.Sprintf("daemon up, token refused (%s)", filepath.Base(cfg.TokenFile))}
 	case err != nil:
@@ -229,6 +237,15 @@ func anamDaemon(ctx context.Context, cfg config.Config, d time.Duration) Check {
 	return Check{Name: name, OK: true, Version: st.Version, Detail: fmt.Sprintf("answering, subject %s, W %d, daemon %s", subject, st.W, st.Version)}
 }
 
+// late says a call ran out of the probe's deadline, rather than the longer
+// bound the Anam client names, and otherwise returns err as it is.
+func late(ctx context.Context, d time.Duration, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	return fmt.Errorf("anam %w after %s", config.ErrNotAnswering, d)
+}
+
 // toolVersion runs `<tool> -version`, as ffmpeg and ffprobe take it, and reads
 // the version from the first line, "<name> version <v> ...".
 func toolVersion(ctx context.Context, name, tool string) Check {
@@ -241,7 +258,7 @@ func toolVersion(ctx context.Context, name, tool string) Check {
 	cmd.Stdout, cmd.Stderr = &out, io.Discard
 	if err := jobs.RunTool(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
-			return Check{Name: name, Detail: fmt.Sprintf("%s -version %s", path, config.ErrNotAnswering)}
+			return Check{Name: name, Detail: fmt.Sprintf("%s -version %s", home(path), config.ErrNotAnswering)}
 		}
 		return Check{Name: name, Detail: fmt.Sprintf("%s -version failed: %v", path, err)}
 	}

@@ -106,12 +106,20 @@ type invented struct {
 	mu     sync.Mutex
 	status map[string]any
 	refuse bool
+	hang   bool // every call waits until the caller gives up
 }
 
 func newInvented(t *testing.T) *invented {
 	t.Helper()
 	a := &invented{status: map[string]any{"version": "v0-test", "subject": Subject, "person": Subject, "w": 42}}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		hang := a.hang
+		a.mu.Unlock()
+		if hang {
+			<-r.Context().Done()
+			return
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		switch {
@@ -248,6 +256,20 @@ func TestDoctorAnamDown(t *testing.T) {
 	}
 }
 
+func TestDoctorAnamThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.anam.set(func(a *invented) { a.hang = true })
+	start := time.Now()
+	r := m.run(Options{Deadline: 1500 * time.Millisecond})
+	if took := time.Since(start); took > 6*time.Second {
+		t.Fatalf("doctor waited %s", took)
+	}
+	if c := check(t, r, "anam"); c.OK || c.Detail != "anam not answering after 1.5s" {
+		t.Fatal(c)
+	}
+}
+
 func TestDoctorMissingToolsAndData(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t)
@@ -351,7 +373,7 @@ func TestDoctorHungDataRootIsNotAnswering(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("doctor waited %s on a hung data root", took)
 	}
-	if c := check(t, r, "data_root"); c.OK || c.Detail != "data root "+config.ErrNotAnswering.Error()+" after 2s" {
+	if c := check(t, r, "data_root"); c.OK || c.Detail != "data root "+config.ErrNotAnswering.Error()+" after 2.25s" {
 		t.Fatal(c)
 	}
 	if c := check(t, r, "anam"); !c.OK {
