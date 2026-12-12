@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -142,14 +143,14 @@ func (c *Client) fetch(ctx context.Context, op, path string, q url.Values, auth 
 	defer cancel()
 	resp, err := c.http.Do(req.WithContext(ctx))
 	if err != nil {
-		return response{}, c.transportError(ctx, op, err)
+		return response{}, c.transportError(ctx, op, err, auth)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
 		if err == nil {
 			err = closeErr
 		}
-		return response{}, c.transportError(ctx, op, err)
+		return response{}, c.transportError(ctx, op, err, auth)
 	}
 	if len(body) > maxBody {
 		return response{}, unexpected(op, "answer is larger than %d MiB", maxBody>>20)
@@ -158,8 +159,12 @@ func (c *Client) fetch(ctx context.Context, op, path string, q url.Values, auth 
 }
 
 // transportError says why a call got no answer. It drops the URL from a url.Error
-// so a message names the cause and not the address with its query.
-func (c *Client) transportError(ctx context.Context, op string, err error) error {
+// so a message names the cause and not the address with its query. On a call
+// that carried the token, the cause's text is never kept: net/http quotes what
+// the server sent, a malformed Location header for one, and the server may
+// have echoed the token there. Such an error says only what kind of failure
+// it was.
+func (c *Client) transportError(ctx context.Context, op string, err error, auth bool) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 		return &Error{Kind: ErrNotAnswering, Op: op, Detail: "no answer within " + (c.timeout + c.margin).String(), Err: context.DeadlineExceeded}
 	}
@@ -171,7 +176,30 @@ func (c *Client) transportError(ctx context.Context, op string, err error) error
 	if errors.As(err, &ue) {
 		cause = ue.Err
 	}
+	if auth {
+		return transportClass(op, cause)
+	}
 	return &Error{Kind: ErrNotAnswering, Op: op, Detail: cause.Error(), Err: cause}
+}
+
+// transportClass names a failed authenticated call by its kind alone, in fixed
+// text. Only a cause that holds no text from the server, a system error
+// number, is kept for errors.Is.
+func transportClass(op string, cause error) error {
+	var errno syscall.Errno
+	var netErr net.Error
+	var dnsErr *net.DNSError
+	switch {
+	case strings.Contains(strings.ToLower(cause.Error()), "location"):
+		return &Error{Kind: ErrUnexpected, Op: op, Detail: "unexpected redirect"}
+	case errors.As(cause, &errno) && errno == syscall.ECONNREFUSED:
+		return &Error{Kind: ErrNotAnswering, Op: op, Detail: "connection refused", Err: errno}
+	case errors.As(cause, &netErr) && netErr.Timeout():
+		return &Error{Kind: ErrNotAnswering, Op: op, Detail: "timed out"}
+	case errors.As(cause, &dnsErr):
+		return &Error{Kind: ErrNotAnswering, Op: op, Detail: "host not found"}
+	}
+	return &Error{Kind: ErrNotAnswering, Op: op, Detail: "the connection failed"}
 }
 
 // classify turns an answer into a response or a typed error. An error never

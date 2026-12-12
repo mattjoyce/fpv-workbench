@@ -1,11 +1,13 @@
 package anam
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -752,5 +754,71 @@ func TestEchoesFindsTheToken(t *testing.T) {
 	}
 	if !gone.Echoes("v0.840-1cfaf62") {
 		t.Fatal("an unreadable token passed a value")
+	}
+}
+
+// redirector answers on raw TCP, so it can send what net/http's server would
+// refuse: /healthz is ready, and every other request is a 302 whose Location
+// holds a control character and the token the request carried.
+func redirector(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				var target, auth string
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+					if target == "" {
+						target = line
+					}
+					if v, ok := strings.CutPrefix(line, "Authorization: "); ok {
+						auth = strings.TrimSpace(v)
+					}
+				}
+				if strings.Contains(target, "/healthz") {
+					_, _ = fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nready\n")
+					return
+				}
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 302 Found\r\nLocation: http://elsewhere/\x01%s\r\nContent-Length: 0\r\n\r\n", auth)
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// A redirect whose Location will not parse makes net/http quote the header in
+// its error before any redirect policy runs. An authenticated call's error
+// says only what kind of failure it was.
+func TestAMalformedRedirectIsNotQuoted(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	c, err := New(redirector(t), f.token, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if err := c.Health(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Status(t.Context())
+	if err == nil || strings.Contains(err.Error(), testToken) || strings.Contains(fmt.Sprintf("%+v", err), testToken) {
+		t.Fatalf("%v", err)
+	}
+	if !errors.Is(err, ErrUnexpected) || !strings.Contains(err.Error(), "unexpected redirect") {
+		t.Fatalf("%v", err)
 	}
 }

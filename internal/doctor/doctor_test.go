@@ -3,11 +3,13 @@
 package doctor
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -644,5 +646,70 @@ func TestSize(t *testing.T) {
 		if got := size(n); got != want {
 			t.Errorf("%d: %s, want %s", n, got, want)
 		}
+	}
+}
+
+// redirector answers on raw TCP, so it can send what net/http's server would
+// refuse: /healthz is ready, and every other request is a 302 whose Location
+// holds a control character and the Authorization header the request carried.
+func redirector(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				var target, auth string
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+					if target == "" {
+						target = line
+					}
+					if v, ok := strings.CutPrefix(line, "Authorization: "); ok {
+						auth = strings.TrimSpace(v)
+					}
+				}
+				if strings.Contains(target, "/healthz") {
+					_, _ = fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nready\n")
+					return
+				}
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 302 Found\r\nLocation: http://elsewhere/\x01%s\r\nContent-Length: 0\r\n\r\n", auth)
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// A redirect with a malformed Location that echoes the request never puts
+// the token in the report: the row says only that the redirect was unexpected.
+func TestDoctorNeverPrintsAnEchoingRedirect(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	m.flags["anam_url"] = redirector(t)
+	r := m.run(Options{})
+	if c := check(t, r, "anam"); c.OK || !strings.HasSuffix(c.Detail, "unexpected redirect") {
+		t.Fatal(c)
+	}
+	var text, doc strings.Builder
+	if err := r.Write(&text, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Write(&doc, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text.String()+doc.String(), token) {
+		t.Fatal("the report holds the token")
 	}
 }
