@@ -164,13 +164,17 @@ func dedupe(boxes []*box) (kept []*box, dups map[boxKey]Duplicate) {
 }
 
 // flashOrder puts the kept logs in the order they were written to the flash,
-// which is the order the pairing walks. Files are taken by name with the runs of
-// digits compared as numbers, so btfl_1000 comes after btfl_101, and the logs
-// of a file by index. A file of several logs, such as the whole-flash dump,
-// knows the true order of its logs. A log found only in such a file is moved to
-// sit after the kept log that its predecessor in that file repeats, or before
-// the one its successor repeats when it is the first, so it pairs in its real
-// place and not after every single-log file.
+// which is the order the pairing walks. Two things say that order. Files of one
+// log are in it by name, with the runs of digits compared as numbers, so
+// btfl_1000 comes after btfl_101. A file of several logs, such as a whole-flash
+// dump, holds its logs in it, and that holds for the logs it repeats too: its
+// log i comes before its log i+1, each standing for the kept log it is or
+// repeats. Those are the edges of a graph over the kept logs, and the order is
+// a topological one that takes, of the logs free to go next, the first by name.
+// So a log found only in a dump, or only in an earlier partial dump that a later
+// full dump repeats, pairs in its real place and not after every single-log
+// file. Dumps that disagree make a cycle, which is broken at the first log by
+// name, so the order is always total.
 func flashOrder(kept, all []*box, dups map[boxKey]Duplicate) []*box {
 	byName := func(a, b *box) int {
 		return cmp.Or(naturalCompare(a.file, b.file), cmp.Compare(a.index, b.index))
@@ -181,71 +185,76 @@ func flashOrder(kept, all []*box, dups map[boxKey]Duplicate) []*box {
 	for _, b := range kept {
 		keptAt[b.key()] = b
 	}
+	// rep is the kept log a log is or repeats, nil for one dropped as unusable.
+	rep := func(b *box) *box {
+		if d, ok := dups[b.key()]; ok {
+			return keptAt[boxKey{d.Of, d.OfLog}]
+		}
+		return keptAt[b.key()]
+	}
+	g := &flashGraph{next: map[*box]map[*box]bool{}, before: map[*box]int{}}
+	var prev *box
+	for _, b := range order {
+		if b.single {
+			g.edge(prev, b)
+			prev = b
+		}
+	}
 	files := map[string][]*box{}
 	for _, b := range all {
 		if !b.single {
 			files[b.file] = append(files[b.file], b)
 		}
 	}
-	names := slices.Collect(maps.Keys(files))
-	slices.SortFunc(names, naturalCompare)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		logs := files[name]
 		slices.SortFunc(logs, byName)
-		// anchor[i] is the kept log that log i of the file repeats, or the log
-		// itself when it is kept.
-		anchor := make([]*box, len(logs))
-		only := make([]bool, len(logs))
-		for i, b := range logs {
-			if d, ok := dups[b.key()]; ok {
-				anchor[i] = keptAt[boxKey{d.Of, d.OfLog}]
-			} else if k, ok := keptAt[b.key()]; ok {
-				anchor[i], only[i] = k, true
+		prev = nil
+		for _, b := range logs {
+			if r := rep(b); r != nil {
+				g.edge(prev, r)
+				prev = r
 			}
 		}
-		for i := range logs {
-			if !only[i] || anchor[i] == nil {
-				continue
-			}
-			other, after := neighbour(anchor, only, i)
-			order = moveNextTo(order, anchor[i], other, after)
-		}
 	}
-	return order
+	return g.sort(order)
 }
 
-// neighbour finds where log i of a file of several belongs: after the kept log
-// that the nearest earlier log of the file stands for, or, with none, before
-// the one the nearest later log stands for. The bool says after.
-func neighbour(anchor []*box, only []bool, i int) (*box, bool) {
-	for j := i - 1; j >= 0; j-- {
-		if anchor[j] != nil {
-			return anchor[j], true
-		}
-	}
-	for j := i + 1; j < len(anchor); j++ {
-		if anchor[j] != nil && !only[j] {
-			return anchor[j], false
-		}
-	}
-	return nil, false
+// flashGraph says which kept log comes straight before which.
+type flashGraph struct {
+	next   map[*box]map[*box]bool
+	before map[*box]int // how many logs must come before each
 }
 
-// moveNextTo moves b to sit just after, or just before, another log of the
-// order. With no other log it leaves the order as it is.
-func moveNextTo(order []*box, b, other *box, after bool) []*box {
-	if other == nil || other == b {
-		return order
+func (g *flashGraph) edge(x, y *box) {
+	if x == nil || y == nil || x == y || g.next[x][y] {
+		return
 	}
-	order = slices.DeleteFunc(order, func(x *box) bool { return x == b })
-	at := slices.Index(order, other)
-	if at < 0 {
-		return append(order, b)
+	if g.next[x] == nil {
+		g.next[x] = map[*box]bool{}
 	}
-	if after {
-		at++
+	g.next[x][y] = true
+	g.before[y]++
+}
+
+// sort takes, again and again, the first log of byName that nothing left must
+// come before, and the first of byName when a cycle leaves none.
+func (g *flashGraph) sort(byName []*box) []*box {
+	out := make([]*box, 0, len(byName))
+	left := slices.Clone(byName)
+	for len(left) > 0 {
+		at := slices.IndexFunc(left, func(b *box) bool { return g.before[b] == 0 })
+		if at < 0 {
+			at = 0 // a cycle: the dumps disagree, so the name decides
+		}
+		b := left[at]
+		left = slices.Delete(left, at, at+1)
+		out = append(out, b)
+		for y := range g.next[b] {
+			g.before[y]--
+		}
 	}
-	return slices.Insert(order, at, b)
+	return out
 }
 
 // naturalCompare compares two file names with each run of digits read as a

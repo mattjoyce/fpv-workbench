@@ -614,3 +614,53 @@ func leadingMissing(t *testing.T, side string) {
 	near(t, "start", pl.StartMs, truth[0], 10)
 	near(t, "offset", pl.OffsetMs, 40, 10)
 }
+
+func TestAFullDumpOrdersTheLogsOfAnEarlierPartialDump(t *testing.T) {
+	t.Parallel()
+	in, truth := world([]flight{moving(1), moving(2), moving(3), moving(4)}, 12, []int{4})
+	singles := slices.Clone(in.boxes)
+	// segment is log i of a dump, holding flight k.
+	segment := func(file string, index, k int) *box {
+		l := singles[k].log
+		l.Index = index
+		b := boxOf(file, false, l)
+		b.digest = singles[k].digest
+		return b
+	}
+	// Flights A and D have files of their own. An earlier partial dump holds B
+	// and C, so they are kept from it, and a later full dump repeats all four,
+	// so every log of it is a duplicate. By name, B and C would follow D.
+	a, d := in.boxes[0], in.boxes[3]
+	a.file, d.file = "btfl_001.bbl", "btfl_004.bbl"
+	in.boxes = []*box{a, d,
+		segment("dump_a.bbl", 1, 1), segment("dump_a.bbl", 2, 2),
+		segment("dump_b.bbl", 1, 0), segment("dump_b.bbl", 2, 1), segment("dump_b.bbl", 3, 2), segment("dump_b.bbl", 4, 3)}
+	o := compute(in)
+	if len(o.dups) != 4 || len(o.placements) != 4 {
+		t.Fatalf("%d duplicates, %d placements, unplaced %v", len(o.dups), len(o.placements), o.unplaced)
+	}
+	for i, k := range []boxKey{{"btfl_001.bbl", 1}, {"dump_a.bbl", 1}, {"dump_a.bbl", 2}, {"btfl_004.bbl", 1}} {
+		pl, ok := o.placements[k]
+		if !ok {
+			t.Fatalf("%v not placed: %q", k, o.unplaced[k])
+		}
+		if pl.RadioFile != in.radios[i].file || pl.Method != MethodThrottle {
+			t.Errorf("%s log %d paired with %s by %s", pl.File, pl.Log, pl.RadioFile, pl.Method)
+		}
+		near(t, pl.File, pl.StartMs, truth[i], 10)
+	}
+}
+
+func TestDumpsThatDisagreeStillGiveEveryLogOnce(t *testing.T) {
+	t.Parallel()
+	x := &box{file: "x.bbl", index: 1, single: true}
+	y := &box{file: "y.bbl", index: 1, single: true}
+	// One dump says y then x, against the names: a cycle, broken by name.
+	d1 := &box{file: "d.bbl", index: 1}
+	d2 := &box{file: "d.bbl", index: 2}
+	dups := map[boxKey]Duplicate{d1.key(): {Of: "y.bbl", OfLog: 1}, d2.key(): {Of: "x.bbl", OfLog: 1}}
+	got := flashOrder([]*box{x, y}, []*box{x, y, d1, d2}, dups)
+	if len(got) != 2 || got[0] == got[1] {
+		t.Fatalf("%v", got)
+	}
+}
