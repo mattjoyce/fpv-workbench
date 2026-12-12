@@ -320,7 +320,9 @@ func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErr
 			f.Extracted = Mark{State: Unknown, Reason: "the decoder's version is part of the cache key, and blackbox_decode is not available: " + decoderErr.Error()}
 			dependency = true
 		default:
-			f.Extracted = lookup(store, extract.KeyFor(job, f.SHA256, decoderVersion))
+			var unread bool
+			f.Extracted, unread = lookup(store, extract.KeyFor(job, f.SHA256, decoderVersion))
+			dependency = dependency || unread
 		}
 	}
 	return dependency
@@ -328,21 +330,23 @@ func markExtracted(ctx context.Context, cfg config.Config, files []File, hashErr
 
 // lookup reads one cached result and checks its output, as extract does before
 // it reuses one. A missing or damaged entry, or one whose output is gone or
-// altered, is not extracted: the next extract derives it.
-func lookup(store *jobs.Reader, key resolver.Key) Mark {
-	m, err := store.Verify(key)
+// altered, is not extracted: the next extract derives it. An entry the cache
+// could not read is unknown, and unread says so, since the cache is then a
+// dependency that failed.
+func lookup(store *jobs.Reader, key resolver.Key) (m Mark, unread bool) {
+	got, err := store.Verify(key)
 	switch {
 	// A damaged entry first: an output that is gone is damaged and not there.
 	case errors.Is(err, jobs.ErrDamaged):
-		return Mark{State: No, Reason: "the cache entry is damaged; extract derives it again", RetryMayHelp: true}
+		return Mark{State: No, Reason: "the cache entry is damaged; extract derives it again", RetryMayHelp: true}, false
 	case errors.Is(err, fs.ErrNotExist):
-		return Mark{State: No, RetryMayHelp: true}
+		return Mark{State: No, RetryMayHelp: true}, false
 	case err != nil:
-		return Mark{State: Unknown, Reason: "cache: " + err.Error()}
-	case m.Result == extract.StatusOK:
-		return Mark{State: Yes}
+		return Mark{State: Unknown, Reason: "cache: " + err.Error()}, true
+	case got.Result == extract.StatusOK:
+		return Mark{State: Yes}, false
 	}
-	return Mark{State: Failed, Reason: m.Reason, RetryMayHelp: m.Retryable}
+	return Mark{State: Failed, Reason: got.Reason, RetryMayHelp: got.Retryable}, false
 }
 
 // onAnam reports whether a kind of file is named by a fact type on Anam: a

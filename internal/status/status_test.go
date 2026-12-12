@@ -365,6 +365,36 @@ func TestStatusChecksTheCachedOutput(t *testing.T) {
 	}
 }
 
+// A manifest the cache cannot read leaves the log unknown, and status says a
+// dependency failed: exit 3, not ok.
+func TestStatusWithAnUnreadableManifest(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	dir, err := extract.KeyFor(extract.RadioJob, sum(radio), "").Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(w.cfg.CacheDir, dir, "manifest.json")
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(manifest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := w.status(Options{})
+	if f := file(t, r, "RadioLogs/Model-2026-01-02-100000.csv"); f.Extracted.State != Unknown || !strings.HasPrefix(f.Extracted.Reason, "cache: ") {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	if r.ExitCode() != 3 || r.OK {
+		t.Fatalf("exit %d, ok %v", r.ExitCode(), r.OK)
+	}
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Yes || f.Anam.State != Yes {
+		t.Fatalf("%+v", f)
+	}
+}
+
 // An empty cache directory is an empty cache, and status leaves it as it was:
 // it writes no marker, so looking never claims a directory for cache prune.
 func TestStatusLeavesAnEmptyCacheAlone(t *testing.T) {
