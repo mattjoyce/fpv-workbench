@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -139,7 +140,7 @@ func CheckLocal(path string) error { return checkLocalDir(path, dirKind) }
 func checkLocalDir(path string, kindOf func(dir string) (string, error)) error {
 	dir := filepath.Clean(path)
 	for {
-		if _, err := os.Stat(dir); err == nil { //nolint:gosec // The machine config selects the cache root.
+		if _, err := os.Stat(dir); err == nil { //nolint:gosec,nolintlint // The machine config selects the cache root.
 			break
 		}
 		parent := filepath.Dir(dir)
@@ -165,8 +166,11 @@ func dirKind(dir string) (string, error) {
 	return kind, errors.Join(err, f.Close())
 }
 
+// remoteKinds are the filesystems that live on another machine.
+var remoteKinds = []string{"nfs", "smbfs", "cifs", "afpfs", "9p", "ceph", "afs", "remote"}
+
 func checkLocal(path, kind string) error {
-	if strings.Contains(kind, "fuse") || kind == "nfs" || kind == "smbfs" || kind == "cifs" || kind == "afpfs" || kind == "remote" {
+	if strings.Contains(kind, "fuse") || slices.Contains(remoteKinds, kind) {
 		return fmt.Errorf("cache %q requires local disk, found %s", path, kind)
 	}
 	return nil

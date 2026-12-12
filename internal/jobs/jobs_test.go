@@ -686,3 +686,17 @@ func TestCloseAbandonsACallbackThatIgnoresItsContext(t *testing.T) {
 		t.Fatalf("the slot stayed taken: %+v", m)
 	}
 }
+
+func TestRemoteKindsAreRefused(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"9p", "ceph", "afs"} {
+		if err := checkLocal("/cache", kind); err == nil {
+			t.Error(kind, "was accepted")
+		}
+	}
+	for _, kind := range []string{"apfs", "ext4", "unknown (magic 0x12345678)"} {
+		if err := checkLocal("/cache", kind); err != nil {
+			t.Error(kind, err)
+		}
+	}
+}
