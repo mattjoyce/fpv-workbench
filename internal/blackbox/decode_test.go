@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,32 @@ func TestDecodeComparesRowsWithTheDecodersFrameCount(t *testing.T) {
 	f, err := Decode(t.Context(), tool, workDir(t))
 	if err != nil || len(f.Logs) != 2 || len(f.Logs[0].Notes) != 0 || len(f.Logs[1].Notes) != 1 || !strings.Contains(f.Logs[1].Notes[0], "no frame count") {
 		t.Fatalf("%v %+v", err, f.Logs)
+	}
+}
+
+func TestASkippedRowStillCountsAsAFrameTheDecoderWrote(t *testing.T) {
+	t.Parallel()
+	// The decoder counts 5 frames and writes 5 rows, one of them with a time the
+	// parser cannot read, so 4 are kept and the file is whole.
+	bad := okLog(5)
+	bad.CSV = strings.Replace(bad.CSV, "1010000", "10x0000", 1)
+	if bad.CSV == okLog(5).CSV {
+		t.Fatal("the time cell was not spoiled")
+	}
+	tool := fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{bad}})
+	f, err := Decode(t.Context(), tool, workDir(t))
+	if err != nil {
+		t.Fatalf("one bad time cell failed the file: %v", err)
+	}
+	if l := f.Logs[0]; l.Rows != 4 || !slices.Contains(l.Notes, "1 rows skipped because their time could not be read") {
+		t.Fatalf("rows %d, notes %v", l.Rows, l.Notes)
+	}
+	// A real shortfall is still caught when a row is skipped too: the decoder
+	// counted 6 frames and wrote 5 rows.
+	bad.Frames = 6
+	tool = fakedecoder.New(t, fakedecoder.Options{Logs: []fakedecoder.Log{bad}})
+	if _, err := Decode(t.Context(), tool, workDir(t)); err == nil || !strings.Contains(err.Error(), "log 1 has 5 rows and the decoder counted 6 frames") {
+		t.Fatalf("a short CSV passed: %v", err)
 	}
 }
 

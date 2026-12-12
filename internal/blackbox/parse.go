@@ -143,9 +143,18 @@ func parseHeaders(r io.Reader) (headerInfo, error) {
 // with the mode table for the log's firmware. A firmware without a table gets no
 // flight_mode column and a note, and the raw labels stay in flags_raw.
 func Parse(d Decoded) (traces.Log, error) {
+	log, _, err := parseCounted(d)
+	return log, err
+}
+
+// parseCounted is Parse that also returns the rows the decoder wrote: those kept and
+// those skipped, as unreadable, cut or without a time. The decoder writes one
+// row for each frame it counts, so it is this total, and not the rows kept,
+// that must equal its count.
+func parseCounted(d Decoded) (traces.Log, int, error) {
 	hdr, err := parseHeaders(d.Headers)
 	if err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	cr := csv.NewReader(bufio.NewReaderSize(d.CSV, 1<<16))
 	cr.FieldsPerRecord = -1
@@ -156,30 +165,30 @@ func Parse(d Decoded) (traces.Log, error) {
 	if errors.Is(err, io.EOF) {
 		// The decoder starts a CSV with its header line. A file without one is a
 		// log whose own header was cut, so there is nothing to read from it.
-		return unreadable(d.Index, hdr.info, "the decoder wrote an empty CSV, so the log has no rows"), nil
+		return unreadable(d.Index, hdr.info, "the decoder wrote an empty CSV, so the log has no rows"), 0, nil
 	}
 	if err != nil {
-		return traces.Log{}, badLog{fmt.Errorf("decoded csv header: %w", err)}
+		return traces.Log{}, 0, badLog{fmt.Errorf("decoded csv header: %w", err)}
 	}
 	p, err := newParser(head)
 	if err != nil {
-		return traces.Log{}, badLog{err}
+		return traces.Log{}, 0, badLog{err}
 	}
 	if err = p.readRows(cr); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	log := p.log(d.Index, hdr.info)
 	if d.Events != nil {
 		clean, err := cleanEnd(d.Events)
 		if err != nil {
-			return traces.Log{}, err
+			return traces.Log{}, 0, err
 		}
 		log.Info["clean_end"] = strconv.FormatBool(clean)
 	}
 	if p.flags >= 0 {
 		addModes(&log, hdr.firmware, p.flags)
 	}
-	return log, nil
+	return log, log.Rows + p.skipped + p.noClock, nil
 }
 
 // parser holds the columns being filled from a decoder CSV.

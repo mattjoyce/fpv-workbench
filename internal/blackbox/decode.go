@@ -87,27 +87,30 @@ func Decode(ctx context.Context, tool, workDir string) (traces.File, error) {
 		}
 		return traces.File{}, fmt.Errorf("blackbox_decode failed: %w: %s", err, log.String())
 	}
-	logs, err := readOutputs(out)
+	logs, written, err := readOutputs(out)
 	if err != nil {
 		return traces.File{}, err
 	}
 	if len(logs) == 0 {
 		return traces.File{}, fmt.Errorf("blackbox_decode wrote no logs: %s", log.String())
 	}
-	if err := checkFrames(logs, log.frames); err != nil {
+	if err := checkFrames(logs, written, log.frames); err != nil {
 		return traces.File{}, err
 	}
 	return traces.File{Schema: traces.Schema, Kind: traces.KindBlackbox, Logs: logs}, nil
 }
 
-// checkFrames compares each log's rows with the frame count the decoder printed
-// for it. The decoder writes one CSV row for every valid main frame and counts the
-// same frames in its summary, so the two agree on every log of the 12-12 set. A
-// short CSV means the decoder could not finish writing, for instance on a full
-// disk, since it does not check its writes and still exits 0. That is the
-// environment's doing, so the error is transient and nothing is stored as ok.
-// A log the decoder printed no count for is kept with a note.
-func checkFrames(logs []traces.Log, frames map[int]int) error {
+// checkFrames compares the rows the decoder wrote for each log with the frame
+// count it printed for it. The decoder writes one CSV row for every valid main
+// frame and counts the same frames in its summary, so the two agree on every log
+// of the 12-12 set. The rows written are the ones kept and the ones the parser
+// skipped, since a row skipped for a bad cell was still written; comparing the
+// kept rows alone would fail a whole file for one bad cell, and fail it again on
+// every retry. A short CSV means the decoder could not finish writing, for
+// instance on a full disk, since it does not check its writes and still exits
+// 0. That is the environment's doing, so the error is transient and nothing is
+// stored as ok. A log the decoder printed no count for is kept with a note.
+func checkFrames(logs []traces.Log, written, frames map[int]int) error {
 	var short []string
 	for i := range logs {
 		l := &logs[i]
@@ -117,8 +120,8 @@ func checkFrames(logs []traces.Log, frames map[int]int) error {
 			// The decoder prints a count only for a log it parsed.
 		case !ok:
 			l.Notes = append(l.Notes, "the decoder printed no frame count for this log, so its rows are not checked")
-		case want != l.Rows:
-			short = append(short, fmt.Sprintf("log %d has %d rows and the decoder counted %d frames", l.Index, l.Rows, want))
+		case want != written[l.Index]:
+			short = append(short, fmt.Sprintf("log %d has %d rows and the decoder counted %d frames", l.Index, written[l.Index], want))
 		}
 	}
 	if len(short) > 0 {
@@ -129,38 +132,42 @@ func checkFrames(logs []traces.Log, frames map[int]int) error {
 
 var csvName = regexp.MustCompile(`^log\.(\d+)\.csv$`)
 
-func readOutputs(dir string) ([]traces.Log, error) {
+// readOutputs reads every log the decoder wrote, and the rows it wrote for each,
+// kept or skipped, by log index.
+func readOutputs(dir string) ([]traces.Log, map[int]int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var indexes []int
 	for _, e := range entries {
 		if m := csvName.FindStringSubmatch(e.Name()); m != nil {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			indexes = append(indexes, n)
 		}
 	}
 	slices.Sort(indexes)
 	logs := make([]traces.Log, 0, len(indexes))
+	written := make(map[int]int, len(indexes))
 	for _, n := range indexes {
-		l, err := readLog(dir, n)
+		l, rows, err := readLog(dir, n)
 		var bad badLog
 		if errors.As(err, &bad) {
 			// One log the decoder could not read does not cost the others.
-			l = unreadable(n, nil, "the log could not be read: "+bad.Error())
+			l, rows = unreadable(n, nil, "the log could not be read: "+bad.Error()), 0
 		} else if err != nil {
-			return nil, fmt.Errorf("log %d: %w", n, err)
+			return nil, nil, fmt.Errorf("log %d: %w", n, err)
 		}
 		logs = append(logs, l)
+		written[n] = rows
 	}
-	return logs, nil
+	return logs, written, nil
 }
 
-func readLog(dir string, n int) (log traces.Log, err error) {
+func readLog(dir string, n int) (log traces.Log, written int, err error) {
 	stem := filepath.Join(dir, fmt.Sprintf("log.%02d", n))
 	var closers []io.Closer
 	defer func() {
@@ -181,18 +188,18 @@ func readLog(dir string, n int) (log traces.Log, err error) {
 	}
 	d := Decoded{Index: n}
 	if d.CSV, err = open(stem+".csv", true); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	if err = endsInNewline(d.CSV.(*os.File)); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	if d.Headers, err = open(stem+".headers.csv", false); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
 	if d.Events, err = open(stem+".event", false); err != nil {
-		return traces.Log{}, err
+		return traces.Log{}, 0, err
 	}
-	return Parse(d)
+	return parseCounted(d)
 }
 
 // endsInNewline refuses a CSV whose last row is cut. The decoder ends every row
