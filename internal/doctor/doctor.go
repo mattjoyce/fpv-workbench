@@ -42,6 +42,9 @@ type Check struct {
 	Detail string `json:"detail"`
 	// Version is a tool's or the daemon's version, when the probe learned it.
 	Version string `json:"version,omitempty"`
+	// Skipped marks a check that was not run, so its state is unknown. Detail
+	// says why.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // Report is the one document doctor writes.
@@ -85,20 +88,41 @@ func Run(ctx context.Context, path string, flags map[string]string, opt Options)
 	if opt.MinFree == 0 {
 		opt.MinFree = 1 << 30
 	}
-	r := Report{Schema: ReportSchema, Version: opt.Version}
 	cfg, err := config.Load(path, flags)
+	return report(ctx, path, cfg, err, opt)
+}
+
+// cacheRows are the checks the cache probe fills.
+var cacheRows = []string{"cache_dir", "cache_space", "heavy_slot"}
+
+// report probes what a loaded config names. A config whose only problem is a
+// silent data root still names Anam and the tools, so those are probed too. Its
+// cache was not proved to lie outside the data root, and the error carries no
+// cache path, so the cache rows are skipped: their checks write into the cache.
+func report(ctx context.Context, path string, cfg config.Config, err error, opt Options) Report {
+	r := Report{Schema: ReportSchema, Version: opt.Version}
 	r.Checks = append(r.Checks, row("config", path, err))
-	// A config whose only problem is a silent data root still names Anam, the
-	// tools and the cache, so those are probed too.
-	silentRoot := errors.Is(err, config.ErrNotAnswering) && cfg.DataRoot != ""
-	if err != nil && !silentRoot {
+	var unproven *config.UnprovenCacheError
+	var ps []probe
+	switch {
+	case err == nil:
+		ps = probes(cfg.Dependencies(), opt)
+		ps = append(ps, probe{"cache", cacheRows, func(context.Context) []Check { return cache(cfg.CacheDir, opt.MinFree) }})
+	case errors.As(err, &unproven):
+		ps = probes(unproven.Dependencies, opt)
+	default:
 		r.Error, r.code = err.Error(), 2
 		if errors.Is(err, config.ErrNotAnswering) {
 			r.code = 3
 		}
 		return r
 	}
-	r.Checks = append(r.Checks, runAll(ctx, probes(cfg, opt), opt.Deadline)...)
+	r.Checks = append(r.Checks, runAll(ctx, ps, opt.Deadline)...)
+	if unproven != nil {
+		for _, name := range cacheRows {
+			r.Checks = append(r.Checks, Check{Name: name, Skipped: true, Detail: "unknown, not checked: the data root did not answer, so the cache could not be proved to lie outside it"})
+		}
+	}
 	r.OK = true
 	for _, c := range r.Checks {
 		if !c.OK {
@@ -108,18 +132,17 @@ func Run(ctx context.Context, path string, flags map[string]string, opt Options)
 	return r
 }
 
-func probes(cfg config.Config, opt Options) []probe {
+func probes(dep config.Dependencies, opt Options) []probe {
 	tool := func(name, path string) probe {
 		return probe{name, []string{name}, func(ctx context.Context) []Check { return []Check{toolVersion(ctx, name, path)} }}
 	}
 	return []probe{
-		{"data root", []string{"data_root"}, func(context.Context) []Check { return []Check{dataRoot(cfg.DataRoot)} }},
-		{"token file", []string{"token_file"}, func(context.Context) []Check { return []Check{tokenFile(cfg.TokenFile)} }},
-		{"anam", []string{"anam"}, func(ctx context.Context) []Check { return []Check{anamDaemon(ctx, cfg, opt.Deadline)} }},
-		tool("ffmpeg", cfg.FFmpeg),
-		tool("ffprobe", cfg.FFprobe),
-		{"blackbox_decode", []string{"blackbox_decode"}, func(ctx context.Context) []Check { return []Check{decoder(ctx, cfg.BlackboxDecode)} }},
-		{"cache", []string{"cache_dir", "cache_space", "heavy_slot"}, func(context.Context) []Check { return cache(cfg.CacheDir, opt.MinFree) }},
+		{"data root", []string{"data_root"}, func(context.Context) []Check { return []Check{dataRoot(dep.DataRoot)} }},
+		{"token file", []string{"token_file"}, func(context.Context) []Check { return []Check{tokenFile(dep.TokenFile)} }},
+		{"anam", []string{"anam"}, func(ctx context.Context) []Check { return []Check{anamDaemon(ctx, dep, opt.Deadline)} }},
+		tool("ffmpeg", dep.FFmpeg),
+		tool("ffprobe", dep.FFprobe),
+		{"blackbox_decode", []string{"blackbox_decode"}, func(ctx context.Context) []Check { return []Check{decoder(ctx, dep.BlackboxDecode)} }},
 	}
 }
 
@@ -208,7 +231,7 @@ func tokenFile(path string) Check {
 // anamDaemon asks /healthz, then /v1/status with the reader token, and checks
 // the daemon holds the workbench's subject. The token file is named by its base
 // name and never printed.
-func anamDaemon(ctx context.Context, cfg config.Config, d time.Duration) Check {
+func anamDaemon(ctx context.Context, cfg config.Dependencies, d time.Duration) Check {
 	const name = "anam"
 	c, err := anam.New(cfg.AnamURL, cfg.TokenFile, d)
 	if err != nil {
@@ -387,7 +410,10 @@ func (r Report) Write(w io.Writer, asJSON bool) error {
 	}
 	for _, c := range r.Checks {
 		status := "PASS"
-		if !c.OK {
+		switch {
+		case c.Skipped:
+			status = "SKIP"
+		case !c.OK:
 			status = "FAIL"
 		}
 		if _, err := fmt.Fprintf(w, "%s  %-15s  %s\n", status, c.Name, c.Detail); err != nil {

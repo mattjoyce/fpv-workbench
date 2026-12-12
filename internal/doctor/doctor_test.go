@@ -5,7 +5,9 @@ package doctor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -303,6 +305,43 @@ func TestDoctorConfigThatDoesNotLoad(t *testing.T) {
 	r := m.run(Options{})
 	if r.ExitCode() != 2 || r.Error == "" || len(r.Checks) != 1 || r.Checks[0].OK {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
+// When the data root goes silent while Load proves the cache lies outside it,
+// the cache is never touched: its rows are skipped, and Anam and the tools are
+// still probed.
+func TestDoctorSkipsAnUnprovenCache(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	f := m.flags
+	unproven := &config.UnprovenCacheError{
+		Dependencies: config.Dependencies{DataRoot: f["data_root"], AnamURL: f["anam_url"], TokenFile: f["token_file"], BlackboxDecode: f["blackbox_decode"], FFmpeg: f["ffmpeg"], FFprobe: f["ffprobe"]},
+		Err:          fmt.Errorf("data root %w after 3s", config.ErrNotAnswering),
+	}
+	r := report(context.Background(), "config.yaml", config.Config{}, unproven, Options{Version: "test", Deadline: 30 * time.Second, MinFree: 1})
+	if _, err := os.Stat(f["cache_dir"]); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("doctor touched an unproven cache: %v", err)
+	}
+	for _, name := range cacheRows {
+		if c := check(t, r, name); c.OK || !c.Skipped || !strings.HasPrefix(c.Detail, "unknown, not checked") {
+			t.Fatal(c)
+		}
+	}
+	for _, name := range []string{"anam", "ffmpeg", "ffprobe", "blackbox_decode", "token_file", "data_root"} {
+		if c := check(t, r, name); !c.OK {
+			t.Fatal(c)
+		}
+	}
+	if c := check(t, r, "config"); c.OK || !strings.Contains(c.Detail, "not answering") {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 || r.OK || len(r.Checks) != 10 {
+		t.Fatalf("exit %d, %d checks", r.ExitCode(), len(r.Checks))
+	}
+	var b strings.Builder
+	if err := r.Write(&b, false); err != nil || !strings.Contains(b.String(), "SKIP  heavy_slot") {
+		t.Fatal(b.String(), err)
 	}
 }
 

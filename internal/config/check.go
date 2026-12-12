@@ -88,6 +88,11 @@ func result(name, success string, err error) Item {
 func Check(path string, flags map[string]string, version string) Report {
 	c, err := Load(path, flags)
 	r := Report{Schema: ReportSchema, Version: version, Settings: c.Settings(), Checks: []Item{result("config", path, err)}}
+	tools := c.Dependencies()
+	var unproven *UnprovenCacheError
+	if errors.As(err, &unproven) {
+		r.Settings, tools = unproven.Settings, unproven.Dependencies
+	}
 	if r.Settings == nil {
 		r.Settings = []Setting{}
 	}
@@ -105,7 +110,7 @@ func Check(path string, flags map[string]string, version string) Report {
 		}
 		r.Checks = append(r.Checks, probe(key, c))
 	}
-	for _, tool := range []struct{ name, path string }{{"ffmpeg", c.FFmpeg}, {"ffprobe", c.FFprobe}, {"blackbox_decode", c.BlackboxDecode}} {
+	for _, tool := range []struct{ name, path string }{{"ffmpeg", tools.FFmpeg}, {"ffprobe", tools.FFprobe}, {"blackbox_decode", tools.BlackboxDecode}} {
 		if tool.path == "" { // the config did not load: look for the default name
 			tool.path = tool.name
 		}

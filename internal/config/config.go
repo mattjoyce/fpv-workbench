@@ -76,12 +76,47 @@ var secretRedactor = ashlar.CombineRedactors(ashlar.DefaultRedactor(), ashlar.Re
 	return ptr == "/anam_url"
 }))
 
+// Dependencies are the settings that name what the workbench reads and runs,
+// other than the cache: the data root, Anam and its token, and the tools. File
+// paths are absolute.
+type Dependencies struct {
+	DataRoot       string
+	AnamURL        string
+	TokenFile      string
+	BlackboxDecode string
+	FFmpeg         string
+	FFprobe        string
+}
+
+// Dependencies returns the settings that do not name the cache.
+func (c Config) Dependencies() Dependencies {
+	return Dependencies{c.DataRoot, c.AnamURL, c.TokenFile, c.BlackboxDecode, c.FFmpeg, c.FFprobe}
+}
+
+// UnprovenCacheError is Load's error when every setting is valid but the data
+// root did not answer while the cache was being proved to lie outside it. It
+// matches ErrNotAnswering. It carries the settings that can still be probed and
+// no cache path, so a caller cannot reach the cache, which might be inside the
+// evidence, without the proof.
+type UnprovenCacheError struct {
+	// Dependencies are the valid settings other than the cache.
+	Dependencies Dependencies
+	// Settings lists every effective value with its source, for a report.
+	Settings []Setting
+	// Err says what did not answer.
+	Err error
+}
+
+func (e *UnprovenCacheError) Error() string { return e.Err.Error() }
+
+func (e *UnprovenCacheError) Unwrap() error { return e.Err }
+
 // Load reads the machine config at path, layers environment settings and the
 // flags (keyed by setting name) over it, validates the result and returns typed
 // values. A relative file path written in the config file is relative to that
 // file's directory. A relative path from an environment variable or a flag is
-// relative to the working directory. When the data root does not answer, the
-// error matches ErrNotAnswering and the typed settings come back beside it.
+// relative to the working directory. On any error the Config is zero. When the
+// data root does not answer, the error is an *UnprovenCacheError.
 func Load(path string, flags map[string]string) (Config, error) {
 	path, err := yamlconfig.ExpandPath(path)
 	if err != nil {
@@ -123,10 +158,10 @@ func Load(path string, flags map[string]string) (Config, error) {
 	// resolves into the data root: through a symlink, or by letter case.
 	if _, err := bounded("data root", func() (struct{}, error) { return struct{}{}, cacheInData(c.CacheDir, c.DataRoot) }); err != nil {
 		if errors.Is(err, ErrNotAnswering) {
-			// The settings are valid and only the data root is silent. They come
-			// back with the error, so doctor can still probe Anam, the tools and
-			// the cache. Every other caller stops on the error.
-			return c, err
+			// The settings are valid and only the data root is silent. All but the
+			// cache come back in the error, so doctor can still probe Anam and the
+			// tools. Every other caller stops on the error.
+			return Config{}, &UnprovenCacheError{Dependencies: c.Dependencies(), Settings: c.Settings(), Err: err}
 		}
 		return Config{}, err
 	}

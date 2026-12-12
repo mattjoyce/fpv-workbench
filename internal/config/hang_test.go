@@ -109,12 +109,21 @@ func TestHungDataRootDoesNotHangLoad(t *testing.T) {
 	if !errors.Is(got.err, ErrNotAnswering) {
 		t.Fatal(got.err)
 	}
-	// The settings come back beside the error, so doctor can probe the rest.
-	if got.c.DataRoot != filepath.Join(dir, "data") || got.c.CacheDir != filepath.Join(dir, "cache") || got.c.AnamURL != "http://localhost" {
-		t.Fatalf("%+v", got.c)
+	// No caller gets a cache path that was not proved to lie outside the data
+	// root. The other settings come back in the error, so doctor can probe them.
+	if got.c.CacheDir != "" || got.c.DataRoot != "" {
+		t.Fatalf("Load returned a config beside the error: %+v", got.c)
 	}
-	if r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") }); r.ExitCode() != 3 {
-		t.Fatalf("exit %d", r.ExitCode())
+	var unproven *UnprovenCacheError
+	if !errors.As(got.err, &unproven) {
+		t.Fatalf("%T %v", got.err, got.err)
+	}
+	if d := unproven.Dependencies; d.DataRoot != filepath.Join(dir, "data") || d.AnamURL != "http://localhost" || d.FFmpeg != "ffmpeg" {
+		t.Fatalf("%+v", d)
+	}
+	r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") })
+	if r.ExitCode() != 3 || len(r.Settings) != len(Keys()) {
+		t.Fatalf("exit %d, settings %+v", r.ExitCode(), r.Settings)
 	}
 }
 
