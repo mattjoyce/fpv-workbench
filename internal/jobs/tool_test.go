@@ -81,7 +81,7 @@ func TestStuckOutputIsNotWedged(t *testing.T) {
 	if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("marker written: %v", err)
 	}
-	if err := s.Prune(time.Time{}); err != nil {
+	if _, err := s.Prune(time.Time{}); err != nil {
 		t.Fatalf("the next job is refused: %v", err)
 	}
 }
@@ -145,7 +145,7 @@ func TestSurvivingToolWedgesUntilItIsGone(t *testing.T) {
 	if _, err := s.Lookup(j.Key); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a wedge stored a result for the input: %v", err)
 	}
-	for name, err := range map[string]error{"prune": s.Prune(time.Time{}), "slot": func() error { _, err := s.slot(); return err }()} {
+	for name, err := range map[string]error{"prune": func() error { _, err := s.Prune(time.Time{}); return err }(), "slot": func() error { _, err := s.slot(); return err }()} {
 		if !errors.Is(err, ErrWedged) {
 			t.Errorf("%s while the tool lives: %v", name, err)
 		}
@@ -167,7 +167,7 @@ func TestSurvivingToolWedgesUntilItIsGone(t *testing.T) {
 		t.Fatalf("still wedged after the group is gone: %q", reason)
 	}
 	s.env.kill = nil
-	if err := s.Prune(time.Time{}); err != nil {
+	if _, err := s.Prune(time.Time{}); err != nil {
 		t.Fatalf("slot did not recover: %v", err)
 	}
 	if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
@@ -203,7 +203,7 @@ func TestStaleMarkersClear(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The group is not ours, so only the live leader case can look alive.
-		if err := s.Prune(time.Time{}); err != nil {
+		if _, err := s.Prune(time.Time{}); err != nil {
 			t.Errorf("%s: slot refused: %v", name, err)
 		}
 		if _, err := s.root.Stat(wedgeFile); !errors.Is(err, fs.ErrNotExist) {
@@ -215,7 +215,7 @@ func TestStaleMarkersClear(t *testing.T) {
 	if err := s.root.WriteFile(wedgeFile, []byte(live), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Prune(time.Time{}); !errors.Is(err, ErrWedged) {
+	if _, err := s.Prune(time.Time{}); !errors.Is(err, ErrWedged) {
 		t.Fatalf("a live group did not refuse: %v", err)
 	}
 }

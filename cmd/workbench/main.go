@@ -69,7 +69,7 @@ const usage = `usage: workbench <command>
   version                  print the version
   config check [--json]    check the machine config and its dependencies
   cache show [--json]      show the size, entries and failures of the cache
-  cache prune              remove cache entries (--all or --older-than)
+  cache prune              remove cache entries (--all or --older-than), JSON report on stdout
   extract <session>        decode blackbox logs and parse radio logs into the cache
                            (JSON report on stdout, --retry reruns cached failures)
 

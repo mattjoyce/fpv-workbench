@@ -109,14 +109,14 @@ func TestPublishFailureRetryAndPrune(t *testing.T) {
 	if err = s.root.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Prune(time.Now().Add(-time.Hour)); err != nil {
+	if _, err = s.Prune(time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	r, err = s.Show()
 	if err != nil || r.Entries != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if err = s.Prune(time.Time{}); err != nil {
+	if _, err = s.Prune(time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	r, err = s.Show()
@@ -216,7 +216,7 @@ func TestSlotAcrossProcesses(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		if err = s.Prune(time.Time{}); !errors.Is(err, ErrBusy) {
+		if _, err = s.Prune(time.Time{}); !errors.Is(err, ErrBusy) {
 			t.Fatal(err)
 		}
 		if _, err = s.slot(); !errors.Is(err, ErrBusy) {
@@ -587,7 +587,7 @@ func TestPruneOnlyTouchesAMarkedCache(t *testing.T) {
 	if err = s.root.Remove(markerName); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
+	if _, err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
 		t.Fatalf("prune ran without a marker: %v", err)
 	}
 	if _, err = os.Stat(entry); err != nil {
@@ -596,7 +596,7 @@ func TestPruneOnlyTouchesAMarkedCache(t *testing.T) {
 	if err = s.root.WriteFile(markerName, []byte("fpv-workbench cache layout 9\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
+	if _, err = s.Prune(time.Time{}); !errors.Is(err, ErrNotCache) {
 		t.Fatalf("prune ran on another layout: %v", err)
 	}
 	if err = s.Close(); err != nil {

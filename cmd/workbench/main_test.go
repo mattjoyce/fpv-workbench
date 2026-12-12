@@ -52,6 +52,8 @@ func TestExitCodes(t *testing.T) {
 		{wrapped, 3},
 		{jobs.ErrBusy, 3},
 		{jobs.ErrWedged, 3},
+		{jobs.ErrDown, 3},
+		{fmt.Errorf("extract: %w", jobs.ErrDown), 3},
 	} {
 		if got := exitCode(tc.err); got != tc.want {
 			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)
