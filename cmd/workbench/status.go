@@ -63,7 +63,7 @@ func statusReport(ctx context.Context, path, name string) status.Report {
 	cfg, err := config.Load(path, nil)
 	if err != nil {
 		code := exitUsage
-		if errors.Is(err, config.ErrNotAnswering) {
+		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, config.ErrCacheUnproven) {
 			code = exitDependency
 		}
 		return status.ErrorReport(resolveVersion(), extract.SessionName(name), err, code)

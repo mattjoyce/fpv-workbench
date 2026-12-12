@@ -58,7 +58,7 @@ func exitCode(err error) int {
 		return 0
 	case errors.As(err, &coded):
 		return coded.code
-	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
 	}
 	return exitUsage

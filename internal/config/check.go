@@ -99,7 +99,7 @@ func Check(path string, flags map[string]string, version string) Report {
 	if err != nil {
 		r.Error = err.Error()
 		r.code = 2
-		if errors.Is(err, ErrNotAnswering) {
+		if errors.Is(err, ErrNotAnswering) || errors.Is(err, ErrCacheUnproven) {
 			r.code = 3
 		}
 	}

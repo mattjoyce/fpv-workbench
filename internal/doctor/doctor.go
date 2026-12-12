@@ -96,9 +96,10 @@ func Run(ctx context.Context, path string, flags map[string]string, opt Options)
 var cacheRows = []string{"cache_dir", "cache_space", "heavy_slot"}
 
 // report probes what a loaded config names. A config whose only problem is a
-// silent data root still names Anam and the tools, so those are probed too. Its
-// cache was not proved to lie outside the data root, and the error carries no
-// cache path, so the cache rows are skipped: their checks write into the cache.
+// cache not proved to lie outside the data root (the data root silent, or a
+// call that compares them failed) still names Anam and the tools, so those are
+// probed too. The error carries no cache path, so the cache rows are skipped:
+// their checks write into the cache.
 func report(ctx context.Context, path string, cfg config.Config, err error, opt Options) Report {
 	r := Report{Schema: ReportSchema, Version: opt.Version}
 	r.Checks = append(r.Checks, row("config", path, err))
@@ -120,7 +121,7 @@ func report(ctx context.Context, path string, cfg config.Config, err error, opt 
 	r.Checks = append(r.Checks, runAll(ctx, ps, opt.Deadline)...)
 	if unproven != nil {
 		for _, name := range cacheRows {
-			r.Checks = append(r.Checks, Check{Name: name, Skipped: true, Detail: "unknown, not checked: the data root did not answer, so the cache could not be proved to lie outside it"})
+			r.Checks = append(r.Checks, Check{Name: name, Skipped: true, Detail: "unknown, not checked: the cache could not be proved to lie outside the data root"})
 		}
 	}
 	r.OK = true

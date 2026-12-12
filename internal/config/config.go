@@ -6,10 +6,12 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mattjoyce/ashlar"
@@ -93,30 +95,37 @@ func (c Config) Dependencies() Dependencies {
 	return Dependencies{c.DataRoot, c.AnamURL, c.TokenFile, c.BlackboxDecode, c.FFmpeg, c.FFprobe}
 }
 
-// UnprovenCacheError is Load's error when every setting is valid but the data
-// root did not answer while the cache was being proved to lie outside it. It
-// matches ErrNotAnswering. It carries the settings that can still be probed and
-// no cache path, so a caller cannot reach the cache, which might be inside the
-// evidence, without the proof.
+// ErrCacheUnproven means the cache could not be proved to lie outside the
+// data root: the data root did not answer, or a call that compares them
+// failed. Nothing may be written to the cache then.
+var ErrCacheUnproven = errors.New("cache not proved to lie outside the data root")
+
+// UnprovenCacheError is Load's error when every setting is valid but the cache
+// could not be proved to lie outside the data root, because the data root did
+// not answer or a filesystem call failed while they were compared. It matches
+// ErrCacheUnproven, and ErrNotAnswering when that was the cause. It carries
+// the settings that can still be probed and no cache path, so a caller cannot
+// reach the cache, which might be inside the evidence, without the proof.
 type UnprovenCacheError struct {
 	// Dependencies are the valid settings other than the cache.
 	Dependencies Dependencies
 	// Settings lists every effective value with its source, for a report.
 	Settings []Setting
-	// Err says what did not answer.
+	// Err says what did not answer or what failed.
 	Err error
 }
 
 func (e *UnprovenCacheError) Error() string { return e.Err.Error() }
 
-func (e *UnprovenCacheError) Unwrap() error { return e.Err }
+func (e *UnprovenCacheError) Unwrap() []error { return []error{ErrCacheUnproven, e.Err} }
 
 // Load reads the machine config at path, layers environment settings and the
 // flags (keyed by setting name) over it, validates the result and returns typed
 // values. A relative file path written in the config file is relative to that
 // file's directory. A relative path from an environment variable or a flag is
 // relative to the working directory. On any error the Config is zero. When the
-// data root does not answer, the error is an *UnprovenCacheError.
+// cache cannot be proved to lie outside the data root, the error is an
+// *UnprovenCacheError.
 func Load(path string, flags map[string]string) (Config, error) {
 	path, err := yamlconfig.ExpandPath(path)
 	if err != nil {
@@ -157,8 +166,9 @@ func Load(path string, flags map[string]string) (Config, error) {
 	// Every command loads the config, so every command refuses a cache that only
 	// resolves into the data root: through a symlink, or by letter case.
 	if _, err := bounded("data root", func() (struct{}, error) { return struct{}{}, cacheInData(c.CacheDir, c.DataRoot) }); err != nil {
-		if errors.Is(err, ErrNotAnswering) {
-			// The settings are valid and only the data root is silent. All but the
+		var unknown containmentUnknown
+		if errors.Is(err, ErrNotAnswering) || errors.As(err, &unknown) {
+			// The settings are valid and only the comparison failed. All but the
 			// cache come back in the error, so doctor can still probe Anam and the
 			// tools. Every other caller stops on the error.
 			return Config{}, &UnprovenCacheError{Dependencies: c.Dependencies(), Settings: c.Settings(), Err: err}
@@ -175,22 +185,43 @@ var (
 	openRoot = os.OpenRoot
 )
 
+// containmentUnknown is a filesystem failure while cacheInData compared the
+// cache with the data root. The answer is then unknown, which is not a pass.
+type containmentUnknown struct{ error }
+
+func (e containmentUnknown) Unwrap() error { return e.error }
+
+// absent says a path is not there: it does not exist, or a part of it that
+// should be a directory is not one.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
 // cacheInData refuses a cache directory that is the data root or lies below it,
 // found by file identity and not by spelling. It walks up from the nearest
 // existing ancestor of the cache directory, after symlinks are resolved, and
 // compares each directory with the data root using os.SameFile. That sees a
 // symlink into the data root, and a path that differs from it only in letter
 // case on a case-insensitive disk. It creates nothing. A data root that is not
-// there holds nothing, so there is nothing to be inside.
+// there holds nothing, so there is nothing to be inside. Any other failure of
+// a call it makes, such as EIO, leaves the answer unknown, and it fails closed
+// with a containmentUnknown.
 func cacheInData(cacheDir, dataRoot string) error {
 	root, err := statPath(dataRoot)
-	if err != nil {
-		return nil //nolint:nilerr // The data root check reports a missing root.
+	switch {
+	case absent(err):
+		return nil
+	case err != nil:
+		return containmentUnknown{fmt.Errorf("data root: %w", err)}
 	}
 	dir := filepath.Clean(cacheDir)
 	for {
-		if _, err := statPath(dir); err == nil {
+		_, err := statPath(dir)
+		if err == nil {
 			break
+		}
+		if !absent(err) {
+			return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -198,11 +229,17 @@ func cacheInData(cacheDir, dataRoot string) error {
 		}
 		dir = parent
 	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
 	}
+	dir = real
 	for {
-		if info, err := statPath(dir); err == nil && os.SameFile(info, root) {
+		info, err := statPath(dir)
+		if err != nil {
+			return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
+		}
+		if os.SameFile(info, root) {
 			return fmt.Errorf("cache_dir %s is inside data_root %s (it resolves to %s); the cache is derived and must stay out of the evidence", cacheDir, dataRoot, dir)
 		}
 		parent := filepath.Dir(dir)
