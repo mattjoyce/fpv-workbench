@@ -972,7 +972,7 @@ func (r *releases) release() {
 	}
 }
 
-// Run that ignores its context is abandoned, and the job is settled while Run
+// A Run that ignores its context is abandoned, and the job is settled while Run
 // still runs, so the input it reads must stay until Run returns, however late.
 func TestReleaseWaitsForAnAbandonedRunThatReturnsLate(t *testing.T) {
 	t.Parallel()
