@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,5 +36,88 @@ func TestHungConfigFileIsReportedNotWaitedFor(t *testing.T) {
 	}
 	if _, err := Load(pipe, nil); !errors.Is(err, ErrNotAnswering) {
 		t.Fatal(err)
+	}
+}
+
+// hung, when set, is a channel the data-root calls wait on, as they would wait
+// on a dead mount. The calls are set once, in init, so no test writes a
+// variable that an abandoned goroutine may still read.
+var hung atomic.Pointer[chan struct{}]
+
+func init() {
+	statPath = func(path string) (os.FileInfo, error) {
+		if ch := hung.Load(); ch != nil {
+			<-*ch
+		}
+		return os.Stat(path)
+	}
+	openRoot = func(path string) (*os.Root, error) {
+		if ch := hung.Load(); ch != nil {
+			<-*ch
+		}
+		return os.OpenRoot(path)
+	}
+}
+
+// hangUntilCleanup makes the data-root calls block until the test ends. It
+// changes package state, so a test that uses it is not parallel.
+func hangUntilCleanup(t *testing.T) {
+	t.Helper()
+	shortDeadline(t)
+	release := make(chan struct{})
+	hung.Store(&release)
+	t.Cleanup(func() { hung.Store(nil); close(release) })
+}
+
+// returnsSoon runs fn and fails the test if it does not return in two seconds.
+func returnsSoon[T any](t *testing.T, what string, fn func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- fn() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s did not return while the data root hung", what)
+		panic("unreachable")
+	}
+}
+
+func TestHungDataRootIsReportedNotWaitedFor(t *testing.T) {
+	hangUntilCleanup(t)
+	item := returnsSoon(t, "the data root probe", func() Item { return probe("data_root", Config{DataRoot: "/data"}) })
+	if item.OK || !strings.Contains(item.Detail, "not answering") {
+		t.Fatalf("%+v", item)
+	}
+}
+
+// Load compares the cache with the data root, which touches the share, so it is
+// bounded too, and a share that does not answer is exit code 3.
+func TestHungDataRootDoesNotHangLoad(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("data_root: data\nanam_url: http://localhost\nlisten_address: localhost:8810\ncache_dir: cache\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hangUntilCleanup(t)
+	err := returnsSoon(t, "Load", func() error { _, err := Load(path, nil); return err })
+	if !errors.Is(err, ErrNotAnswering) {
+		t.Fatal(err)
+	}
+	if r := returnsSoon(t, "Check", func() Report { return Check(path, nil, "test") }); r.ExitCode() != 3 {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}
+
+// clearEnv keeps settings from the developer's machine out of the test.
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range Keys() {
+		name := "FPV_WORKBENCH_" + strings.ToUpper(k)
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

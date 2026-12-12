@@ -126,6 +126,13 @@ func Load(path string, flags map[string]string) (Config, error) {
 	return c, nil
 }
 
+// statPath and openRoot are the calls that can hang on a dead mount. They are
+// variables so that a test can make them hang.
+var (
+	statPath = os.Stat
+	openRoot = os.OpenRoot
+)
+
 // cacheInData refuses a cache directory that is the data root or lies below it,
 // found by file identity and not by spelling. It walks up from the nearest
 // existing ancestor of the cache directory, after symlinks are resolved, and
@@ -134,13 +141,13 @@ func Load(path string, flags map[string]string) (Config, error) {
 // case on a case-insensitive disk. It creates nothing. A data root that is not
 // there holds nothing, so there is nothing to be inside.
 func cacheInData(cacheDir, dataRoot string) error {
-	root, err := os.Stat(dataRoot)
+	root, err := statPath(dataRoot)
 	if err != nil {
 		return nil //nolint:nilerr // The data root check reports a missing root.
 	}
 	dir := filepath.Clean(cacheDir)
 	for {
-		if _, err := os.Stat(dir); err == nil {
+		if _, err := statPath(dir); err == nil {
 			break
 		}
 		parent := filepath.Dir(dir)
@@ -153,7 +160,7 @@ func cacheInData(cacheDir, dataRoot string) error {
 		dir = real
 	}
 	for {
-		if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
+		if info, err := statPath(dir); err == nil && os.SameFile(info, root) {
 			return fmt.Errorf("cache_dir %s is inside data_root %s (it resolves to %s); the cache is derived and must stay out of the evidence", cacheDir, dataRoot, dir)
 		}
 		parent := filepath.Dir(dir)

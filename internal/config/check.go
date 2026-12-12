@@ -120,7 +120,7 @@ func probe(key string, c Config) Item {
 	switch key {
 	case "data_root":
 		_, err := bounded("data root", func() (struct{}, error) {
-			dir, err := os.OpenRoot(c.DataRoot)
+			dir, err := openRoot(c.DataRoot)
 			if err == nil {
 				err = dir.Close()
 			}
