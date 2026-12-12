@@ -46,6 +46,21 @@ func TestCoordinatesPattern(t *testing.T) {
 		{`"flat": 12.3456`, ""},             // not a key
 		{`"lat": 123.4567`, ""},             // a latitude past 90
 		{"sha256 48f9da6385668fe92fd4ac33df14dd6c", ""},
+		// Labels where the text has them.
+		{`{"lat":-12.3456,"lon":123.4567}`, "keyed"},                                    // compact JSON
+		{`{"lng":123.4567}`, "keyed"},                                                   // compact JSON, one key
+		{"lat,lon,altitude\n-12.3456,123.4567,234.5678", "column"},                      // a run of three, labelled
+		{"Latitude;Longitude\n-12.3456;123.4567", "column"},                             // another separator
+		{"GPS_Lat(deg)\tGPS_Lon(deg)\n-12.3456\t123.4567", "column"},                    // tabs, and names with units
+		{"time,lat\n1,-12.3456\n2,-12.3457", "column"},                                  // one axis is enough
+		{"vbat,current\n16.8123,12.4567", ""},                                           // a voltage and a current
+		{"t,vbat,cur,rpm\n1,16.8123,12.4567,3", ""},                                     // the same inside a longer row
+		{"Date,Time,GPS,Alt(m)\n2026-01-02,10:00:00.100,-12.34567 123.45678,5", "pair"}, // an EdgeTX GPS cell
+		{"a,b\n1,2\nthe end\n-12.3456 123.4567", "pair"},                                // a line that is not a row ends the table
+		{"16.8123,12.4567", "pair"},                                                     // unlabelled, so it may be a place
+		{"lat,flat\n1,12.3456", ""},                                                     // flat is not a key
+		{"lat,lon\n123.4567,-12.3456", "column"},                                        // the longitude is in range
+		{"lat,n\n123.4567,1", ""},                                                       // a latitude past 90
 		{"2026-12-12T05:37:33.43+11:00", ""},
 	} {
 		hits := Coordinates([]byte(tc.line))
