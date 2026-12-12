@@ -234,7 +234,12 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	if err = s.root.MkdirAll(path, 0700); err != nil {
 		return Manifest{}, err
 	}
-	tmp := filepath.Join(path, ".tmp-"+rand.Text())
+	// This process holds the slot, so a temp file already in the entry is the
+	// leftover of a run that died.
+	if err = s.sweepTemp(path); err != nil {
+		return Manifest{}, err
+	}
+	tmp := filepath.Join(path, tempPrefix+rand.Text())
 	f, err := s.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return Manifest{}, err
@@ -256,6 +261,26 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 		return Manifest{}, errors.Join(runErr, ctx.Err())
 	}
 	return s.settle(j, path, tmp, runErr)
+}
+
+// tempPrefix starts the name of every file a run writes before it is renamed.
+const tempPrefix = ".tmp-"
+
+// sweepTemp removes the temp files a crashed run left in an entry directory.
+// The caller holds the heavy slot, so none of them belongs to a live run.
+func (s *Store) sweepTemp(path string) error {
+	entries, err := fs.ReadDir(s.root.FS(), path)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tempPrefix) {
+			if err = s.root.Remove(filepath.Join(path, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // settle turns a finished run into a published result: the output renamed into

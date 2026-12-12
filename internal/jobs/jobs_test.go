@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -506,5 +507,39 @@ func TestJobMayCloseItsOwnOutput(t *testing.T) {
 	b, err := io.ReadAll(f)
 	if err = errors.Join(err, f.Close()); err != nil || string(b) != "done" {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+// A run that died leaves its temp files in the entry. The next run, which holds
+// the slot, sweeps them, and leaves the published files alone.
+func TestStaleTempFilesAreSwept(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	dir, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.root.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".tmp-crashed", ".tmp-crashed.json"} {
+		if err = s.root.WriteFile(filepath.Join(dir, name), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m := mustRun(t, q, j, false); m.Result != "ok" {
+		t.Fatal(m)
+	}
+	left, err := fs.ReadDir(s.root.FS(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"manifest.json", "output"}) {
+		t.Fatalf("entry holds %v, want only manifest.json and output", names)
 	}
 }
