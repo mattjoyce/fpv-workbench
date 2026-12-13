@@ -3,10 +3,13 @@ package align
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
@@ -285,5 +288,31 @@ func TestAClipWhoseDataDoNotSettleItsClockTakesItFromItsSisters(t *testing.T) {
 	// Clips that disagree about their clock have none in common.
 	if r := sessionRate([][]attempt{fitAll(long, logs), fitAll(clipOf(g1, -t1, RateTrue, 200, 87, nil), logs)}, []video.Series{long, long}); r != 0 {
 		t.Errorf("clips that disagree gave a session rate of %v", r)
+	}
+}
+
+func TestThePlacementCarriesTheMeasuredArmGapAndNotAGuess(t *testing.T) {
+	t.Parallel()
+	l := traces.Log{Index: 1, Info: map[string]string{blackbox.SyncBeepKey: "840000"}, Columns: []traces.Column{column("time_us", "us", traces.I64, []int64{1_003_500, 1_008_500})}}
+	gap := armGap(l)
+	if gap == nil || *gap != 163 {
+		t.Fatalf("gap %v", gap)
+	}
+	if armGap(traces.Log{Columns: l.Columns}) != nil {
+		t.Error("a log with no beep has a gap")
+	}
+	g := synthGyro(t, 40, 91, allAxes)
+	b := logBox("a.bbl", g, logStart, nil)
+	b.box.armGapMs = gap
+	c := clipInput{file: "v.mov", series: clipOf(g, -10, RateTrue, 70, 92, nil)}
+	f := clipFit{offset: -10, overlapS: 40, sigma: 0.001, hasRunnerUp: true, corr: 0.9, runnerUp: 0.3}
+	p := (input{}).clipPlacement(c, b, f, RateTrue, BasisFit)
+	if p.ReferenceArmGapMs == nil || *p.ReferenceArmGapMs != 163 || !slices.ContainsFunc(p.Notes, func(n string) bool { return strings.Contains(n, "163 ms after the arm") }) {
+		t.Errorf("%v %v", p.ReferenceArmGapMs, p.Notes)
+	}
+	b.box.armGapMs = nil
+	p = (input{}).clipPlacement(c, b, f, RateTrue, BasisFit)
+	if p.ReferenceArmGapMs != nil || !slices.ContainsFunc(p.Notes, func(n string) bool { return strings.Contains(n, "arm is not known") }) {
+		t.Errorf("%v %v", p.ReferenceArmGapMs, p.Notes)
 	}
 }

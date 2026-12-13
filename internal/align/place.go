@@ -79,6 +79,10 @@ type box struct {
 	// gyro is the log's turning, for placing a clip, and gyroErr why there is none.
 	gyro    gyro
 	gyroErr error
+	// armGapMs is how long before the log's first frame the flight controller armed,
+	// from the log's sync beep, or nil when the log has none that is a sane distance
+	// before it.
+	armGapMs *int64
 }
 
 type boxKey struct {

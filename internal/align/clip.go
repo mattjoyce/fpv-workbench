@@ -124,6 +124,11 @@ type ClipPlacement struct {
 	Correlation         float64  `json:"correlation"`
 	RunnerUpCorrelation *float64 `json:"runner_up_correlation,omitempty"`
 	ResidualPx          float64  `json:"residual_px"`
+	// ReferenceArmGapMs is how long before the log's first frame the flight
+	// controller armed, from the log's sync beep, and absent when the log has none.
+	// The OSD flight timer counts from the arm, so a reader that anchors on the timer
+	// subtracts it from the log's start.
+	ReferenceArmGapMs *int64 `json:"reference_arm_gap_ms,omitempty"`
 	// ClipRate is how many seconds of the log pass for each second of the clip's
 	// own clock: 1.001 for a recorder that stamps NTSC frames as 60 a second, and
 	// 1 for a true clock. It is a model of the clip, chosen for the clip as a whole,
@@ -468,7 +473,7 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 		ReferenceFile: l.box.file, ReferenceSHA256: l.box.sha, ReferenceLog: l.box.index, RadioFile: l.pl.RadioFile,
 		OffsetMs: off, UncertaintyMs: u, BlockDeviationMs: int64(math.Round(f.blocks * 1000)),
 		StartMs: l.pl.StartMs + off, ReferenceStartMs: l.pl.StartMs, ReferenceOffsetMs: l.pl.OffsetMs, ReferenceMethod: l.pl.Method,
-		ReferenceUncertaintyMs: l.pl.UncertaintyMs, Method: MethodGyroMotion,
+		ReferenceUncertaintyMs: l.pl.UncertaintyMs, ReferenceArmGapMs: l.box.armGapMs, Method: MethodGyroMotion,
 		Correlation: f.corr, ResidualPx: f.residualPx, ClipRate: rate, ClipRateBasis: basis, OverlapS: f.overlapS, Notes: []string{},
 	}
 	p.Start = clock(p.StartMs, in.offset)
@@ -494,7 +499,11 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 	if rate != RateTrue {
 		p.Notes = append(p.Notes, fmt.Sprintf("the clip's clock runs a thousandth slow against the log's (rate %.6f), as a recorder that stamps NTSC frames as 60 a second does, and the offset is at the clip's start", rate))
 	}
-	p.Notes = append(p.Notes, "the offset is the clip's start against the log's first frame, which is about 160 ms after the arm; a reader that anchors on the OSD timer must take the arm from the log's sync beep")
+	if l.box.armGapMs != nil {
+		p.Notes = append(p.Notes, fmt.Sprintf("the offset is the clip's start against the log's first frame, which is %d ms after the arm; a reader that anchors on the OSD timer takes the arm from the log's sync beep", *l.box.armGapMs))
+	} else {
+		p.Notes = append(p.Notes, "the log has no sync beep that is a sane distance before its first frame, so its arm is not known; the OSD timer counts from the arm and not from the first frame")
+	}
 	return p
 }
 

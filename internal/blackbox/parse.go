@@ -185,9 +185,7 @@ func parseCounted(d Decoded) (traces.Log, int, error) {
 			return traces.Log{}, 0, err
 		}
 		log.Info["clean_end"] = strconv.FormatBool(ev.cleanEnd)
-		if ev.syncBeep >= 0 {
-			log.Info[SyncBeepKey] = strconv.FormatInt(ev.syncBeep, 10)
-		}
+		keepSyncBeep(&log, ev)
 	}
 	if p.flags >= 0 {
 		addModes(&log, hdr.firmware, p.flags)
@@ -345,6 +343,32 @@ func inRange(v int64, t traces.Type) bool {
 // frame.
 const SyncBeepKey = "sync_beep_us"
 
+// The window, before the first frame, in which a sync beep is taken for the arm.
+// Betaflight writes the first frame about 160 ms after it arms; an event outside
+// this is not the arm of this log.
+const (
+	minArmGapUs = 50_000
+	maxArmGapUs = 500_000
+)
+
+// keepSyncBeep keeps the arm in the log's info when it is a sane distance before
+// the log's first frame, and says in the notes why it does not when it is not.
+func keepSyncBeep(log *traces.Log, ev events) {
+	tc, ok := log.Column("time_us")
+	switch {
+	case ev.syncBeep < 0:
+		return
+	case !ok || len(tc.Data) == 0:
+		return
+	}
+	gap := tc.Data[0] - ev.syncBeep
+	if gap < minArmGapUs || gap > maxArmGapUs {
+		log.Notes = append(log.Notes, fmt.Sprintf("the Sync beep is %d ms before the first frame, outside %d to %d ms, so it is not kept as the arm", gap/1000, minArmGapUs/1000, maxArmGapUs/1000))
+		return
+	}
+	log.Info[SyncBeepKey] = strconv.FormatInt(ev.syncBeep, 10)
+}
+
 // events is what the .event file says that a reader of the traces needs.
 type events struct {
 	cleanEnd bool
@@ -362,11 +386,12 @@ func readEvents(r io.Reader) (events, error) {
 		case strings.Contains(line, `"Log clean end"`):
 			ev.cleanEnd = true
 		case strings.Contains(line, `"Sync beep"`) && ev.syncBeep < 0:
+			// A line with no time is no arm: a missing time must not read as 0.
 			var e struct {
-				Time int64 `json:"time"`
+				Time *int64 `json:"time"`
 			}
-			if json.Unmarshal([]byte(line), &e) == nil && e.Time >= 0 {
-				ev.syncBeep = e.Time
+			if json.Unmarshal([]byte(line), &e) == nil && e.Time != nil && *e.Time >= 0 {
+				ev.syncBeep = *e.Time
 			}
 		}
 	}

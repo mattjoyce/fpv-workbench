@@ -16,9 +16,11 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
@@ -370,7 +372,7 @@ func (l *loader) read(out loaded) loaded {
 		for _, lg := range f.Logs {
 			g, gerr := newGyro(lg)
 			out.boxes = append(out.boxes, &box{file: ev.Path, sha: out.ev.SHA256, index: lg.Index, digest: contentDigest(lg),
-				log: slim(lg), single: len(f.Logs) == 1, duration: float64(lg.DurationUs) / 1e6, gyro: g, gyroErr: gerr})
+				log: slim(lg), single: len(f.Logs) == 1, duration: float64(lg.DurationUs) / 1e6, gyro: g, gyroErr: gerr, armGapMs: armGap(lg)})
 		}
 	}
 	return out
@@ -549,4 +551,17 @@ func duplicateSources(dups []Duplicate) string {
 		return fmt.Sprintf("%d other files", len(names))
 	}
 	return strings.Join(names, ", ")
+}
+
+// armGap is how long before a log's first frame the flight controller armed, in
+// milliseconds, from the sync beep extract kept in the log's info. It is nil when
+// the log has none.
+func armGap(l traces.Log) *int64 {
+	beep, err := strconv.ParseInt(l.Info[blackbox.SyncBeepKey], 10, 64)
+	tc, ok := l.Column("time_us")
+	if err != nil || !ok || len(tc.Data) == 0 {
+		return nil
+	}
+	gap := (tc.Data[0] - beep) / 1000
+	return &gap
 }

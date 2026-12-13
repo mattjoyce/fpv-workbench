@@ -204,16 +204,32 @@ func TestAnEmptyCSVIsALogWithNoRows(t *testing.T) {
 	}
 }
 
-func TestTheSyncBeepIsKeptAsTheArmTimeAndOnlyTheFirstOne(t *testing.T) {
+func TestTheSyncBeepIsKeptAsTheArmOnlyWhenItIsASaneDistanceBeforeTheFirstFrame(t *testing.T) {
 	t.Parallel()
-	events := `{"name":"Sync beep", "time":84264801}` + "\n" + `{"name":"Sync beep", "time":99}` + "\n" + `{"name":"Log clean end", "time":1}` + "\n"
-	l := parse(t, fakedecoder.CSV(2, func(int) string { return "0" }), fakedecoder.Headers(alpha), events)
-	if l.Info[SyncBeepKey] != "84264801" || l.Info["clean_end"] != "true" {
-		t.Errorf("info %v", l.Info)
-	}
-	// A log with no such event has no such key, and no zero that would pass for a time.
-	l = parse(t, fakedecoder.CSV(2, func(int) string { return "0" }), fakedecoder.Headers(alpha), `{"name":"Log clean end", "time":1}`+"\n")
-	if _, ok := l.Info[SyncBeepKey]; ok {
-		t.Errorf("info %v", l.Info)
+	csv := fakedecoder.CSV(2, func(int) string { return "0" }) // the first frame is at 1,000,000 us
+	end := `{"name":"Log clean end", "time":1}` + "\n"
+	for name, c := range map[string]struct {
+		events string
+		kept   string // the beep as kept, or "" for none
+		note   bool
+	}{
+		"the first beep, 160 ms before": {`{"name":"Sync beep", "time":840000}` + "\n" + `{"name":"Sync beep", "time":900000}` + "\n" + end, "840000", false},
+		"a beep with no time":           {`{"name":"Sync beep"}` + "\n" + end, "", false},
+		"a beep a minute before":        {`{"name":"Sync beep", "time":-1}` + "\n" + `{"name":"Sync beep", "time":100}` + "\n" + end, "", true},
+		"a beep after the first frame":  {`{"name":"Sync beep", "time":1100000}` + "\n" + end, "", true},
+		"a beep 10 ms before the frame": {`{"name":"Sync beep", "time":990000}` + "\n" + end, "", true},
+		"no beep at all":                {end, "", false},
+	} {
+		l := parse(t, csv, fakedecoder.Headers(alpha), c.events)
+		got, has := l.Info[SyncBeepKey]
+		if got != c.kept || has != (c.kept != "") {
+			t.Errorf("%s: info %v", name, l.Info)
+		}
+		if noted := slices.ContainsFunc(l.Notes, func(n string) bool { return strings.Contains(n, "Sync beep") }); noted != c.note {
+			t.Errorf("%s: notes %v", name, l.Notes)
+		}
+		if l.Info["clean_end"] != "true" {
+			t.Errorf("%s: clean end lost: %v", name, l.Info)
+		}
 	}
 }
