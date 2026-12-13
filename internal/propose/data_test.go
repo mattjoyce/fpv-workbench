@@ -2,9 +2,9 @@ package propose
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"math"
 	"os"
@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
+	"github.com/mattjoyce/fpv-workbench/internal/writer"
 )
 
 const parity = "2026-12-12-peace-park"
@@ -95,25 +97,48 @@ func legacy(t *testing.T) []anam.Entry {
 	return out
 }
 
-// proposeLive runs the whole pipeline on the real session, against a record that
-// holds the legacy facts, and returns what it would send.
-func proposeLive(t *testing.T, cfg config.Config, meta *session.Metadata) *Proposal {
+// aligned is the align report of 12-12, made once for all the tests of the
+// binary: it reads the cache and fits every clip, which takes most of a minute,
+// and it is the same each time. The traces reader stays open for the run.
+var aligned struct {
+	once   sync.Once
+	cfg    config.Config
+	folder session.Folder
+	tr     *extract.Traces
+	report align.Report
+	err    error
+}
+
+func alignedSession(t *testing.T, cfg config.Config) (session.Folder, *extract.Traces, align.Report) {
 	t.Helper()
-	folder, _, err := extract.ReadFolder(cfg.DataRoot, parity, 30*time.Second)
-	if err != nil {
-		t.Fatal(err)
+	aligned.once.Do(func() {
+		aligned.cfg = cfg
+		aligned.folder, _, aligned.err = extract.ReadFolder(cfg.DataRoot, parity, 30*time.Second)
+		if aligned.err != nil {
+			return
+		}
+		if aligned.tr, aligned.err = extract.OpenTraces(cfg); aligned.err != nil {
+			return
+		}
+		aligned.report = align.RunReader(context.Background(), cfg, parity, aligned.tr, align.Options{Version: "test"})
+	})
+	if aligned.err != nil {
+		t.Fatal(aligned.err)
 	}
-	tr, err := extract.OpenTraces(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tr.Close() })
-	report := align.RunReader(t.Context(), cfg, parity, tr, align.Options{Version: "test"})
-	for _, res := range report.Results {
+	for _, res := range aligned.report.Results {
 		if res.Status == align.StatusSkipped {
 			t.Skipf("%s is not extracted in this machine's cache: run `workbench extract %s` first", res.File, parity)
 		}
 	}
+	return aligned.folder, aligned.tr, aligned.report
+}
+
+// proposeLive proposes the real session, against a record that holds the
+// legacy facts, and returns what it would send. The probe reads each clip's
+// container again on every call.
+func proposeLive(t *testing.T, cfg config.Config, meta *session.Metadata) *Proposal {
+	t.Helper()
+	folder, tr, report := alignedSession(t, cfg)
 	rec := newRecord(t)
 	rec.entries = legacy(t)
 	p, err := Propose(t.Context(), Input{Session: parity, Version: "test", Folder: folder, Align: report, Traces: tr, Record: rec, Meta: meta,
@@ -262,12 +287,7 @@ func TestTheBarsAreReadAgainOn1212(t *testing.T) {
 	if len(p.Report.Held) != 1 || p.Report.Held[0].Reason != "no-pack-connected" {
 		t.Fatalf("%+v", p.Report.Held)
 	}
-	tr, err := extract.OpenTraces(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tr.Close() }()
-	report := align.RunReader(t.Context(), cfg, parity, tr, align.Options{Version: "test"})
+	_, _, report := alignedSession(t, cfg)
 	worst := map[string]struct{ corr, resid, unc float64 }{}
 	for _, res := range report.Results {
 		for _, pl := range res.Placements {
@@ -401,9 +421,17 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	if first.Report.Files[0].Outcome != "written" || first.Report.Anam == nil {
 		t.Fatalf("%+v", first.Report.Files)
 	}
-	second, err := Run(t.Context(), cfg, parity, Options{Version: "test", Out: out})
-	if err != nil || second.Report.Files[0].Outcome != "unchanged" || string(second.Bytes) != string(first.Bytes) {
-		t.Fatalf("%v %+v", err, second.Report.Files)
+	// Writing the same proposal again leaves the file alone. A whole second run,
+	// reading everything again, gives the same bytes: TestTwoRunsOf1212 and the
+	// command's own rerun, which the card records.
+	w, err := writer.New(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := *first
+	again.Report.Files = append([]FileReport(nil), first.Report.Files...)
+	if err := again.Commit(w); err != nil || again.Report.Files[0].Outcome != "unchanged" {
+		t.Fatalf("%v %+v", err, again.Report.Files)
 	}
 	if _, err := os.Stat(filepath.Join(out, "2026-12-12")); err != nil {
 		t.Fatal(err)
@@ -423,5 +451,4 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 			t.Errorf("%s is called unchanged and its hash is not the one Anam holds", f.ID)
 		}
 	}
-	fmt.Println()
 }
