@@ -29,24 +29,24 @@ type Verdict struct {
 // by its path in the report. A run that stopped early has none; its Error says
 // why.
 func (r Report) Verdicts() map[string]Verdict {
-	good := map[boxKey]bool{}
+	placed := map[boxKey]Placement{}
 	for _, res := range r.Results {
 		for _, p := range res.Placements {
-			good[boxKey{p.File, p.Log}] = p.Method != MethodFirstRow
+			placed[boxKey{p.File, p.Log}] = p
 		}
 	}
 	out := map[string]Verdict{}
 	for _, res := range r.Results {
 		if res.Job == BlackboxJob {
-			out[res.File] = res.verdict(good)
+			out[res.File] = res.verdict(placed)
 		}
 	}
 	return out
 }
 
-// verdict judges one file. good says which logs, by file and number, are placed
-// by something that fitted.
-func (res Result) verdict(good map[boxKey]bool) Verdict {
+// verdict judges one file. placed holds every placement of the report by file
+// and log, so a log that repeats another is judged by that one's placement.
+func (res Result) verdict(placed map[boxKey]Placement) Verdict {
 	logs := len(res.Placements) + len(res.Duplicates) + len(res.Unplaced)
 	switch {
 	case res.Status == StatusSkipped:
@@ -61,17 +61,19 @@ func (res Result) verdict(good map[boxKey]bool) Verdict {
 		text string
 	}
 	var problems []problem
-	placed := 0
+	// own are the placements of the file's logs, and inherited those of the
+	// logs elsewhere that its repeats stand for.
+	var own, inherited []Placement
 	for _, p := range res.Placements {
-		if good[boxKey{p.File, p.Log}] {
-			placed++
+		if p.Method != MethodFirstRow {
+			own = append(own, p)
 			continue
 		}
 		problems = append(problems, problem{p.Log, fmt.Sprintf("log %d fitted nothing, so only the radio log's first row stands in for its start", p.Log)})
 	}
 	for _, d := range res.Duplicates {
-		if good[boxKey{d.Of, d.OfLog}] {
-			placed++
+		if p, ok := placed[boxKey{d.Of, d.OfLog}]; ok && p.Method != MethodFirstRow {
+			inherited = append(inherited, p)
 			continue
 		}
 		problems = append(problems, problem{d.Log, fmt.Sprintf("log %d repeats log %d of %s, which is not placed", d.Log, d.OfLog, d.Of)})
@@ -80,52 +82,57 @@ func (res Result) verdict(good map[boxKey]bool) Verdict {
 		problems = append(problems, problem{u.Log, fmt.Sprintf("log %d: %s", u.Log, u.Reason)})
 	}
 	if len(problems) == 0 {
-		return Verdict{Placed: true, Reason: res.placedHow()}
+		return Verdict{Placed: true, Reason: res.placedHow(own, inherited)}
 	}
 	slices.SortFunc(problems, func(a, b problem) int { return cmp.Compare(a.log, b.log) })
 	reason := problems[0].text
 	if len(problems) > 1 {
 		reason += fmt.Sprintf(" (and %d more)", len(problems)-1)
 	}
-	if placed > 0 {
-		reason = fmt.Sprintf("%d of %d logs are placed; %s", placed, logs, reason)
+	if n := len(own) + len(inherited); n > 0 {
+		reason = fmt.Sprintf("%d of %d logs are placed; %s", n, logs, reason)
 	}
 	return Verdict{Reason: reason}
 }
 
 // placedHow says how the logs of a file that is placed were placed: the method
 // and confidence of one, and for several, how many by each and the weakest
-// confidence. A log that repeats another file's is named for where it is placed.
-func (res Result) placedHow() string {
-	if len(res.Placements) == 0 {
-		return fmt.Sprintf("all %d logs repeat logs placed in %s", len(res.Duplicates), duplicateSources(res.Duplicates))
-	}
-	var how string
-	if len(res.Placements) == 1 {
-		p := res.Placements[0]
-		how = fmt.Sprintf("%s, %s confidence", p.Method, p.Confidence)
-	} else {
-		var methods []string
-		byMethod := map[string]int{}
-		weakest := High
-		for _, p := range res.Placements {
-			if byMethod[p.Method]++; byMethod[p.Method] == 1 {
-				methods = append(methods, p.Method)
-			}
-			if rank(p.Confidence) < rank(weakest) {
-				weakest = p.Confidence
-			}
-		}
-		parts := make([]string, len(methods))
-		for i, m := range methods {
-			parts[i] = fmt.Sprintf("%d %s", byMethod[m], m)
-		}
-		how = fmt.Sprintf("%d logs placed (%s), weakest confidence %s", len(res.Placements), strings.Join(parts, ", "), weakest)
-	}
-	if n := len(res.Duplicates); n > 0 {
-		how += fmt.Sprintf("; %d more repeat logs placed in %s", n, duplicateSources(res.Duplicates))
+// confidence. A log that repeats another file's counts as that log's placement,
+// and says where it is placed.
+func (res Result) placedHow(own, inherited []Placement) string {
+	how := summarize(slices.Concat(own, inherited))
+	switch {
+	case len(inherited) == 0:
+	case len(own) == 0:
+		how = fmt.Sprintf("all %d logs repeat logs placed in %s: %s", len(inherited), duplicateSources(res.Duplicates), how)
+	default:
+		how += fmt.Sprintf("; of these, %d repeat logs placed in %s", len(inherited), duplicateSources(res.Duplicates))
 	}
 	return how
+}
+
+// summarize says how placements were made: the method and confidence of one,
+// or a count per method and the weakest confidence of several.
+func summarize(ps []Placement) string {
+	if len(ps) == 1 {
+		return fmt.Sprintf("%s, %s confidence", ps[0].Method, ps[0].Confidence)
+	}
+	var methods []string
+	byMethod := map[string]int{}
+	weakest := High
+	for _, p := range ps {
+		if byMethod[p.Method]++; byMethod[p.Method] == 1 {
+			methods = append(methods, p.Method)
+		}
+		if rank(p.Confidence) < rank(weakest) {
+			weakest = p.Confidence
+		}
+	}
+	parts := make([]string, len(methods))
+	for i, m := range methods {
+		parts[i] = fmt.Sprintf("%d %s", byMethod[m], m)
+	}
+	return fmt.Sprintf("%d logs placed (%s), weakest confidence %s", len(ps), strings.Join(parts, ", "), weakest)
 }
 
 // rank orders the confidence levels, weakest first.

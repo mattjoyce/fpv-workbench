@@ -31,7 +31,14 @@ func TestAVerdictSaysHowAFileWasPlacedOrWhyNot(t *testing.T) {
 			[]Result{
 				{Job: BlackboxJob, File: f, Status: StatusOK, Placements: []Placement{placedLog(f, 1, MethodThrottle, High), placedLog(f, 2, MethodThrottle, High)}},
 				{Job: BlackboxJob, File: g, Status: StatusOK, Duplicates: []Duplicate{{Log: 1, Of: f, OfLog: 1}, {Log: 2, Of: f, OfLog: 2}}}},
-			Verdict{Placed: true, Reason: "all 2 logs repeat logs placed in " + f}, nil},
+			Verdict{Placed: true, Reason: "all 2 logs repeat logs placed in " + f + ": 2 logs placed (2 throttle-fit), weakest confidence high"}, nil},
+		// The dump's own log is high, and the log it repeats is medium: the
+		// file's weakest placement is the inherited one.
+		{"a dump with a log of its own and a repeat of a weaker one", g,
+			[]Result{
+				{Job: BlackboxJob, File: f, Status: StatusOK, Placements: []Placement{placedLog(f, 1, MethodPackPowerOn, Medium)}},
+				{Job: BlackboxJob, File: g, Status: StatusOK, Placements: []Placement{placedLog(g, 2, MethodThrottle, High)}, Duplicates: []Duplicate{{Log: 1, Of: f, OfLog: 1}}}},
+			Verdict{Placed: true, Reason: "2 logs placed (1 throttle-fit, 1 pack-power-on), weakest confidence medium; of these, 1 repeat logs placed in " + f}, nil},
 		{"a log whose fit found nothing and took the first row", "",
 			[]Result{{Job: BlackboxJob, File: f, Status: StatusOK, Placements: []Placement{placedLog(f, 1, MethodFirstRow, Low)}}},
 			Verdict{}, []string{"log 1 fitted nothing", "first row"}},
