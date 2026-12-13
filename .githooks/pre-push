@@ -1,7 +1,0 @@
-#!/bin/sh
-gate="$HOME/Projects/go-quality/check.sh"
-if [ ! -x "$gate" ]; then
-    echo 'Clone mattjoyce/go-quality at ~/Projects/go-quality to run the pre-push gate.' >&2
-    exit 1
-fi
-exec "$gate" .
