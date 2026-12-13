@@ -16,3 +16,4 @@ Carries fpv card 16. Split into rungs when reached:
 
 ## Narrative
 - 2026-12-12 [claude] Drafted with ARCHITECTURE.md, after Matt set the shape: stages 2 to 4 a Go binary invoked by Claude in fpv (or any AI) given the sources and Anam; stage 5 the explorer in his browser.
+- 2026-12-14 [claude] Parallel work, per Matt: a sound engine is being built in the trainer, `/Volumes/Projects/FPVTrainer-flytest`. The Sim part of this rung may reuse it rather than write motor voices again. Read it before designing here, and do not edit it.
