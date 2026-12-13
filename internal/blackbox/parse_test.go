@@ -203,3 +203,17 @@ func TestAnEmptyCSVIsALogWithNoRows(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+func TestTheSyncBeepIsKeptAsTheArmTimeAndOnlyTheFirstOne(t *testing.T) {
+	t.Parallel()
+	events := `{"name":"Sync beep", "time":84264801}` + "\n" + `{"name":"Sync beep", "time":99}` + "\n" + `{"name":"Log clean end", "time":1}` + "\n"
+	l := parse(t, fakedecoder.CSV(2, func(int) string { return "0" }), fakedecoder.Headers(alpha), events)
+	if l.Info[SyncBeepKey] != "84264801" || l.Info["clean_end"] != "true" {
+		t.Errorf("info %v", l.Info)
+	}
+	// A log with no such event has no such key, and no zero that would pass for a time.
+	l = parse(t, fakedecoder.CSV(2, func(int) string { return "0" }), fakedecoder.Headers(alpha), `{"name":"Log clean end", "time":1}`+"\n")
+	if _, ok := l.Info[SyncBeepKey]; ok {
+		t.Errorf("info %v", l.Info)
+	}
+}
