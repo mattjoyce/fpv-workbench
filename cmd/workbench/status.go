@@ -64,7 +64,7 @@ func statusReport(ctx context.Context, path, name string) status.Report {
 	if err != nil {
 		return status.ErrorReport(resolveVersion(), extract.SessionName(name), err, exitCode(err))
 	}
-	opt := status.Options{Version: resolveVersion()}
+	opt := status.Options{Version: resolveVersion(), Align: cachedAligner{cfg: cfg, version: resolveVersion()}}
 	// A client that cannot be made, for an invalid URL, leaves the Anam column
 	// unknown with the reason.
 	if c, err := anam.New(cfg.AnamURL, cfg.TokenFile, 0); err != nil {

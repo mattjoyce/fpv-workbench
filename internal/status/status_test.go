@@ -245,8 +245,8 @@ func TestStatusAfterExtract(t *testing.T) {
 		"blackbox/btfl_004.bbl":                 {No, Unknown, Unknown, No},
 		"RadioLogs/Model-2026-01-02-100000.csv": {Yes, NotApplicable, Unknown, Yes},
 		"RadioLogs/broken.csv":                  {Failed, NotApplicable, Unknown, No},
-		"video/VID00002.mov":                    {NotApplicable, Unknown, Unknown, Yes},
-		"video/VID00003.mov":                    {NotApplicable, Unknown, Unknown, Yes},
+		"video/VID00002.mov":                    {NotApplicable, NotApplicable, Unknown, Yes},
+		"video/VID00003.mov":                    {NotApplicable, NotApplicable, Unknown, Yes},
 		"photos/IMG_0001.jpg":                   {NotApplicable, NotApplicable, NotApplicable, NotApplicable},
 		"weather.csv":                           {NotApplicable, NotApplicable, NotApplicable, NotApplicable},
 	}
@@ -281,7 +281,7 @@ func TestStatusAfterExtract(t *testing.T) {
 	if f := file(t, r, "video/VID00003.mov"); f.SHA256 != "" || !strings.Contains(f.Anam.Reason, "by path") {
 		t.Errorf("%+v", f)
 	}
-	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.Reason != notWired {
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.Reason != errNoAligner.Error() {
 		t.Errorf("%+v", f.Aligned)
 	}
 	if r.Summary[ColExtracted][Yes] != 4 || r.Summary[ColExtracted][Failed] != 1 || r.Summary[ColAnam][Yes] != 4 {
@@ -687,17 +687,21 @@ func TestStatusWithABlockedTokenRead(t *testing.T) {
 	}
 }
 
-// aligner is a stand-in for rung 3.1's align, through the interface status
-// defines.
+// aligner is a stand-in for align, through the interface status defines.
 type aligner struct {
 	marks map[string]Mark
 	err   error
 	block chan struct{} // when set, Aligned waits on it and ignores its context
+	// ask, when set, is called with the decoder status hands over.
+	ask func(context.Context, Decoder)
 }
 
-func (a aligner) Aligned(context.Context, string) (map[string]Mark, error) {
+func (a aligner) Aligned(ctx context.Context, _ string, decoder Decoder) (map[string]Mark, error) {
 	if a.block != nil {
 		<-a.block
+	}
+	if a.ask != nil {
+		a.ask(ctx, decoder)
 	}
 	return a.marks, a.err
 }
@@ -706,11 +710,28 @@ func TestStatusUsesTheAligner(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	w.hold()
-	r := w.status(Options{Align: aligner{marks: map[string]Mark{evdir + "blackbox/btfl_001.bbl": {State: Yes}, evdir + "blackbox/btfl_002.bbl": {State: Failed, Reason: "no radio log of its length"}}}})
-	for rel, want := range map[string]string{"blackbox/btfl_001.bbl": Yes, "blackbox/btfl_002.bbl": Failed, "blackbox/btfl_003.bbl": No, "video/VID00002.mov": No, "RadioLogs/broken.csv": NotApplicable} {
+	r := w.status(Options{Align: aligner{marks: map[string]Mark{
+		evdir + "blackbox/btfl_001.bbl": {State: Yes, Reason: "throttle-fit, high confidence"},
+		evdir + "blackbox/btfl_002.bbl": {State: No, Reason: "log 1: no armed radio log pairs with it"}}}})
+	// Only a blackbox log is asked about. The radio log is the reference clock,
+	// and video is not placed yet, and each says so.
+	for rel, want := range map[string]string{"blackbox/btfl_001.bbl": Yes, "blackbox/btfl_002.bbl": No, "blackbox/btfl_003.bbl": No,
+		"video/VID00002.mov": NotApplicable, "RadioLogs/Model-2026-01-02-100000.csv": NotApplicable, "RadioLogs/broken.csv": NotApplicable, "photos/IMG_0001.jpg": NotApplicable} {
 		if got := file(t, r, rel).Aligned.State; got != want {
 			t.Errorf("%s: %s, want %s", rel, got, want)
 		}
+	}
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.Reason != "throttle-fit, high confidence" {
+		t.Errorf("%+v", f.Aligned)
+	}
+	for rel, want := range map[string]string{"RadioLogs/Model-2026-01-02-100000.csv": "reference clock", "video/VID00002.mov": "rung 3.2", "photos/IMG_0001.jpg": ""} {
+		if got := file(t, r, rel).Aligned.Reason; !strings.Contains(got, want) || (want == "" && got != "") {
+			t.Errorf("%s: reason %q, want one with %q", rel, got, want)
+		}
+	}
+	// A log that is not aligned is an answer, not a failed dependency.
+	if r.ExitCode() != 0 {
+		t.Errorf("exit %d", r.ExitCode())
 	}
 	r = w.status(Options{Align: aligner{err: errors.New("traces unreadable")}})
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || f.Aligned.Reason != "align: traces unreadable" || r.ExitCode() != 0 {
@@ -722,6 +743,67 @@ func TestStatusUsesTheAligner(t *testing.T) {
 	r = w.status(Options{Deadline: 500 * time.Millisecond, Align: aligner{block: block}})
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || !strings.Contains(f.Aligned.Reason, "align not answering") || r.ExitCode() != 3 || f.Anam.State != Yes {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), f)
+	}
+}
+
+// An aligner that could not tell, for a log or altogether, says a dependency
+// it needs is down, and status exits 3 with the rest of the report whole.
+func TestStatusExitsWith3WhenTheAlignerCouldNotTell(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.hold()
+	r := w.status(Options{Align: aligner{marks: map[string]Mark{
+		evdir + "blackbox/btfl_001.bbl": {State: Unknown, Reason: "blackbox_decode is not available"},
+		evdir + "blackbox/btfl_002.bbl": {State: Yes}}}})
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || r.ExitCode() != 3 || r.OK || f.Anam.State != Yes {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), f)
+	}
+	r = w.status(Options{Align: aligner{err: fmt.Errorf("the cache: %w", ErrDependency)}})
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || !strings.Contains(f.Aligned.Reason, "the cache") || r.ExitCode() != 3 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), f.Aligned)
+	}
+}
+
+// Status starts blackbox_decode --help once, whoever asks: the cache read and
+// the aligner share the answer, so aligning adds no tool of its own.
+func TestStatusAsksTheDecoderOnceForEveryRead(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.hold()
+	real := w.cfg.BlackboxDecode
+	counted := filepath.Join(t.TempDir(), "counted_decode")
+	count := filepath.Join(t.TempDir(), "starts")
+	write(t, counted, "#!/bin/sh\necho started >> '"+count+"'\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(counted, 0o700); err != nil { //nolint:gosec // a test's own script
+		t.Fatal(err)
+	}
+	if err := fakedecoder.Warm(counted, "--help"); err != nil {
+		t.Fatal(err)
+	}
+	// The decoder's version is part of a cache key, so extract runs with the
+	// counting script too, and the count starts again after it.
+	w.cfg.BlackboxDecode = counted
+	w.extract()
+	if err := os.Remove(count); err != nil {
+		t.Fatal(err)
+	}
+	var versions sync.Map
+	r := w.status(Options{Align: aligner{ask: func(ctx context.Context, decoder Decoder) {
+		v, err := decoder(ctx)
+		versions.Store(v, err)
+	}}})
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Yes {
+		t.Fatalf("%+v", f.Extracted)
+	}
+	got, err := os.ReadFile(count) //nolint:gosec // a test's own file
+	if err != nil || strings.Count(string(got), "started") != 1 {
+		t.Fatalf("the decoder was started %d times: %q %v", strings.Count(string(got), "started"), got, err)
+	}
+	if n := 0; true {
+		versions.Range(func(k, v any) bool { n++; return v == nil && k.(string) != "" })
+		if n != 1 {
+			t.Errorf("the aligner got %d answers", n)
+		}
 	}
 }
 
@@ -740,9 +822,11 @@ func TestStatusText(t *testing.T) {
 		"anam: answering at W 7, holds " + sid + "\n",
 		"9 files\n",
 		"  extracted: 4 yes, 1 failed, 4 n/a\n",
-		"  aligned:   5 unknown, 4 n/a\n",
+		"  aligned:   3 unknown, 6 n/a\n",
 		"blackbox/btfl_001.bbl ",
-		"aligned unknown (5 files): " + notWired,
+		"aligned unknown (blackbox/btfl_001.bbl, blackbox/btfl_002.bbl, blackbox/btfl_003.bbl): no aligner",
+		"aligned n/a (video/VID00002.mov, video/VID00003.mov): align places blackbox logs; video is placed by rung 3.2",
+		"aligned n/a (RadioLogs/Model-2026-01-02-100000.csv, RadioLogs/broken.csv): the radio log is the reference clock the others are placed on",
 		"extracted failed (RadioLogs/broken.csv): not an EdgeTX radio log",
 	} {
 		if !strings.Contains(out, want) {

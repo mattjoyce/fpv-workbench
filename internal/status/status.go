@@ -2,6 +2,8 @@
 // file: extracted or not, aligned or not, proposed or not, on Anam or not.
 //
 // It reads the session folder, the cache and Anam, and changes none of them.
+// The aligned column is worked out from the cached traces by an Aligner, which
+// likewise writes nothing, never runs extract and starts no tool of its own.
 // Each source fails alone, and each is read whole under a deadline, so one
 // that hangs (a stalled mount, a token file that never opens) is abandoned
 // and costs one deadline. A silent data root stops the report, since there is
@@ -24,6 +26,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
@@ -120,7 +123,8 @@ type Report struct {
 // unknown session or a folder that is not valid evidence, and 3 when a
 // dependency (the data root, the cache, the decoder, Anam or align) failed or
 // did not answer, so some column, or the whole report, is unknown for that
-// reason.
+// reason. A log that is not aligned because it is not extracted, or has no
+// radio log to pair with, is a "no" and does not change the code.
 func (r Report) ExitCode() int { return r.code }
 
 // Holdings reads what Anam holds for a session's files. *anam.Reader is one.
@@ -128,11 +132,28 @@ type Holdings interface {
 	Holdings(ctx context.Context, sessionID string) (anam.Holdings, error)
 }
 
-// Aligner says, per evidence path, whether align placed the file on the radio
-// clock. Paths are relative to the data root, and a file the map leaves out is
-// not aligned.
+// Decoder says the version of blackbox_decode, which names a blackbox log's
+// cache entry. Status asks the decoder once per run and every read that needs
+// the version shares the answer, so the one tool a run starts is started once.
+type Decoder func(ctx context.Context) (version string, err error)
+
+// ErrDependency is what an Aligner's error wraps when something it needs, such
+// as the cache or the decoder, did not answer. Status then exits 3.
+var ErrDependency = errors.New("a dependency did not answer")
+
+// Aligner says, per blackbox log, whether align placed it on the radio clock:
+// yes with the method and confidence, no with the reason, or unknown when it
+// could not tell. Paths are relative to the data root, and a blackbox log the
+// map leaves out is not aligned. The radio log is the reference clock and
+// video and audio are not placed yet, so they are not asked about.
+//
+// An Aligner changes nothing. It reads what is cached, never runs extract or
+// any job, never writes the cache, and starts no tool: it takes the decoder's
+// version from decoder. A "no" is an answer. An "unknown", and an error that
+// wraps ErrDependency or config.ErrNotAnswering, say a dependency failed, and
+// status exits 3.
 type Aligner interface {
-	Aligned(ctx context.Context, session string) (map[string]Mark, error)
+	Aligned(ctx context.Context, session string, decoder Decoder) (map[string]Mark, error)
 }
 
 // Options are the caller's sources and bounds.
@@ -196,9 +217,12 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 			logs = append(logs, lf)
 		}
 	}
-	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs), nil })
+	decoder := shareDecoder(cfg.BlackboxDecode)
+	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs, decoder), nil })
 	anamDone := start(ctx, "anam", opt.Deadline, func(ctx context.Context) (anam.Holdings, error) { return readHoldings(ctx, opt.Anam, r.AnamSession) })
-	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) { return readAligned(ctx, opt.Align, r.Session) })
+	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) {
+		return readAligned(ctx, opt.Align, r.Session, decoder)
+	})
 	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
 	dependency = r.markAnam(files, <-anamDone) || dependency
 	dependency = markAligned(files, <-alignDone) || dependency
@@ -210,6 +234,31 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	r.OK = r.code == 0
 	return r
+}
+
+// shareDecoder asks blackbox_decode for its version the first time it is called
+// and gives every later call the same answer. The ask runs on its own, so a
+// caller whose context ends stops waiting for it and the others still get it;
+// the decoder's own bound ends a hung one.
+func shareDecoder(path string) Decoder {
+	var once sync.Once
+	done := make(chan struct{})
+	var version string
+	var err error // both are written before done is closed, and read after it
+	return func(ctx context.Context) (string, error) {
+		once.Do(func() {
+			go func() {
+				defer close(done)
+				_, version, err = blackbox.Version(context.WithoutCancel(ctx), path)
+			}()
+		})
+		select {
+		case <-done:
+			return version, err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 }
 
 // grace is how much longer than its deadline a source is waited for.
@@ -336,7 +385,7 @@ var openCache = jobs.OpenReader
 // readExtracted reads the extracted state of each log from the cache: the
 // cache's open, the decoder's version where a blackbox log needs it, and each
 // manifest with its output.
-func readExtracted(ctx context.Context, cfg config.Config, logs []localFile) extractedView {
+func readExtracted(ctx context.Context, cfg config.Config, logs []localFile, decoder Decoder) extractedView {
 	v := extractedView{marks: make(map[string]Mark, len(logs))}
 	setAll := func(m Mark) {
 		for _, f := range logs {
@@ -361,7 +410,7 @@ func readExtracted(ctx context.Context, cfg config.Config, logs []localFile) ext
 	var decoderVersion string
 	var decoderErr error
 	if slices.ContainsFunc(logs, func(f localFile) bool { return f.kind == KindBlackbox }) {
-		_, decoderVersion, decoderErr = blackbox.Version(ctx, cfg.BlackboxDecode)
+		decoderVersion, decoderErr = decoder(ctx)
 	}
 	for _, f := range logs {
 		job := extract.JobFor(f.path)
@@ -488,50 +537,57 @@ func factIDs(facts []anam.FileFact) []string {
 	return slices.Compact(ids)
 }
 
-// alignable reports whether align places a kind of file. The radio log is the
-// clock the others are placed on.
-func alignable(kind string) bool {
-	return kind == KindBlackbox || kind == KindVideo || kind == KindAudio
+// notAligned is the aligned column of a file that align does not place: the
+// radio log, which is the reference clock the others are placed on, and video
+// and audio, which are not placed yet. Any other file is not a log at all.
+func notAligned(kind string) Mark {
+	switch kind {
+	case KindRadio:
+		return Mark{State: NotApplicable, Reason: "the radio log is the reference clock the others are placed on"}
+	case KindVideo:
+		return Mark{State: NotApplicable, Reason: "align places blackbox logs; video is placed by rung 3.2"}
+	case KindAudio:
+		return Mark{State: NotApplicable, Reason: "align places blackbox logs; audio is not placed yet"}
+	}
+	return Mark{State: NotApplicable}
 }
 
-// notWired is the reason the aligned column is unknown until align is wired in.
-//
-// TODO(rung 3.1): wire internal/align in cmd/workbench once PR #1 is on main,
-// with an adapter from its workbench.align/1 report to an Aligner.
-const notWired = "align is not wired into status yet (rung 3.1)"
+var errNoAligner = errors.New("no aligner")
 
-var errNotWired = errors.New(notWired)
-
-func readAligned(ctx context.Context, a Aligner, name string) (map[string]Mark, error) {
+func readAligned(ctx context.Context, a Aligner, name string, decoder Decoder) (map[string]Mark, error) {
 	if a == nil {
-		return nil, errNotWired
+		return nil, errNoAligner
 	}
-	placed, err := a.Aligned(ctx, name)
+	placed, err := a.Aligned(ctx, name, decoder)
 	if err != nil {
 		return nil, fmt.Errorf("align: %w", err)
 	}
 	return placed, nil
 }
 
-// markAligned fills the aligned column from the align read. An aligner that
-// fails leaves the column unknown with its reason. One that does not answer
-// is a dependency that failed, which it reports.
+// markAligned fills the aligned column from the align read: for a blackbox log
+// yes, no or unknown as the aligner said, and not applicable for any other
+// file. An aligner that fails leaves the column unknown with its reason. One
+// that does not answer, or whose error says a dependency is down, or that
+// could not tell for a log, is a dependency that failed, which it reports.
 func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) {
 	for i := range files {
+		f := &files[i]
 		switch {
-		case !alignable(files[i].Kind):
-			files[i].Aligned = Mark{State: NotApplicable}
+		case f.Kind != KindBlackbox:
+			f.Aligned = notAligned(f.Kind)
 		case read.err != nil:
-			files[i].Aligned = Mark{State: Unknown, Reason: read.err.Error()}
+			f.Aligned = Mark{State: Unknown, Reason: read.err.Error()}
 		default:
-			m, ok := read.v[files[i].Path]
+			m, ok := read.v[f.Path]
 			if !ok {
-				m = Mark{State: No}
+				m = Mark{State: No, Reason: "align did not report on this file"}
 			}
-			files[i].Aligned = m
+			f.Aligned = m
+			dependency = dependency || m.State == Unknown
 		}
 	}
-	return errors.Is(read.err, config.ErrNotAnswering)
+	return dependency || errors.Is(read.err, config.ErrNotAnswering) || errors.Is(read.err, ErrDependency)
 }
 
 // markProposed fills the proposed column. The workbench writes no proposals
