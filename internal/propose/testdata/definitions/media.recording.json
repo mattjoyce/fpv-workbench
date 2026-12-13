@@ -1,0 +1,179 @@
+{
+ "handling": {
+  "guidance": "The goggles and the flight controller keep no real clock. Write the best estimate of the instant in the fact-time field, with its offset, and say in `timing` how it was established and between which bounds it must lie. When a better time is learned, resend the same id with the new time: it supersedes and the old version stays in the ledger. The id is `rec:<first 12 hex of the sha256>`. Which flights a recording shows is said on the flight, not here.",
+  "label": "{/kind} recording, {/duration_s} s"
+ },
+ "meta": {
+  "classification": "Normal",
+  "definition_version": 1,
+  "facet_type": "media.recording",
+  "family": "recordings",
+  "identity_key": [
+   "/id"
+  ],
+  "kind": "event",
+  "min_binding_assurance": "medium",
+  "source_schema": "anam_fpv/media.recording",
+  "time_semantics": {
+   "fact_time": {
+    "layout": "2006-01-02T15:04:05Z07:00",
+    "pointer": "/at",
+    "zone": "Australia/Sydney"
+   }
+  },
+  "validation_mode": "strict"
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One video file: a goggles DVR recording, onboard footage, or a ground camera. It says where the file is kept and what it is. The bytes stay in the archive, named by path and sha256. `at` is when recording really began; `device_timestamp` is what the file itself claims, which for goggles with an unset clock is wrong.",
+  "properties": {
+   "at": {
+    "minLength": 1,
+    "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+    "type": "string"
+   },
+   "audio": {
+    "additionalProperties": false,
+    "properties": {
+     "channels": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "codec": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "sample_rate_hz": {
+      "type": "number"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "bytes": {
+    "minimum": 0,
+    "type": "integer"
+   },
+   "container": {
+    "minLength": 1,
+    "type": "string"
+   },
+   "device": {
+    "minLength": 1,
+    "pattern": "^item:[a-z0-9][a-z0-9-]*$",
+    "type": "string"
+   },
+   "device_timestamp": {
+    "minLength": 1,
+    "type": "string"
+   },
+   "duration_s": {
+    "minimum": 0,
+    "type": "number"
+   },
+   "id": {
+    "minLength": 1,
+    "pattern": "^rec:[0-9a-f]{12}$",
+    "type": "string"
+   },
+   "kind": {
+    "enum": [
+     "dvr",
+     "onboard",
+     "ground",
+     "screen"
+    ],
+    "type": "string"
+   },
+   "note": {
+    "minLength": 1,
+    "type": "string"
+   },
+   "path": {
+    "minLength": 1,
+    "type": "string"
+   },
+   "session_id": {
+    "minLength": 1,
+    "pattern": "^session:[a-z0-9][a-z0-9-]*$",
+    "type": "string"
+   },
+   "sha256": {
+    "minLength": 64,
+    "pattern": "^[0-9a-f]{64}$",
+    "type": "string"
+   },
+   "timing": {
+    "additionalProperties": false,
+    "description": "How well the fact time is known. The goggles' and flight controller's clocks are unset, so most times here are reconstructed, and this says from what.",
+    "properties": {
+     "basis": {
+      "description": "How the fact time was established. device-clock: a clock on the device that had been set. pilot-stated: the pilot said the time. synced: aligned to another source that carries a real clock. bounded: only known to lie between earliest and latest, and the fact time is a point chosen inside that window. ordered: no time is known, only that it came after one thing and before another, and the fact time is chosen to keep that order. inherited: the parent session's or flight's time plus an offset.",
+      "enum": [
+       "device-clock",
+       "pilot-stated",
+       "synced",
+       "bounded",
+       "ordered",
+       "inherited"
+      ],
+      "type": "string"
+     },
+     "earliest": {
+      "description": "The fact cannot have happened before this.",
+      "minLength": 1,
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": "string"
+     },
+     "latest": {
+      "description": "The fact cannot have happened after this.",
+      "minLength": 1,
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+      "type": "string"
+     },
+     "note": {
+      "description": "What the bounds rest on, in words: sunrise, a card import time, a file's modified time.",
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "basis"
+    ],
+    "type": "object"
+   },
+   "video": {
+    "additionalProperties": false,
+    "properties": {
+     "codec": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "fps": {
+      "type": "number"
+     },
+     "height": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "width": {
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "required": [
+   "id",
+   "path",
+   "sha256",
+   "at",
+   "timing",
+   "kind"
+  ],
+  "type": "object"
+ }
+}

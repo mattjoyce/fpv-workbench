@@ -1,0 +1,459 @@
+// Package propose turns what align measured into the facts files of the second
+// submission: the blackbox, radio log and recording facts and their placements,
+// in the envelope anam_submit.py takes, with a report of what each would do to
+// Anam. It never posts anything. It is a pure function of the evidence, the
+// session file, the workbench version and the facts Anam holds, so a rerun gives
+// the same bytes (review 1.4 H6) and a resend is a no-op.
+package propose
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"time"
+	_ "time/tzdata" // the zone must not depend on the machine
+
+	"github.com/mattjoyce/fpv-workbench/internal/align"
+	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
+	"github.com/mattjoyce/fpv-workbench/internal/wire"
+	"github.com/mattjoyce/fpv-workbench/internal/writer"
+)
+
+// ReportSchema names the propose report in the CLI contract.
+const ReportSchema = "workbench.propose/1"
+
+// Errors a caller tells apart. The report carries the text; these carry the
+// exit code of the CLI contract.
+var (
+	// ErrNeedsExtract means align could not place something because extract has
+	// not run, which is a step the caller missed (exit 2).
+	ErrNeedsExtract = errors.New("a file is not extracted or aligned yet")
+	// ErrNotAnswering means the data root, the decoder or Anam did not answer
+	// (exit 3). Nothing is written.
+	ErrNotAnswering = errors.New("a dependency is not answering")
+	// ErrInvalid means a payload does not satisfy the live definition of its type,
+	// or an id is not what its identity template builds. The proposal stops (exit 1).
+	ErrInvalid = errors.New("a payload does not satisfy the live definition")
+)
+
+// Traces reads the traces extract left for an evidence file: *extract.Traces.
+type Traces interface {
+	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
+}
+
+// Probed is what the container of a recording says, and when the file was last
+// written.
+type Probed struct {
+	Container video.Container
+	ModTime   time.Time
+}
+
+// Prober reads a recording's container.
+type Prober interface {
+	Probe(ctx context.Context, ev session.Evidence) (Probed, error)
+}
+
+// Input is everything a proposal is a function of.
+type Input struct {
+	Session string // the folder name, "2026-12-12-peace-park"
+	Version string // the workbench version, named in the file's header
+	Folder  session.Folder
+	Align   align.Report
+	Traces  Traces
+	Probe   Prober
+	Record  Record
+	// Meta, when set, is used instead of the folder's session file: the judgement
+	// and the offset of a caller that has them from elsewhere.
+	Meta *session.Metadata
+}
+
+// Proposal is the file a session's facts make, and the report on it.
+type Proposal struct {
+	Report Report
+	// Rel is the file's path below the target root, <date>/<name>.
+	Rel string
+	// Bytes is the file, header and lines. Empty when no fact was proposed, and
+	// then nothing is written.
+	Bytes []byte
+}
+
+// Commit writes the file through the writer and records what it did. A proposal
+// with no facts writes nothing, since an empty file crashes the submitter.
+func (p *Proposal) Commit(w *writer.Writer) error {
+	if len(p.Bytes) == 0 {
+		p.Report.Files = nil
+		return nil
+	}
+	out, err := w.Write(p.Rel, p.Bytes)
+	if err != nil {
+		return err
+	}
+	p.Report.Files[0].Outcome = string(out)
+	return nil
+}
+
+// line is one envelope before it is written.
+type line struct {
+	typ, id string
+	payload []byte // canonical
+	hash    string
+}
+
+// build is the state of one proposal.
+type build struct {
+	in     Input
+	rep    *Report
+	defs   map[string]*definition
+	offset string
+	zone   *time.Location
+	// sessionAt is the placements' anchor, local midnight of the session's date.
+	sessionAt string
+	evidence  map[string]session.Evidence
+	meta      session.Metadata
+	lines     []line
+	// facets are the live facets of the four types at one watermark, read once.
+	facets anam.Facets
+	// ids are the evidence facts proposed, by Anam type, and placed the placements
+	// sent as placed.
+	ids    map[string]bool
+	placed map[string]bool
+	// state says what became of each blackbox or recording id, for the reason an
+	// unplaced placement carries.
+	state map[string]string
+	// radioID is the radio fact id of each radio log, by file.
+	radioID map[string]string
+}
+
+// Propose builds the proposal. It reads Anam first, since it needs the live
+// definitions, and returns an error with nothing built when Anam does not
+// answer (review 3.3 A3, pending Matt).
+func Propose(ctx context.Context, in Input) (*Proposal, error) {
+	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
+		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{}}
+	p := &Proposal{Report: *b.rep}
+	err := b.run(ctx)
+	p.Report = *b.rep
+	if err != nil {
+		p.Report.OK, p.Report.Error = false, err.Error()
+		return p, err
+	}
+	p.Report.OK = true
+	if len(b.lines) > 0 {
+		p.Rel = path.Join(in.Session[:10], "workbench-"+in.Session+"-"+Source+".jsonl")
+		p.Bytes = b.render()
+	}
+	return p, nil
+}
+
+func (b *build) run(ctx context.Context) error {
+	in := b.in
+	if len(in.Session) < 11 {
+		return fmt.Errorf("%q does not begin with a date", in.Session)
+	}
+	if _, err := time.Parse("2006-01-02", in.Session[:10]); err != nil {
+		return fmt.Errorf("%q does not begin with a date", in.Session)
+	}
+	if err := b.checkAlign(); err != nil {
+		return err
+	}
+	for _, ev := range in.Folder.Evidence() {
+		b.evidence[ev.Path] = ev
+	}
+	if m, ok := in.Folder.Metadata(); ok {
+		b.meta = m
+	}
+	if in.Meta != nil {
+		b.meta = *in.Meta
+	}
+	if err := b.definitions(ctx); err != nil {
+		return err
+	}
+	if err := b.times(); err != nil {
+		return err
+	}
+	got, err := in.Record.Facets(ctx, Types...)
+	if err != nil {
+		return fmt.Errorf("%w: reading the facts Anam holds: %w", ErrNotAnswering, err)
+	}
+	b.facets = got
+	if err := b.radio(ctx); err != nil {
+		return err
+	}
+	if err := b.blackbox(ctx); err != nil {
+		return err
+	}
+	if err := b.recordings(ctx); err != nil {
+		return err
+	}
+	if err := b.retire(); err != nil {
+		return err
+	}
+	if err := b.validate(); err != nil {
+		return err
+	}
+	return b.diff(ctx)
+}
+
+// checkAlign refuses to go on when align itself did not finish: a dependency that
+// is down, or a file extract has not reached. A file that failed is a result and
+// is reported.
+func (b *build) checkAlign() error {
+	r := b.in.Align
+	if r.Error != "" {
+		if r.ExitCode() == 3 {
+			return fmt.Errorf("%w: align: %s", ErrNotAnswering, r.Error)
+		}
+		return fmt.Errorf("align: %s", r.Error)
+	}
+	for _, res := range r.Results {
+		switch {
+		case res.DependencyDown():
+			return fmt.Errorf("%w: align skipped %s: %s", ErrNotAnswering, res.File, res.Reason)
+		case res.NeedsExtract():
+			return fmt.Errorf("%w: %s: %s", ErrNeedsExtract, res.File, res.Reason)
+		}
+	}
+	return nil
+}
+
+// definitions reads the live definition of every type the proposal sends.
+func (b *build) definitions(ctx context.Context) error {
+	for _, typ := range Types {
+		d, err := b.in.Record.Definition(ctx, typ)
+		if err != nil {
+			return fmt.Errorf("%w: reading the live definition of %s: %w", ErrNotAnswering, typ, err)
+		}
+		def, err := compile(d)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		b.defs[typ] = def
+		b.rep.Definitions[typ] = def.Version
+	}
+	return nil
+}
+
+// times settles the zone, the UTC offset of the radio's clock and the anchor of
+// the placements.
+//
+// The anchor is local midnight of the date in the session's id, which never moves
+// (review 3.3 H2, open question 5, pending Matt): the fact time of the session
+// can be superseded, and a placement must not move with it. The offset is the
+// session file's radio_utc_offset, and without one, the zone Anam's definitions
+// are read in, through the tz database for the session's date (open question 9,
+// pending Matt); the report records that as an assumption.
+func (b *build) times() error {
+	zone := b.defs[TypeBlackbox].Zone
+	if zone == "" {
+		return fmt.Errorf("%w: the live definition of %s names no zone", ErrInvalid, TypeBlackbox)
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return fmt.Errorf("zone %s: %w", zone, err)
+	}
+	b.zone = loc
+	b.rep.Zone = zone
+	date, _ := time.ParseInLocation("2006-01-02", b.in.Session[:10], loc)
+	b.sessionAt = date.UTC().Format("2006-01-02T15:04:05Z")
+	if off := b.meta.RadioUTCOffset; off != "" {
+		b.offset = off
+		return nil
+	}
+	_, secs := time.Date(date.Year(), date.Month(), date.Day(), 12, 0, 0, 0, loc).Zone()
+	sign := '+'
+	if secs < 0 {
+		sign, secs = '-', -secs
+	}
+	b.offset = fmt.Sprintf("%c%02d:%02d", sign, secs/3600, secs%3600/60)
+	b.rep.Assumptions = append(b.rep.Assumptions,
+		fmt.Sprintf("The session has no session.yaml, so the radio's UTC offset is %s, the offset of %s on %s in the tz database. Pending Matt (review 3.3, question 9).", b.offset, zone, b.in.Session[:10]))
+	return nil
+}
+
+func (b *build) add(typ, id string, payload any) error {
+	raw, err := marshal(payload)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", typ, id, err)
+	}
+	h, err := wire.Hash(raw)
+	if err != nil {
+		return err
+	}
+	b.lines = append(b.lines, line{typ: typ, id: id, payload: raw, hash: h})
+	return nil
+}
+
+// note is the author's word for a fact, from the session file's judgement.
+func (b *build) note(id string) string { return b.meta.Judgement[id].Note }
+
+// radio proposes every radio log of the session.
+func (b *build) radio(ctx context.Context) error {
+	for _, res := range b.in.Align.Results {
+		if res.Job != align.RadioJob {
+			continue
+		}
+		if res.Status != align.StatusOK {
+			b.hold("radio log", res.File, "not-read", res.Reason)
+			continue
+		}
+		ev := b.evidence[res.File]
+		f, err := b.in.Traces.Read(ctx, ev)
+		if err != nil || len(f.Logs) != 1 {
+			b.hold("radio log", res.File, "not-read", fmt.Sprintf("its traces could not be read: %v", err))
+			continue
+		}
+		lg := f.Logs[0]
+		p := Radio{ID: "txlog:" + idPrefix(res.SHA256), File: FileRef{Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(ev.Size), Name: path.Base(res.File)},
+			Context: "flight", Model: modelOf(res.File), Note: b.note("txlog:" + idPrefix(res.SHA256))}
+		if err := radioFacts(lg, &p); err != nil {
+			b.hold("radio log", res.File, "not-measured", err.Error())
+			continue
+		}
+		tc, _ := lg.Column("time_ms")
+		p.At = stamp(tc.Data[0], b.offset)
+		p.EndedAt = stamp(tc.Data[len(tc.Data)-1], b.offset)
+		p.SourceTime = SourceTime{Value: strings.Replace(lg.Info["start"], "T", " ", 1), Zone: b.rep.Zone, Basis: "configuration"}
+		b.radioID[res.File] = p.ID
+		b.ids[p.ID] = true
+		if err := b.add(TypeRadio, p.ID, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// blackbox proposes each blackbox log that has a placement the bars let through,
+// and that placement after it.
+func (b *build) blackbox(ctx context.Context) error {
+	for _, res := range b.in.Align.Results {
+		if res.Job != align.BlackboxJob {
+			continue
+		}
+		for _, u := range res.Unplaced {
+			b.state[boxID(res.SHA256, u.Log)] = ReasonNoPartner
+			b.hold("blackbox log", fmt.Sprintf("%s log %d", res.File, u.Log), ReasonNoPartner, u.Reason)
+		}
+		for _, d := range res.Duplicates {
+			b.state[boxID(res.SHA256, d.Log)] = ReasonDuplicate
+		}
+		if len(res.Placements) == 0 {
+			continue
+		}
+		f, err := b.in.Traces.Read(ctx, b.evidence[res.File])
+		if err != nil {
+			return fmt.Errorf("%w: the traces of %s: %w", ErrNotAnswering, res.File, err)
+		}
+		for _, pl := range res.Placements {
+			if err := b.boxLog(res, f, pl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func boxID(sha string, log int) string { return fmt.Sprintf("bblog:%s/%d", idPrefix(sha), log) }
+
+func (b *build) boxLog(res align.Result, f traces.File, pl align.Placement) error {
+	id := boxID(res.SHA256, pl.Log)
+	what := fmt.Sprintf("%s log %d", res.File, pl.Log)
+	if reason, detail := judgeLog(pl); reason != "" {
+		b.state[id] = reason
+		b.hold("blackbox log", what, reason, detail)
+		return nil
+	}
+	radioID := b.radioID[pl.RadioFile]
+	if radioID == "" {
+		b.state[id] = ReasonNoPartner
+		b.hold("blackbox log", what, ReasonNoPartner, "its radio log, "+pl.RadioFile+", is not among the facts proposed")
+		return nil
+	}
+	i := slices.IndexFunc(f.Logs, func(l traces.Log) bool { return l.Index == pl.Log })
+	if i < 0 {
+		return fmt.Errorf("%s: the traces hold no log %d", res.File, pl.Log)
+	}
+	placement := b.placement(id, TypeBlackbox, radioID, TypeRadio, pl)
+	fact := Blackbox{ID: id, File: FileRef{Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(b.evidence[res.File].Size)},
+		LogIndex: wire.Int(int64(pl.Log)), At: stamp(pl.StartMs, b.offset), Note: b.note(id),
+		Timing: b.timing(pl.StartMs, pl.UncertaintyMs, fmt.Sprintf("First frame placed on the radio clock by %s against %s. Placement %s.", pl.Method, path.Base(pl.RadioFile), placement.ID))}
+	if err := blackboxFacts(f.Logs[i], &fact); err != nil {
+		b.state[id] = "not-measured"
+		b.hold("blackbox log", what, "not-measured", err.Error())
+		return nil
+	}
+	b.state[id] = "placed:" + pl.Method
+	b.ids[id] = true
+	if err := b.add(TypeBlackbox, id, fact); err != nil {
+		return err
+	}
+	b.placed[placement.ID] = true
+	return b.add(TypePlacement, placement.ID, placement)
+}
+
+// timing is the bounds of a time that was placed with an uncertainty, which are
+// absent when it is unknown. The window and the placement come from one value in
+// one run, so the fact's time and its placement cannot disagree (review H4).
+func (b *build) timing(startMs int64, unc *int64, note string) Timing {
+	t := Timing{Basis: "synced", Note: note}
+	if unc != nil {
+		t.Earliest = stamp(startMs-*unc, b.offset)
+		t.Latest = stamp(startMs+*unc, b.offset)
+	}
+	return t
+}
+
+// placement is the analysis.placement payload of a log on its radio log.
+func (b *build) placement(targetID, targetType, refID, refType string, pl align.Placement) Placement {
+	p := Placement{
+		SessionAt: b.sessionAt, Method: pl.Method, Status: StatusPlaced,
+		Target: Ref{Source, targetType, targetID}, Reference: Ref{Source, refType, refID},
+		OffsetMs: wire.Int(pl.OffsetMs),
+	}
+	if pl.UncertaintyMs != nil {
+		p.UncertaintyMs = wire.Int(*pl.UncertaintyMs)
+	}
+	if pl.Correlation != nil {
+		p.Correlation = wire.Fixed(*pl.Correlation, 3)
+	}
+	// analysis.placement v1 carries a throttle fit's residual only. The sticks'
+	// residual stays in the workbench until a definition has a field for it
+	// (review 3.3 Q4, pending Matt).
+	if pl.ResidualUs != nil {
+		p.ResidualUs = wire.Fixed(*pl.ResidualUs, 1)
+	}
+	p.ID = identity(p)
+	return p
+}
+
+// identity is the placement's id, built as the live definition's template builds
+// it: placement:{target source}|{type}|{id}|{reference source}|{type}|{id}|{method}.
+func identity(p Placement) string {
+	return strings.Join([]string{"placement:" + p.Target.Source, p.Target.Type, p.Target.ID, p.Reference.Source, p.Reference.Type, p.Reference.ID, p.Method}, "|")
+}
+
+func (b *build) hold(kind, what, reason, detail string) {
+	b.rep.Held = append(b.rep.Held, Held{Kind: kind, What: what, Reason: reason, Detail: detail})
+}
+
+// render writes the file: a header of // lines and then one envelope a line,
+// each in canonical form, so that a line's SHA-256 is its predicted hash.
+func (b *build) render() []byte {
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "// source: %s\n// workbench: %s\n// session: session:%s\n", Source, b.in.Version, b.in.Session)
+	var defs []string
+	for _, typ := range Types {
+		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))
+	}
+	fmt.Fprintf(&out, "// definitions: %s\n", strings.Join(defs, ", "))
+	for _, l := range b.lines {
+		fmt.Fprintf(&out, "{\"payload\":%s,\"type\":%q}\n", l.payload, l.typ)
+	}
+	return out.Bytes()
+}

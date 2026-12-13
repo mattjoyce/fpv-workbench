@@ -1,0 +1,798 @@
+package propose
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/align"
+	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
+	"github.com/mattjoyce/fpv-workbench/internal/wire"
+	"github.com/mattjoyce/fpv-workbench/internal/writer"
+)
+
+// fakeRecord is an invented Anam: the live manifests of the four types (cut
+// from the daemon at W 453) and the facts it is told it holds.
+type fakeRecord struct {
+	defs    map[string]string // type -> manifest text, so a test can break one
+	entries []anam.Entry
+	down    error
+	reads   int
+}
+
+func newRecord(t *testing.T) *fakeRecord {
+	t.Helper()
+	r := &fakeRecord{defs: map[string]string{}}
+	for _, typ := range Types {
+		raw, err := os.ReadFile(filepath.Join("testdata", "definitions", typ+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.defs[typ] = string(raw)
+	}
+	return r
+}
+
+func (r *fakeRecord) Definition(_ context.Context, typ string) (anam.Definition, error) {
+	if r.down != nil {
+		return anam.Definition{}, r.down
+	}
+	var m struct {
+		Meta struct {
+			Version int `json:"definition_version"`
+		} `json:"meta"`
+		Schema json.RawMessage `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(r.defs[typ]), &m); err != nil {
+		return anam.Definition{}, err
+	}
+	return anam.Definition{Type: typ, Version: m.Meta.Version, Schema: m.Schema, Raw: json.RawMessage(r.defs[typ])}, nil
+}
+
+func (r *fakeRecord) Facets(_ context.Context, types ...string) (anam.Facets, error) {
+	r.reads++
+	if r.down != nil {
+		return anam.Facets{}, r.down
+	}
+	out := anam.Facets{W: 453}
+	for _, typ := range types {
+		for _, e := range r.entries {
+			if e.Type == typ {
+				out.Entries = append(out.Entries, e)
+			}
+		}
+	}
+	return out, nil
+}
+
+// holds tells the record it holds a proposal's lines, as a submission would leave it.
+func (r *fakeRecord) holds(p *Proposal) {
+	for _, l := range lines(p) {
+		// One live facet per id: a resend with other bytes supersedes the old.
+		r.entries = slices.DeleteFunc(r.entries, func(e anam.Entry) bool {
+			var id struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(e.Payload, &id)
+			return e.Type == l.typ && id.ID == l.id
+		})
+		r.entries = append(r.entries, anam.Entry{Type: l.typ, Source: Source, Status: "admitted", ContentHash: l.hash, Payload: l.payload})
+	}
+}
+
+// lines reads a proposal's file back into its envelopes.
+func lines(p *Proposal) []line {
+	var out []line
+	for _, s := range strings.Split(string(p.Bytes), "\n") {
+		if s == "" || strings.HasPrefix(s, "//") {
+			continue
+		}
+		var env struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(s), &env); err != nil {
+			panic(err)
+		}
+		h, _ := wire.Hash(env.Payload)
+		var id struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(env.Payload, &id)
+		out = append(out, line{typ: env.Type, id: id.ID, payload: env.Payload, hash: h})
+	}
+	return out
+}
+
+func find(t *testing.T, p *Proposal, typ string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, l := range lines(p) {
+		if l.typ == typ {
+			var m map[string]any
+			if err := json.Unmarshal(l.payload, &m); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// The synthetic session: one radio log, one blackbox log placed on it, one clip
+// placed on that log. The files are empty; what the proposal reads of them comes
+// from the traces and the align report below.
+const (
+	sessionName = "2026-12-12-test-field"
+	radioPath   = "flights/" + sessionName + "/evidence/RadioLogs/Air75II-2026-12-12-053733.csv"
+	boxPath     = "flights/" + sessionName + "/evidence/blackbox/btfl_001.bbl"
+	clipPath    = "flights/" + sessionName + "/evidence/video/VID00002.mov"
+	radioSHA    = "50970f2cd9723712fd6daeb8ace5c0009de5cdb71ca5dc875020bd3be9db7b16"
+	boxSHA      = "48f9da6385668fe92fd4ac33df14dd6cf067a4972ee2be6a121490d8ddbd5936"
+	clipSHA     = "0ca407426c1e2eb01e832245552b466979652584e82863d9eba65aae46cf4adb"
+)
+
+// 2026-12-12 05:37:33.450 on the radio clock, read as UTC, as the traces have it.
+var radioStartMs = time.Date(2026, 12, 12, 5, 37, 33, 450_000_000, time.UTC).UnixMilli()
+
+type fakeTraces map[string]traces.File
+
+func (f fakeTraces) Read(_ context.Context, ev session.Evidence) (traces.File, error) {
+	if t, ok := f[ev.Path]; ok {
+		return t, nil
+	}
+	return traces.File{}, errors.New("no traces for " + ev.Path)
+}
+
+type fakeProbe struct{ err error }
+
+func (f fakeProbe) Probe(context.Context, session.Evidence) (Probed, error) {
+	if f.err != nil {
+		return Probed{}, f.err
+	}
+	return Probed{
+		Container: video.Container{Format: "mov", DurationS: 280.48, Video: video.ContainerVideo{Codec: "h264", Width: 720, Height: 480, FPSNum: 60, FPSDen: 1},
+			Audio: &video.ContainerAudio{Codec: "pcm_s16le", SampleRate: 32000, Channels: 1}},
+		ModTime: time.Date(2018, 6, 5, 15, 7, 4, 0, time.FixedZone("x", 10*3600)),
+	}, nil
+}
+
+func col(name string, typ traces.Type, decimals int, data ...int64) traces.Column {
+	return traces.Column{Name: name, Type: typ, Decimals: decimals, Data: data}
+}
+
+func syntheticRadio() traces.File {
+	t0 := radioStartMs
+	return traces.File{Schema: traces.Schema, Kind: traces.KindRadio, Logs: []traces.Log{{
+		Index: 1, Rows: 4, DurationUs: 300_000,
+		Info: map[string]string{"start": "2026-12-12T05:37:33.450", "sensors": "1RSS,2RSS,RQly,RSNR,ANT,RFMD,TPWR,TRSS,TQly,TSNR,Ptch,Roll,Yaw,RxBt,Curr,Capa,Bat%,FM,Rud,TxBat"},
+		Columns: []traces.Column{
+			col("time_ms", traces.I64, 0, t0, t0+100, t0+200, t0+300),
+			col("rss1", traces.I32, 0, -35, -87, -60, -41), col("rqly", traces.I32, 0, 100, 94, 100, 99), col("rsnr", traces.I32, 0, 12, 3, 9, 11),
+			col("tpwr", traces.I32, 0, 50, 50, 50, 25), col("trss", traces.I32, 0, -32, -96, -50, -40), col("tqly", traces.I32, 0, 100, 84, 100, 100),
+			col("rxbt", traces.I32, 3, 4200, 3300, 3900, 3700), col("curr", traces.I32, 3, 0, 16900, 8000, 2000), col("capa", traces.I32, 0, 1, 148, 100, 148),
+			col("txbat", traces.I32, 3, 8000, 8000, 7900, 7900),
+			{Name: "fm", Type: traces.I32, Strings: []string{"AIR*", "AIR"}, Data: []int64{0, 1, 1, 0}},
+		},
+	}}}
+}
+
+func syntheticBox() traces.File {
+	n := 300
+	tm, thr, vb, cur, en, gx, gy, gz, ax, ay, az, rx := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)
+	for i := range n {
+		tm[i] = int64(70_000_000 + i*5000)
+		thr[i] = int64(1000 + i*3)
+		vb[i] = int64(4150 - i*3)
+		cur[i] = int64(2000 + i*50)
+		en[i] = int64(i)
+		gx[i], gy[i], gz[i] = int64(i-150), int64(-i), 5
+		ax[i], ay[i], az[i] = 100, 200, 2048+int64(i)
+		if i < 2 {
+			rx[i] = 0
+		} else {
+			rx[i] = 1
+		}
+	}
+	return traces.File{Schema: traces.Schema, Kind: traces.KindBlackbox, Logs: []traces.Log{{
+		Index: 1, Rows: n, DurationUs: int64(n-1) * 5000,
+		Info: map[string]string{"firmware": "Betaflight 2026.6.0-alpha", "firmware_revision": "e92c10887", "firmware_date": "May 15 2026 06:14:55", "board": "BETAFPVG473_V2",
+			"craft_name": "AIR75 F", "acc_1g": "2048", "clean_end": "true", "flight_modes": "acro"},
+		Columns: []traces.Column{col("time_us", traces.I64, 0, tm...), col("rc_throttle", traces.I32, 0, thr...), col("vbat", traces.I32, 3, vb...), col("current", traces.I32, 3, cur...),
+			col("energy", traces.I32, 0, en...), col("gyro_roll", traces.I32, 0, gx...), col("gyro_pitch", traces.I32, 0, gy...), col("gyro_yaw", traces.I32, 0, gz...),
+			col("acc_x", traces.I32, 0, ax...), col("acc_y", traces.I32, 0, ay...), col("acc_z", traces.I32, 0, az...), col("rx_signal", traces.I32, 0, rx...)},
+	}}}
+}
+
+func f64(x float64) *float64 { return &x }
+func i64(x int64) *int64     { return &x }
+
+// syntheticReport is what align says of the session: the log placed by a
+// throttle fit and the clip placed on the log.
+func syntheticReport() align.Report {
+	startMs := radioStartMs - 20
+	pl := align.Placement{Schema: align.PlacementSchema, Kind: "blackbox", File: boxPath, SHA256: boxSHA, Log: 1, RadioFile: radioPath,
+		StartMs: startMs, OffsetMs: -20, UncertaintyMs: i64(10), Method: align.MethodThrottle, Correlation: f64(0.99866), ResidualUs: f64(20.04), Confidence: align.High}
+	clip := align.ClipPlacement{Schema: align.PlacementSchema, Kind: "clip", File: clipPath, SHA256: clipSHA, ReferenceFile: boxPath, ReferenceSHA256: boxSHA, ReferenceLog: 1,
+		RadioFile: radioPath, OffsetMs: -245097, UncertaintyMs: 40, StartMs: startMs - 245097, ReferenceUncertaintyMs: i64(10), ChainUncertaintyMs: i64(50),
+		Method: align.MethodGyroMotion, Correlation: 0.93, ResidualPx: 0.2, ClipRate: 1.001001, ClipRateBasis: "agreement", Confidence: align.High}
+	return align.Report{Schema: align.ReportSchema, Session: sessionName, OK: true, Results: []align.Result{
+		{Job: align.RadioJob, File: radioPath, SHA256: radioSHA, Status: align.StatusOK},
+		{Job: align.BlackboxJob, File: boxPath, SHA256: boxSHA, Status: align.StatusOK, Placements: []align.Placement{pl}},
+		{Job: align.VideoJob, File: clipPath, SHA256: clipSHA, Status: align.StatusOK, ClipPlacements: []align.ClipPlacement{clip}, Clip: &align.ClipSummary{Outcome: "placed"}},
+	}}
+}
+
+// rig is a session on disk and the parts a proposal reads.
+type rig struct {
+	root   string
+	t      *testing.T
+	in     Input
+	record *fakeRecord
+	report align.Report
+	tr     fakeTraces
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	root := t.TempDir()
+	for _, p := range []string{radioPath, boxPath, clipPath} {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(strings.Repeat("x", 10)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder, err := session.ReadFolder(root, sessionName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{root: root, t: t, record: newRecord(t), report: syntheticReport(),
+		tr: fakeTraces{radioPath: syntheticRadio(), boxPath: syntheticBox()}}
+	r.in = Input{Session: sessionName, Version: "test", Folder: folder, Traces: r.tr, Probe: fakeProbe{}, Record: r.record}
+	return r
+}
+
+func (r *rig) propose() (*Proposal, error) {
+	r.in.Align = r.report
+	return Propose(context.Background(), r.in)
+}
+
+func (r *rig) mustPropose() *Proposal {
+	r.t.Helper()
+	p, err := r.propose()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return p
+}
+
+func counts(p *Proposal, typ string) Counts { return p.Report.Summary[typ] }
+
+func TestAFirstProposalIsNewAndAProposalAgainstItsOwnSubmissionChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.mustPropose()
+	for _, typ := range []string{TypeRadio, TypeBlackbox, TypeRecording, TypePlacement} {
+		if c := counts(first, typ); c != (Counts{New: 1}) {
+			t.Errorf("%s: %+v", typ, c)
+		}
+	}
+	if !first.Report.OK || first.Rel != "2026-12-12/workbench-"+sessionName+"-fpv-analysis.jsonl" {
+		t.Fatalf("%+v %s", first.Report.OK, first.Rel)
+	}
+	// The invariant of review B2: after a submission, the live hash of every line
+	// is the SHA-256 of its canonical payload, and a second proposal changes nothing.
+	r.record.holds(first)
+	second := r.mustPropose()
+	for _, typ := range Types {
+		if c := counts(second, typ); c != (Counts{Unchanged: 1}) {
+			t.Errorf("%s: %+v", typ, c)
+		}
+	}
+	if string(second.Bytes) != string(first.Bytes) {
+		t.Fatal("the same inputs gave other bytes")
+	}
+}
+
+func TestTheFileHasItsHeaderAndEveryLineInCanonicalForm(t *testing.T) {
+	t.Parallel()
+	p := newRig(t).mustPropose()
+	text := string(p.Bytes)
+	for _, want := range []string{"// source: fpv-analysis\n", "// workbench: test\n", "// session: session:" + sessionName + "\n", "// definitions: ", "analysis.placement v1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in the header", want)
+		}
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if strings.HasPrefix(l, "//") {
+			continue
+		}
+		canon, err := wire.Canonical([]byte(l))
+		if err != nil || string(canon) != l {
+			t.Errorf("a line is not in canonical form:\n%s\n%s", l, canon)
+		}
+	}
+	if strings.Contains(text, "T17:") || strings.Contains(text, time.Now().Format("2006-01-02T15")) {
+		t.Error("a run time is in the file")
+	}
+}
+
+func TestEachEvidenceLineIsFollowedByItsPlacement(t *testing.T) {
+	t.Parallel()
+	var order []string
+	for _, l := range lines(newRig(t).mustPropose()) {
+		order = append(order, l.typ)
+	}
+	want := []string{TypeRadio, TypeBlackbox, TypePlacement, TypeRecording}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatal(order)
+	}
+}
+
+func TestTheBlackboxFactHasTheMeasuredValuesSpelledAsPythonSpellsThem(t *testing.T) {
+	t.Parallel()
+	p := newRig(t).mustPropose()
+	box := string(lines(p)[1].payload)
+	for _, want := range []string{
+		`"at":"2026-12-12T05:37:33.430+11:00"`, `"earliest":"2026-12-12T05:37:33.420+11:00"`, `"latest":"2026-12-12T05:37:33.440+11:00"`, `"basis":"synced"`,
+		`"frames":300`, `"log_index":1`, `"duration_s":1.5`, `"mah_fc":299.0`, `"gyro_max_dps":299.0`, `"failsafe_s":0.01`,
+		`"flight_modes":["acro"]`, `"craft_name":"AIR75 F"`, `"complete":true`, `"version":"2026.6.0-alpha"`, `"revision":"e92c10887"`,
+		`"tool":"blackbox_decode"`, `"args":"--unit-rotation raw --unit-vbat V --unit-amperage A"`, `"bytes":10`, `"vbat_start_v":4.15`,
+	} {
+		if !strings.Contains(box, want) {
+			t.Errorf("no %s in\n%s", want, box)
+		}
+	}
+	for _, not := range []string{`"cells"`, `"version":"blackbox-tools`} {
+		if strings.Contains(box, not) {
+			t.Errorf("%s was written, and it is not measured", not)
+		}
+	}
+}
+
+func TestTheRadioFactSummarisesTheSensors(t *testing.T) {
+	t.Parallel()
+	p := newRig(t).mustPropose()
+	rad := string(lines(p)[0].payload)
+	for _, want := range []string{`"rssi_1_min_dbm":-87.0`, `"rssi_1_mean_dbm":-55.8`, `"link_quality_min_pct":94.0`, `"snr_min_db":3.0`, `"tx_power_max_mw":50.0`,
+		`"downlink_rssi_min_dbm":-96.0`, `"downlink_quality_min_pct":84.0`, `"rx_batt_start_v":4.2`, `"rx_batt_min_v":3.3`, `"rx_batt_end_v":3.7`, `"current_max_a":16.9`,
+		`"capacity_mah":148.0`, `"tx_batt_v":8.0`, `"interval_s":0.1`, `"duration_s":0.3`, `"rows":4`, `"flight_modes":["AIR","AIR*"]`, `"context":"flight"`, `"model":"Air75II"`,
+		`"sensors":["1RSS","2RSS","RQly","RSNR","ANT","RFMD","TPWR","TRSS","TQly","TSNR","Ptch","Roll","Yaw","RxBt","Curr","Capa","Bat%","FM"]`,
+		`"source_time":{"basis":"configuration","value":"2026-12-12 05:37:33.450","zone":"Australia/Sydney"}`, `"ended_at":"2026-12-12T05:37:33.750+11:00"`} {
+		if !strings.Contains(rad, want) {
+			t.Errorf("no %s in\n%s", want, rad)
+		}
+	}
+}
+
+func TestThePlacementIsAtTheSessionsAnchorAndCarriesWhatV1Can(t *testing.T) {
+	t.Parallel()
+	p := newRig(t).mustPropose()
+	pl := string(lines(p)[2].payload)
+	for _, want := range []string{
+		`"id":"placement:fpv-analysis|activity.flight.betaflight|bblog:48f9da638566/1|fpv-analysis|activity.flight.edgetx|txlog:50970f2cd972|throttle-fit"`,
+		`"session_at":"2026-12-11T13:00:00Z"`, `"offset_ms":-20`, `"uncertainty_ms":10`, `"correlation":0.999`, `"residual_us":20.0`, `"status":"placed"`,
+		`"target":{"id":"bblog:48f9da638566/1","source":"fpv-analysis","type":"activity.flight.betaflight"}`,
+		`"reference":{"id":"txlog:50970f2cd972","source":"fpv-analysis","type":"activity.flight.edgetx"}`,
+	} {
+		if !strings.Contains(pl, want) {
+			t.Errorf("no %s in\n%s", want, pl)
+		}
+	}
+}
+
+func TestAClipsPlacementsAreReportedAndNotWritten(t *testing.T) {
+	t.Parallel()
+	p := newRig(t).mustPropose()
+	if len(p.Report.ClipPlacements) != 1 || !strings.Contains(p.Report.ClipPlacements[0].Status, "not written") || p.Report.ClipPlacements[0].ClipRate != 1.001001 {
+		t.Fatalf("%+v", p.Report.ClipPlacements)
+	}
+	if n := len(find(t, p, TypePlacement)); n != 1 {
+		t.Fatalf("%d placements written, want only the log's", n)
+	}
+	rec := string(lines(p)[3].payload)
+	for _, want := range []string{`"id":"rec:0ca407426c1e"`, `"at":"2026-12-12T05:33:28.333+11:00"`, `"kind":"dvr"`, `"container":"mov"`, `"duration_s":280.48`,
+		`"device_timestamp":"2018-06-05T15:07:04"`, `"fps":60.0`, `"sample_rate_hz":32000.0`, `"channels":1`, `"session_id":"session:` + sessionName + `"`,
+		`"earliest":"2026-12-12T05:33:28.283+11:00"`, `"latest":"2026-12-12T05:33:28.383+11:00"`} {
+		if !strings.Contains(rec, want) {
+			t.Errorf("no %s in\n%s", want, rec)
+		}
+	}
+	if strings.Contains(rec, `"device":`) {
+		t.Error("the device is not measured and was written")
+	}
+}
+
+func TestAnUnplacedClipIsReportedWithItsReasonAndHasNoFact(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.report.Results[2] = align.Result{Job: align.VideoJob, File: clipPath, SHA256: clipSHA, Status: align.StatusOK,
+		Clip: &align.ClipSummary{Outcome: "unplaced", Reason: "no-pack-connected", Detail: "flat picture"}}
+	p := r.mustPropose()
+	if len(find(t, p, TypeRecording)) != 0 || len(p.Report.Held) != 1 || p.Report.Held[0].Reason != "no-pack-connected" {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+}
+
+func TestPlacementsBelowTheBarsAreHeldAndFirstRowIsNeverSent(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		edit   func(*align.Placement)
+		reason string
+	}{
+		"first row":        {func(p *align.Placement) { p.Method, p.UncertaintyMs, p.Correlation = align.MethodFirstRow, nil, nil }, ReasonMethodNotSent},
+		"low confidence":   {func(p *align.Placement) { p.Confidence = align.Low }, ReasonLowConfidence},
+		"weak correlation": {func(p *align.Placement) { p.Correlation = f64(0.9) }, ReasonBelowThreshold},
+		"large residual":   {func(p *align.Placement) { p.ResidualUs = f64(61) }, ReasonBelowThreshold},
+		"no residual":      {func(p *align.Placement) { p.ResidualUs = nil }, ReasonBelowThreshold},
+		"pack power on unknown": {func(p *align.Placement) {
+			p.Method, p.UncertaintyMs, p.ResidualUs, p.SticksResidualUs = align.MethodPackPowerOn, nil, nil, f64(10)
+		}, ReasonBelowThreshold},
+		"pack power on wide": {func(p *align.Placement) {
+			p.Method, p.UncertaintyMs, p.ResidualUs, p.SticksResidualUs = align.MethodPackPowerOn, i64(51), nil, f64(10)
+		}, ReasonBelowThreshold},
+		"unknown method": {func(p *align.Placement) { p.Method = "guess" }, ReasonMethodNotSent},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			c.edit(&r.report.Results[1].Placements[0])
+			p := r.mustPropose()
+			if len(find(t, p, TypeBlackbox)) != 0 || len(find(t, p, TypePlacement)) != 0 {
+				t.Fatal("the log was proposed")
+			}
+			var got []string
+			for _, h := range p.Report.Held {
+				got = append(got, h.Reason)
+			}
+			if !reflect.DeepEqual(got, []string{c.reason}) {
+				t.Fatalf("held for %v, want %s: %+v", got, c.reason, p.Report.Held)
+			}
+		})
+	}
+}
+
+// A pack-power-on placement is sent, with the sticks' residual left in the
+// workbench, since v1 has no field for it.
+func TestAPackPowerOnPlacementSendsNoSticksResidual(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	pl := &r.report.Results[1].Placements[0]
+	pl.Method, pl.UncertaintyMs, pl.ResidualUs, pl.SticksResidualUs, pl.Correlation = align.MethodPackPowerOn, i64(28), nil, f64(35.3), f64(0.981)
+	p := r.mustPropose()
+	got := find(t, p, TypePlacement)
+	if len(got) != 1 || got[0]["residual_us"] != nil || got[0]["correlation"].(float64) != 0.981 || got[0]["method"] != "pack-power-on" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAChangedOffsetSupersedesAndNamesTheFieldAndKind(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.report.Results[1].Placements[0].OffsetMs = -30
+	r.report.Results[1].Placements[0].StartMs -= 10
+	p := r.mustPropose()
+	if c := counts(p, TypePlacement); c != (Counts{Supersede: 1}) {
+		t.Fatalf("%+v", c)
+	}
+	var changes []Change
+	for _, f := range p.Report.Facts {
+		if f.Type == TypePlacement {
+			changes = f.Changes
+		}
+	}
+	if len(changes) != 1 || changes[0].Path != "/offset_ms" || changes[0].Kind != "value" || changes[0].From != "-20" || changes[0].To != "-30" {
+		t.Fatalf("%+v", changes)
+	}
+	// The log's own time moved with it, and says so as a time and not a text.
+	for _, f := range p.Report.Facts {
+		if f.Type == TypeBlackbox {
+			var at *Change
+			for i := range f.Changes {
+				if f.Changes[i].Path == "/at" {
+					at = &f.Changes[i]
+				}
+			}
+			if at == nil || at.Kind != "time" || at.DeltaMs == nil || *at.DeltaMs != -10 {
+				t.Fatalf("%+v", f.Changes)
+			}
+		}
+	}
+}
+
+// A number spelled another way is a change to Anam, and the report says that is
+// all it is.
+func TestADifferentSpellingOfTheSameNumberIsReportedAsSpelling(t *testing.T) {
+	t.Parallel()
+	changes, err := diffPayloads([]byte(`{"a":5,"b":[1,2],"c":"x","d":1.50,"e":{"f":true},"g":"2026-12-12T05:37:33.43+11:00","h":7}`),
+		[]byte(`{"a":5.0,"b":[1,3],"c":"y","d":1.5,"e":{"f":false},"g":"2026-12-12T05:37:33.430+11:00","i":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range changes {
+		got[c.Path] = c.Kind
+	}
+	want := map[string]string{"/a": "spelling", "/b": "value", "/c": "text", "/d": "spelling", "/e/f": "value", "/g": "spelling", "/h": "removed", "/i": "added"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// What Anam holds that this run no longer places is answered with a reason code
+// and not retracted, and a placement of another session is left alone.
+func TestAPlacementAnamHoldsThatIsNoLongerPlacedIsSentUnplacedWithAReason(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.mustPropose()
+	r.record.holds(first)
+	// Another session's placement, at another anchor.
+	other := `{"id":"placement:x","session_at":"2026-12-05T13:00:00Z","target":{"source":"fpv-analysis","type":"activity.flight.betaflight","id":"bblog:111111111111/1"},` +
+		`"reference":{"source":"fpv-analysis","type":"activity.flight.edgetx","id":"txlog:222222222222"},"method":"throttle-fit","status":"placed","offset_ms":1}`
+	r.record.entries = append(r.record.entries, anam.Entry{Type: TypePlacement, Source: Source, Status: "admitted", Payload: json.RawMessage(other)})
+	// A better aligner now places the log by the pack's power-on, not the throttle.
+	pl := &r.report.Results[1].Placements[0]
+	pl.Method, pl.UncertaintyMs, pl.ResidualUs, pl.SticksResidualUs, pl.Correlation = align.MethodPackPowerOn, i64(28), nil, f64(35.3), f64(0.981)
+	second := r.mustPropose()
+	var status []string
+	for _, m := range find(t, second, TypePlacement) {
+		status = append(status, fmt.Sprintf("%s:%s:%v", m["method"], m["status"], m["reason"]))
+	}
+	want := []string{"pack-power-on:placed:<nil>", "throttle-fit:unplaced:" + ReasonMethodNA}
+	if !reflect.DeepEqual(status, want) {
+		t.Fatal(status)
+	}
+	for _, m := range find(t, second, TypePlacement) {
+		if m["status"] == "unplaced" && (m["offset_ms"] != nil || m["uncertainty_ms"] != nil) {
+			t.Fatal("an unplaced placement carries an offset")
+		}
+		if m["id"] == "placement:x" {
+			t.Fatal("another session's placement was touched")
+		}
+	}
+	// And sending it again, with Anam now holding it, is a no-op.
+	r.record.holds(second)
+	third := r.mustPropose()
+	for _, typ := range Types {
+		if c := counts(third, typ); c.New != 0 || c.Supersede != 0 {
+			t.Errorf("%s: %+v", typ, c)
+		}
+	}
+	if string(third.Bytes) != string(second.Bytes) {
+		t.Fatal("the bytes moved")
+	}
+}
+
+func TestAPlacementWhoseLogIsNoLongerThereIsRetiredAsEvidenceMissing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.report.Results[1].Placements = nil
+	r.report.Results[1].Unplaced = []align.Unplaced{{Log: 1, Reason: "no radio log pairs"}}
+	p := r.mustPropose()
+	var reasons []any
+	for _, m := range find(t, p, TypePlacement) {
+		reasons = append(reasons, m["reason"])
+	}
+	if !reflect.DeepEqual(reasons, []any{ReasonNoPartner}) {
+		t.Fatal(reasons)
+	}
+}
+
+func TestAnamNotAnsweringWritesNothingAndSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.down = &anam.Error{Kind: anam.ErrNotAnswering, Op: "GET /v1/definitions/{type}", Detail: "connection refused"}
+	p, err := r.propose()
+	if !errors.Is(err, ErrNotAnswering) || len(p.Bytes) != 0 || p.Report.OK || p.Report.Error == "" {
+		t.Fatalf("%v %d", err, len(p.Bytes))
+	}
+	out := t.TempDir()
+	w, _ := writer.New(out)
+	if err := p.Commit(w); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(out); len(entries) != 0 {
+		t.Fatal("a file was written with Anam down:", entries)
+	}
+}
+
+func TestAPayloadThatBreaksTheLiveDefinitionStopsTheProposal(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.defs[TypeBlackbox] = strings.Replace(r.record.defs[TypeBlackbox], `"duration_s": {`, `"duration_s": {
+    "maximum": 1,`, 1)
+	if r.record.defs[TypeBlackbox] == newRecord(t).defs[TypeBlackbox] {
+		t.Fatal("the test did not change the definition")
+	}
+	p, err := r.propose()
+	if !errors.Is(err, ErrInvalid) || len(p.Bytes) != 0 || !strings.Contains(err.Error(), "bblog:48f9da638566/1") || !strings.Contains(err.Error(), "/duration_s") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAPlacementIdThatIsNotWhatTheTemplateBuildsStopsTheProposal(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	def, err := compile(mustDef(t, r.record, TypePlacement))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.mustPropose()
+	good := lines(p)[2]
+	if err := def.check(good.id, good.payload); err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(string(good.payload), "|throttle-fit", "|throttle", 1)
+	if err := def.check(good.id, []byte(bad)); err == nil || !strings.Contains(err.Error(), "identity template") {
+		t.Fatal(err)
+	}
+}
+
+func mustDef(t *testing.T, r *fakeRecord, typ string) anam.Definition {
+	t.Helper()
+	d, err := r.Definition(context.Background(), typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// Local midnight of the date in the session's id, in the zone of Anam's
+// definitions, is the anchor; the offset comes from the tz database for that
+// date unless the session file gives one.
+func TestTheAnchorAndTheOffsetFollowTheSessionsDate(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	p := r.mustPropose()
+	if !strings.Contains(string(p.Bytes), `"session_at":"2026-12-11T13:00:00Z"`) || !strings.Contains(string(p.Bytes), "+11:00") ||
+		len(p.Report.Assumptions) != 1 || !strings.Contains(p.Report.Assumptions[0], "Pending Matt") {
+		t.Fatalf("%v", p.Report.Assumptions)
+	}
+	// A session file's offset is used, and nothing is assumed.
+	r2 := newRig(t)
+	r2.in.Meta = &session.Metadata{Version: 1, RadioUTCOffset: "+05:30"}
+	p2 := r2.mustPropose()
+	if !strings.Contains(string(p2.Bytes), "T05:37:33.430+05:30") || len(p2.Report.Assumptions) != 0 {
+		t.Fatalf("%v", p2.Report.Assumptions)
+	}
+	// A winter date has the other offset, with no change to the code.
+	if off := func() string {
+		r3 := newRig(t)
+		r3.in.Session = "2026-06-05-x"
+		q, err := r3.propose()
+		_ = err
+		return q.Report.Assumptions[0]
+	}(); !strings.Contains(off, "+10:00") {
+		t.Fatal(off)
+	}
+}
+
+func TestTheJudgementOfTheSessionFileBecomesTheNote(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Meta = &session.Metadata{Version: 1, Judgement: map[string]session.Judgement{
+		"txlog:50970f2cd972": {Note: "Arm switch on, arming blocked; never armed."}, "rec:0ca407426c1e": {Note: "Pack 1."}}}
+	p := r.mustPropose()
+	if !strings.Contains(string(lines(p)[0].payload), `"note":"Arm switch on, arming blocked; never armed."`) || !strings.Contains(string(lines(p)[3].payload), `"note":"Pack 1."`) {
+		t.Fatal("a note was not carried")
+	}
+}
+
+func TestFlightsAndEventsThatNameASupersededFactAreListedToResend(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.record.entries = append(r.record.entries,
+		anam.Entry{Type: "activity.flight", Source: "fpv-records", Status: "admitted", Payload: json.RawMessage(`{"id":"flight:2026-12-12-pack-1","arms":[{"log_id":"bblog:48f9da638566/1"}]}`)},
+		anam.Entry{Type: "activity.flight", Source: "fpv-records", Status: "admitted", Payload: json.RawMessage(`{"id":"flight:other","arms":[{"log_id":"bblog:ffffffffffff/1"}]}`)})
+	r.report.Results[1].Placements[0].StartMs += 7
+	p := r.mustPropose()
+	if len(p.Report.ToResend) != 1 || p.Report.ToResend[0].ID != "flight:2026-12-12-pack-1" || p.Report.ToResend[0].Names != "bblog:48f9da638566/1" {
+		t.Fatalf("%+v", p.Report.ToResend)
+	}
+}
+
+// A payload holds no float of any width, so no number is spelled by the JSON
+// encoder instead of by wire (review 3.3 H1).
+func TestNoPayloadTypeHasAFloat(t *testing.T) {
+	t.Parallel()
+	for _, v := range []any{Blackbox{}, Radio{}, Recording{}, Placement{}} {
+		if err := wire.NoFloats(reflect.TypeOf(v)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestAnAlignThatStoppedStopsTheProposalAndAFileExtractHasNotReachedIsTheCallersStep(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.report.Error = "the data root is not answering"
+	if p, err := r.propose(); err == nil || len(p.Bytes) != 0 {
+		t.Fatal("a stopped align was proposed from")
+	}
+	// A real align over the session on disk, with a cache that holds nothing:
+	// every file is skipped, which is a step the caller missed.
+	r2 := newRig(t)
+	cfg := config.Config{DataRoot: r2.root}
+	r2.report = align.RunReader(context.Background(), cfg, sessionName, emptyCache{}, align.Options{Version: "test", WithoutVideo: true})
+	if _, err := r2.propose(); !errors.Is(err, ErrNeedsExtract) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// emptyCache is a cache that holds nothing extracted.
+type emptyCache struct{}
+
+func (emptyCache) Read(context.Context, session.Evidence) (traces.File, error) {
+	return traces.File{}, extract.ErrNotExtracted
+}
+
+func (emptyCache) Digest(_ context.Context, ev session.Evidence) (string, error) {
+	return ev.SHA256, nil
+}
+
+func TestACommittedProposalIsWrittenOnceAndLeftAloneAfterwards(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	out := t.TempDir()
+	w, err := writer.New(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.mustPropose()
+	if err := p.Commit(w); err != nil || p.Report.Files[0].Outcome != "written" {
+		t.Fatal(err, p.Report.Files)
+	}
+	got, err := os.ReadFile(filepath.Join(out, p.Rel))
+	if err != nil || string(got) != string(p.Bytes) {
+		t.Fatal(err)
+	}
+	again := r.mustPropose()
+	if err := again.Commit(w); err != nil || again.Report.Files[0].Outcome != "unchanged" {
+		t.Fatal(err, again.Report.Files)
+	}
+}
+
+func TestAProposalWithNoFactsWritesNoFile(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.report.Results = nil
+	p := r.mustPropose()
+	out := t.TempDir()
+	w, _ := writer.New(out)
+	if err := p.Commit(w); err != nil || len(p.Bytes) != 0 {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(out); len(entries) != 0 {
+		t.Fatal("an empty file was made:", entries)
+	}
+}
+
+func TestADefinitionOfAnotherVersionIsNamedInTheHeaderAndTheReport(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.defs[TypeRadio] = strings.Replace(r.record.defs[TypeRadio], `"definition_version": 1`, `"definition_version": 2`, 1)
+	p := r.mustPropose()
+	if p.Report.Definitions[TypeRadio] != 2 || !strings.Contains(string(p.Bytes), "activity.flight.edgetx v2") {
+		t.Fatalf("%v", p.Report.Definitions)
+	}
+}
