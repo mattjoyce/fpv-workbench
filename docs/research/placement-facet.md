@@ -24,21 +24,33 @@ to a match.
 Use signed integer milliseconds for target start minus reference start. Use
 integer milliseconds, rounded up, for local timing uncertainty. Omit uncertainty
 when it is unknown. Where available, round correlation to three decimal places
-and throttle residual to one decimal place in microseconds. Normalize negative
-zero and render each optional decimal with its fixed scale in the bytes sent to
-Anam. The Python submitter currently parses and reserializes JSONL, so it must
-preserve or restore those numeric spellings for this type before the producer goes
-live. Anam canonicalizes key order and whitespace while preserving numeric
-spellings. Omit run timestamps and other volatile diagnostics.
+and throttle residual to one decimal place in microseconds, and normalize
+negative zero. Spell each rounded number as Python's `repr` of the rounded value
+(`round(x, n)`): the shortest digits that read back to the same float, always with
+a decimal point, so `0.95` and `5.0` and never `0.950` or `5`. The Python
+submitter parses and reserializes every line and spells numbers that way
+whatever the file said, so the bytes of the file are what Anam hashes only when
+they already have that spelling, and a number spelled any other way is a different
+fact. Anam canonicalizes key order and whitespace while preserving numeric
+spellings. Omit run timestamps and other volatile diagnostics. (Rung 3.3; this
+replaces "render each optional decimal with its fixed scale", which the submitter
+cannot honour; Matt, 2026-12-13, rung 3.3 Q1.)
 
 Report rejected attempts in the proposal. If a previously placed match becomes
-unusable, propose an `unplaced` version of the same identity with a stable reason
-code. A rejected attempt with no prior usable match needs only the report.
+unusable, or a better aligner places the log by another method, propose an
+`unplaced` version of the same identity with a stable reason code
+(`method-not-applicable`, `below-threshold`, `no-partner`, `evidence-missing`,
+`duplicate-of-another-log`, `low-confidence`, `method-not-sent`, `not-measured`). The producer sends every identity it
+has sent, placed or unplaced, on every run, and retracts nothing. A rejected
+attempt with no prior usable match needs only the report, and a `first-row`
+placement, which assumes and does not measure, is never sent. (Rung 3.3 Q6, Matt, 2026-12-13.)
 
 ## Reading and selecting a placement
 
-Use the session's stable fact time for `session_at`, emitted in UTC. Offset
-corrections leave that anchor fixed. The placement sits at the session anchor in
+Use the session's stable anchor for `session_at`, emitted in UTC: local midnight
+of the date in the session's id in the record's zone (`2026-12-11T13:00:00Z` for
+2026-12-12-peace-park). It is not the `activity.session` fact's `at`, which can be
+superseded. Offset corrections leave that anchor fixed. (Rung 3.3 Q5, Matt, 2026-12-13.) The placement sits at the session anchor in
 Anam. The workbench derives the aligned start for a consumer by adding the offsets
 along the reference chain to the radio log start. Follow only chains in the same
 session. Require a complete, acyclic chain ending at a known radio time, and

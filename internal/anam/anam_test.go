@@ -649,7 +649,7 @@ func TestStatusDefinitionsAndDefinition(t *testing.T) {
 		case "/v1/definitions":
 			writeJSON(w, 200, map[string]any{"definitions": []map[string]any{{"type": "activity.flight-event", "origin": "registered", "current": 2, "versions": []int{1, 2}, "new": "field"}}})
 		case "/v1/definitions/activity.flight-event":
-			_, _ = w.Write([]byte(`{"type":"activity.flight-event","definition_version":2,"schema":{"type":"object","properties":{"id":{"type":"string"}}},"handling":{"guidance":"x"}}`))
+			_, _ = w.Write([]byte(`{"meta":{"facet_type":"activity.flight-event","definition_version":2},"schema":{"type":"object","properties":{"id":{"type":"string"}}},"handling":{"guidance":"x"}}`))
 		default:
 			return false
 		}
@@ -676,6 +676,46 @@ func TestStatusDefinitionsAndDefinition(t *testing.T) {
 		if _, err := c.Definition(t.Context(), bad); !errors.Is(err, ErrUnexpected) {
 			t.Fatal(bad, err)
 		}
+	}
+}
+
+// A manifest as Anam publishes it keeps its version under meta. The repository's
+// copy of analysis.placement is one cut from the live daemon, so it is the
+// shape the reader must take. Reading the version from the top of the document
+// gave every type version 0 (review 3.3, A4).
+func TestDefinitionVersionIsReadFromMetaOfARealManifest(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../definitions/analysis.placement.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/definitions/analysis.placement" {
+			return false
+		}
+		_, _ = w.Write(raw)
+		return true
+	}
+	d, err := f.client().Definition(t.Context(), "analysis.placement")
+	if err != nil || d.Version != 1 || d.Type != "analysis.placement" || !strings.Contains(string(d.Schema), `"required"`) {
+		t.Fatal(d.Version, err)
+	}
+}
+
+// A manifest with no version is refused, never read as version 0.
+func TestDefinitionWithoutAVersionIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/definitions/x.y" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"definition_version":3,"meta":{"facet_type":"x.y"},"schema":{}}`))
+		return true
+	}
+	if _, err := f.client().Definition(t.Context(), "x.y"); !errors.Is(err, ErrUnexpected) {
+		t.Fatal(err)
 	}
 }
 
@@ -725,7 +765,7 @@ func TestLiveChecksAgainstTheFake(t *testing.T) {
 		case "/v1/definitions":
 			writeJSON(w, 200, map[string]any{"definitions": []map[string]any{{"type": typeEvent, "origin": "registered", "current": 1, "versions": []int{1}}}})
 		case "/v1/definitions/" + typeEvent:
-			_, _ = w.Write([]byte(`{"definition_version":1,"schema":{"properties":{"id":{"type":"string","pattern":"^event:"}}}}`))
+			_, _ = w.Write([]byte(`{"meta":{"facet_type":"activity.flight-event","definition_version":1},"schema":{"properties":{"id":{"type":"string","pattern":"^event:"}}}}`))
 		default:
 			return false
 		}

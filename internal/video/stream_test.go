@@ -190,3 +190,32 @@ func TestMeasuringAClipTwiceGivesTheSameBytes(t *testing.T) {
 		t.Error("two measurements of one clip differ")
 	}
 }
+
+// A container's facts are read as ffprobe prints them, a recording with no sound
+// has no audio, and a file with no picture or no length is refused.
+func TestTheContainerProbeIsReadAsFFprobePrintsIt(t *testing.T) {
+	t.Parallel()
+	const doc = `{"streams":[{"codec_type":"video","codec_name":"h264","width":720,"height":480,"r_frame_rate":"60/1"},
+	  {"codec_type":"audio","codec_name":"pcm_s16le","sample_rate":"32000","channels":1}],
+	  "format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"280.480000","tags":{"creation_time":"2018-06-05T05:07:04.000000Z"}}}`
+	got, err := parseContainer([]byte(doc))
+	want := Container{Format: "mov", DurationS: 280.48, CreationTime: "2018-06-05T05:07:04.000000Z",
+		Video: ContainerVideo{Codec: "h264", Width: 720, Height: 480, FPSNum: 60, FPSDen: 1},
+		Audio: &ContainerAudio{Codec: "pcm_s16le", SampleRate: 32000, Channels: 1}}
+	if err != nil || got.Audio == nil || *got.Audio != *want.Audio || got.Video != want.Video || got.Format != want.Format || got.DurationS != want.DurationS || got.CreationTime != want.CreationTime {
+		t.Fatalf("%+v %v", got, err)
+	}
+	silent, err := parseContainer([]byte(`{"streams":[{"codec_type":"video","codec_name":"h264","width":2,"height":2,"r_frame_rate":"30/1"}],"format":{"format_name":"mp4","duration":"1.0"}}`))
+	if err != nil || silent.Audio != nil || silent.CreationTime != "" {
+		t.Fatalf("%+v %v", silent, err)
+	}
+	for name, bad := range map[string]string{
+		"no picture": `{"streams":[{"codec_type":"audio"}],"format":{"format_name":"wav","duration":"1"}}`,
+		"no length":  `{"streams":[{"codec_type":"video"}],"format":{"format_name":"mp4"}}`,
+		"garbage":    `x`,
+	} {
+		if _, err := parseContainer([]byte(bad)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}

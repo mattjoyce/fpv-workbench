@@ -78,6 +78,10 @@ const usage = `usage: workbench <command>
                            (JSON report on stdout, --retry reruns cached failures)
   align <session>          place blackbox logs on the radio clock by throttle fit and find
                            the packs (JSON report on stdout; reads the cache extract filled)
+  propose <session> [--out folder] [--dry-run]
+                           write the session's measured facts and placements as a facts
+                           file for anam_submit.py, and report what each would do to Anam
+                           (needs Anam; posts nothing; JSON report on stdout)
 
 Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not answering.
 `
@@ -104,6 +108,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "align" {
 		return alignCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "propose" {
+		return proposeCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)

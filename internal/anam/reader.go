@@ -241,3 +241,35 @@ func (rd *read) radio(ctx context.Context, s sessionPayload) ([]Entry, error) {
 		return err == nil && !at.Before(from) && !at.After(to) && (p.Context == "" || p.Context == "flight")
 	}), nil
 }
+
+// Facets are the live facets of some types, read at one watermark.
+type Facets struct {
+	W uint64
+	// Entries lists the types in the order asked, each in the order Anam served
+	// it. An entry keeps its facet id, source, content hash and payload as Anam
+	// has them, so a caller can say which fact a proposal would supersede.
+	Entries []Entry
+}
+
+// Facets reads every live facet of the given types, of any session, following
+// every page, so the list is whole or the call fails.
+func (r *Reader) Facets(ctx context.Context, types ...string) (Facets, error) {
+	rd := &read{c: r.c}
+	var out Facets
+	for _, typ := range types {
+		all, err := rd.entries(ctx, typ, window{})
+		if err != nil {
+			return Facets{}, err
+		}
+		for _, e := range all {
+			if e.Type != typ {
+				return Facets{}, unexpected("GET /v1/timeline", "asked for %s, got an entry of another type", typ)
+			}
+			if e.Live() {
+				out.Entries = append(out.Entries, e)
+			}
+		}
+	}
+	out.W = rd.w
+	return out, nil
+}

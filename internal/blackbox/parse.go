@@ -135,6 +135,12 @@ func parseHeaders(r io.Reader) (headerInfo, error) {
 			h.info["craft_name"] = value
 		case "acc_1G":
 			h.info["acc_1g"] = value
+		case "vbatref":
+			// The pack's voltage when the log began, in hundredths of a volt.
+			h.info["vbat_ref"] = value
+		case "vbatcellvoltage":
+			// The least, warning and greatest cell voltage, in hundredths of a volt.
+			h.info["vbat_cell_voltage"] = value
 		}
 	}
 	return h, nil

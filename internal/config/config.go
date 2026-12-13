@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/mattjoyce/ashlar"
 	"github.com/mattjoyce/ashlar/schema"
@@ -24,7 +25,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "ffmpeg", "ffprobe"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -53,8 +54,12 @@ type Config struct {
 	WorkerRestartWindow time.Duration
 	// Tool paths are absolute, or a bare name that is looked up on PATH.
 	BlackboxDecode string
-	FFmpeg         string
-	FFprobe        string
+	// BlackboxDecodeLabel is the label a blackbox fact names its decoder by, for
+	// a binary that is not built from a checkout. Empty means the label is read
+	// from the git checkout that holds the binary.
+	BlackboxDecodeLabel string
+	FFmpeg              string
+	FFprobe             string
 
 	settings []Setting
 }
@@ -294,6 +299,11 @@ func (c *Config) set(key, value string) error {
 		c.ListenAddress = value
 	case "blackbox_decode":
 		c.BlackboxDecode = value
+	case "blackbox_decode_label":
+		if err := validDecoderLabel(value); err != nil {
+			return fmt.Errorf("blackbox_decode_label: %w", err)
+		}
+		c.BlackboxDecodeLabel = value
 	case "ffmpeg":
 		c.FFmpeg = value
 	case "ffprobe":
@@ -314,6 +324,20 @@ func (c *Config) set(key, value string) error {
 			return errors.New("worker_restarts must be a nonnegative count")
 		}
 		c.WorkerRestarts = n
+	}
+	return nil
+}
+
+// validDecoderLabel judges the label a blackbox fact names its decoder by: printable
+// text of at most 64 bytes, since it goes into every blackbox fact. Empty is no label.
+func validDecoderLabel(label string) error {
+	if len(label) > 64 {
+		return fmt.Errorf("at most 64 bytes, and this is %d", len(label))
+	}
+	for _, r := range label {
+		if !unicode.IsPrint(r) {
+			return errors.New("printable text only")
+		}
 	}
 	return nil
 }

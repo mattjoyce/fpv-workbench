@@ -38,7 +38,7 @@ const ReportSchema = "workbench.extract/1"
 const (
 	DecodeJob = "blackbox-decode"
 	RadioJob  = "radio-parse"
-	radioVer  = "1"
+	radioVer  = "2"
 	// MotionJob measures a clip's camera motion, a sample for each pair of frames.
 	MotionJob = "camera-motion"
 )
@@ -57,7 +57,7 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 	return KeyFor(DecodeJob, digest, toolVersion)
 }
 
-func decodeVersion() string { return fmt.Sprintf("3-m%d", blackbox.ModeTableRevision) }
+func decodeVersion() string { return fmt.Sprintf("4-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
 const (

@@ -14,6 +14,7 @@
     "worker_restarts": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+$"}]},
     "listen_address": {"$ref": "#/$defs/text"},
     "blackbox_decode": {"$ref": "#/$defs/text"},
+    "blackbox_decode_label": {"$ref": "#/$defs/text"},
     "ffmpeg": {"$ref": "#/$defs/text"},
     "ffprobe": {"$ref": "#/$defs/text"}
   }

@@ -116,7 +116,9 @@ func Headers(revision string) string {
 		"Firmware date,\"Jan  1 2026 00:00:00\"\n" +
 		"Board information,\"ABCD TESTBOARD\"\n" +
 		"Craft name,\"TEST CRAFT\"\n" +
-		"acc_1G,\"2048\"\n"
+		"acc_1G,\"2048\"\n" +
+		"vbatcellvoltage,\"330,360,440\"\n" +
+		"vbatref,\"421\"\n"
 }
 
 // Options say what the script does on a decode.

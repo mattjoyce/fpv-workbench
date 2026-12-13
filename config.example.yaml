@@ -24,5 +24,10 @@ worker_restart_window: 1m
 # is looked up on PATH; a path is used as written (~/ is your home directory, a
 # relative path is relative to this file).
 # blackbox_decode: ~/Projects/blackbox-tools/obj/blackbox_decode
+# The label a blackbox fact names its decoder by, printable text of at most 64
+# bytes. Leave it out for a binary built in the obj folder of a git checkout called
+# blackbox-tools, and the label is "blackbox-tools <7 characters of the revision>"
+# (with -dirty for a changed tree). Set it for a binary that is not.
+# blackbox_decode_label: blackbox-tools 49e18ca
 # ffmpeg: /usr/local/bin/ffmpeg
 # ffprobe: /usr/local/bin/ffprobe
