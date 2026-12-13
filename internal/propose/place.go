@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,8 +38,14 @@ func (b *build) recordings(ctx context.Context) error {
 			b.hold("recording", res.File, res.Clip.Reason, res.Clip.Detail)
 			continue
 		}
-		best, ok := b.bestClipPlacement(res, recID)
-		if !ok {
+		best, reason := b.bestClipPlacement(res, recID)
+		switch reason {
+		case "":
+		case ReasonReferenceNotPlaced:
+			b.state[recID] = reason
+			b.hold("recording", res.File, reason, "every log that places the clip within the bars is held or retired in this run, so the clip has no time that rests on a placed log")
+			continue
+		default:
 			b.state[recID] = ReasonBelowThreshold
 			b.hold("recording", res.File, ReasonBelowThreshold, "no placement of the clip clears the bars, so it has no time to propose")
 			continue
@@ -46,7 +53,7 @@ func (b *build) recordings(ctx context.Context) error {
 		ev := b.evidence[res.File]
 		probed, err := b.in.Probe.Probe(ctx, ev)
 		if err != nil {
-			b.hold("recording", res.File, "not-probed", err.Error())
+			b.fail("recording", res, "ffprobe: "+err.Error(), true)
 			continue
 		}
 		refID := boxID(best.ReferenceSHA256, best.ReferenceLog)
@@ -68,61 +75,111 @@ func (b *build) recordings(ctx context.Context) error {
 	return nil
 }
 
-// keepHeldTime leaves the time Anam holds for the recording as it is when the new
-// start falls inside the window the held one states and rests on the same log.
-// The picture's fit comes out a few milliseconds apart on another machine, and a
-// window is the author's own statement of how far that may be: a start inside it
-// is the same time known again, and sending it as new would supersede a fact for
-// nothing (review 3.3 S2).
-func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID string) {
-	e, ok := b.live[TypeRecording+"\x00"+rec.ID]
-	if !ok {
-		return
+// heldReference is the log a recording on Anam says its time rests on, read from
+// the note that this producer wrote, or empty for a time that was not placed by it.
+var heldReference = regexp.MustCompile(` on (bblog:[0-9a-f]{12}/[0-9]+),`)
+
+// heldRecording is what Anam holds of a recording's time: its `at`, its timing,
+// and the log the timing names.
+func (b *build) heldRecording(id string) (at string, t Timing, ref string, ok bool) {
+	e, found := b.live[TypeRecording+"\x00"+id]
+	if !found {
+		return "", Timing{}, "", false
 	}
 	var old struct {
 		At     string `json:"at"`
 		Timing Timing `json:"timing"`
 	}
-	if json.Unmarshal(e.Payload, &old) != nil || old.Timing.Basis != "synced" || !strings.Contains(old.Timing.Note, refID) {
+	if json.Unmarshal(e.Payload, &old) != nil || old.Timing.Basis != "synced" {
+		return "", Timing{}, "", false
+	}
+	if m := heldReference.FindStringSubmatch(old.Timing.Note); m != nil {
+		ref = m[1]
+	}
+	return old.At, old.Timing, ref, true
+}
+
+// keepHeldTime leaves the time Anam holds for the recording as it is when the new
+// placement is the same statement known again: it rests on exactly the same log,
+// the new start lies inside the window the held one states, the held time lies
+// inside the new window, and the new uncertainty is no smaller than the held one.
+// The picture's fit comes out a few milliseconds apart on another machine, and a
+// start inside a window that is no wider than the new one is not a different
+// time. A tighter new window is better knowledge, and is sent (review 3.3 S2).
+func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID string) {
+	at, held, heldRef, ok := b.heldRecording(rec.ID)
+	if !ok || heldRef != refID || best.ChainUncertaintyMs == nil {
 		return
 	}
-	lo, err1 := time.Parse(time.RFC3339Nano, old.Timing.Earliest)
-	hi, err2 := time.Parse(time.RFC3339Nano, old.Timing.Latest)
+	lo, err1 := time.Parse(time.RFC3339Nano, held.Earliest)
+	hi, err2 := time.Parse(time.RFC3339Nano, held.Latest)
+	heldAt, err3 := time.Parse(time.RFC3339Nano, at)
 	// The start is read as the held times are, on the radio's clock with the
 	// session's offset, so that both are the same kind of instant.
-	start, err3 := time.Parse(time.RFC3339Nano, stamp(best.StartMs, b.offset))
-	if err1 != nil || err2 != nil || err3 != nil || start.Before(lo) || start.After(hi) {
+	start, err4 := time.Parse(time.RFC3339Nano, stamp(best.StartMs, b.offset))
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 		return
 	}
-	rec.At, rec.Timing = old.At, old.Timing
-	b.kept[rec.ID] = fmt.Sprintf("the new start, %s, lies inside the held window %s to %s on the same log, %s, so the held time stands",
-		stamp(best.StartMs, b.offset), old.Timing.Earliest, old.Timing.Latest, refID)
+	unc := time.Duration(*best.ChainUncertaintyMs) * time.Millisecond
+	if start.Before(lo) || start.After(hi) || heldAt.Before(start.Add(-unc)) || heldAt.After(start.Add(unc)) || unc < hi.Sub(lo)/2 {
+		return
+	}
+	rec.At, rec.Timing = at, held
+	b.kept[rec.ID] = fmt.Sprintf("the new start, %s, lies inside the held window %s to %s on the same log, %s, and the held time inside the new one, so the held time stands",
+		stamp(best.StartMs, b.offset), held.Earliest, held.Latest, refID)
 }
 
 // bestClipPlacement reports every placement of the clip and picks the one the
-// recording's time rests on: the least chain uncertainty among those that pass,
-// then the first by log.
-func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPlacement, bool) {
-	var passing []align.ClipPlacement
+// recording's time rests on. A placement counts when it clears the bars and its
+// log is placed in this run, so that a recording never claims a synced time
+// through a log whose placement is held or retired. Among those, the log the held
+// time rests on if it still counts, then the least chain uncertainty, then the
+// first by log. The reason is empty when one is picked, ReasonReferenceNotPlaced
+// when the bars let some through and every one's log is not placed, and
+// ReasonBelowThreshold when none clears the bars.
+func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPlacement, string) {
+	var counting []align.ClipPlacement
+	blocked := false
+	_, _, heldRef, _ := b.heldRecording(recID)
 	for _, cp := range res.ClipPlacements {
+		refID := boxID(cp.ReferenceSHA256, cp.ReferenceLog)
 		reason, detail := judgeClip(cp)
-		r := ClipReport{Recording: recID, Reference: boxID(cp.ReferenceSHA256, cp.ReferenceLog), Method: cp.Method, OffsetMs: cp.OffsetMs,
+		if reason == "" && !strings.HasPrefix(b.state[refID], "placed:") {
+			blocked = true
+			reason, detail = ReasonReferenceNotPlaced, "the log it is placed on is not placed in this run"
+			if st := b.state[refID]; st != "" {
+				detail += " (" + st + ")"
+			}
+		}
+		r := ClipReport{Recording: recID, Reference: refID, Method: cp.Method, OffsetMs: cp.OffsetMs,
 			UncertaintyMs: &cp.UncertaintyMs, ChainMs: cp.ChainUncertaintyMs, Correlation: cp.Correlation, ResidualPx: cp.ResidualPx, ClipRate: cp.ClipRate,
 			Status: "not written: analysis.placement v1 has no clock rate field (until version 2, question 4)"}
 		if reason != "" {
 			r.Status = "held, " + reason + ": " + detail
 		} else {
-			passing = append(passing, cp)
+			counting = append(counting, cp)
 		}
 		b.rep.ClipPlacements = append(b.rep.ClipPlacements, r)
 	}
-	if len(passing) == 0 {
-		return align.ClipPlacement{}, false
+	if len(counting) == 0 {
+		if blocked {
+			return align.ClipPlacement{}, ReasonReferenceNotPlaced
+		}
+		return align.ClipPlacement{}, ReasonBelowThreshold
 	}
-	slices.SortStableFunc(passing, func(a, c align.ClipPlacement) int {
-		return cmp.Or(cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
+	slices.SortStableFunc(counting, func(a, c align.ClipPlacement) int {
+		return cmp.Or(
+			cmp.Compare(boolRank(boxID(c.ReferenceSHA256, c.ReferenceLog) == heldRef), boolRank(boxID(a.ReferenceSHA256, a.ReferenceLog) == heldRef)),
+			cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
 	})
-	return passing[0], true
+	return counting[0], ""
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // fromContainer fills the recording from what ffprobe said of it. The device the

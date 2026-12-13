@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
@@ -54,6 +57,13 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	fail := func(err error) (*Proposal, error) {
 		return &Proposal{Report: StoppedReport(opt.Version, name, err)}, err
 	}
+	// The name is judged before any read: a bad one is the caller's.
+	if err := checkName(name); err != nil {
+		return fail(err)
+	}
+	if err := sessionFolderExists(cfg.DataRoot, name, opt.Deadline); err != nil {
+		return fail(err)
+	}
 	out := opt.Out
 	if out == "" {
 		out = filepath.Join(cfg.DataRoot, "anam", "out")
@@ -67,7 +77,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	}
 	client, err := anam.New(cfg.AnamURL, cfg.TokenFile, 0)
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%w: %w", ErrUsage, err))
 	}
 	defer client.Close()
 	rec, err := openRecord(ctx, client)
@@ -75,21 +85,53 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 		return fail(fmt.Errorf("%w: %w", ErrNotAnswering, err))
 	}
 	p, err := proposeSession(ctx, cfg, name, rec, opt)
-	if err != nil {
+	// A proposal that is partial, because a file failed that no retry would help,
+	// carries its file: the rest is written and the error is still returned, so the
+	// caller notices. Any other error leaves nothing to write.
+	if err != nil && !errors.Is(err, ErrPartial) {
 		return p, err
 	}
 	if opt.DryRun {
 		for i := range p.Report.Files {
 			p.Report.Files[i].Outcome = "dry-run"
 		}
-		return p, nil
-	}
-	if err := p.Commit(w); err != nil {
-		err = fmt.Errorf("%w: %w", ErrIO, err)
-		p.Report.OK, p.Report.Error = false, err.Error()
 		return p, err
 	}
-	return p, nil
+	if cerr := p.Commit(w); cerr != nil {
+		cerr = targetError(cerr)
+		p.Report.OK, p.Report.Error = false, cerr.Error()
+		return p, cerr
+	}
+	return p, err
+}
+
+// sessionFolderExists says whether the session's folder is in the data root,
+// under the deadline: one that is not there is the caller's mistake, and one that
+// cannot be asked is the machine's.
+func sessionFolderExists(dataRoot, name string, deadline time.Duration) error {
+	full := filepath.Join(dataRoot, "flights", name)
+	_, err := config.Within("stat "+name, deadline, func() (os.FileInfo, error) { return os.Stat(full) })
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, config.ErrNotAnswering):
+		return fmt.Errorf("%w: %w", ErrNotAnswering, err)
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%w: there is no session folder %s in the data root", ErrUsage, name)
+	}
+	return fmt.Errorf("%w: %w", ErrNotAnswering, err)
+}
+
+// checkName judges a session's name before anything is read: it is a folder name
+// that begins with a date.
+func checkName(name string) error {
+	if len(name) < 11 || strings.ContainsAny(name, "/\\") {
+		return fmt.Errorf("%w: %q is not a session folder name that begins with a date", ErrUsage, name)
+	}
+	if _, err := time.Parse("2006-01-02", name[:10]); err != nil || name[10] != '-' {
+		return fmt.Errorf("%w: %q is not a session folder name that begins with a date", ErrUsage, name)
+	}
+	return nil
 }
 
 // targetError says which kind of stop a target folder that could not be used is:
@@ -110,10 +152,13 @@ func proposeSession(ctx context.Context, cfg config.Config, name string, rec Rec
 	fail := func(err error) (*Proposal, error) {
 		return &Proposal{Report: StoppedReport(opt.Version, name, err)}, err
 	}
-	folder, _, err := extract.ReadFolder(cfg.DataRoot, name, opt.Deadline)
+	folder, code, err := extract.ReadFolder(cfg.DataRoot, name, opt.Deadline)
 	if err != nil {
-		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, session.ErrUnreadable) {
+		switch {
+		case errors.Is(err, config.ErrNotAnswering), errors.Is(err, session.ErrUnreadable), code == 3:
 			err = fmt.Errorf("%w: %w", ErrNotAnswering, err)
+		default: // a session that is not there, or is not valid evidence
+			err = fmt.Errorf("%w: %w", ErrUsage, err)
 		}
 		return fail(err)
 	}

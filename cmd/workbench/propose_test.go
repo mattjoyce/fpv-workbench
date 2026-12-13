@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,7 +56,7 @@ func TestProposeWithAnamDownWritesNothingAndExits3(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := filepath.Join(dir, "data")
-	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(data, "flights", "2026-01-02-site"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
@@ -101,7 +102,7 @@ func TestProposeRefusesATargetUnderEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := filepath.Join(dir, "data")
-	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(data, "flights", "2026-01-02-site"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
@@ -123,7 +124,7 @@ func TestProposeExitsByWhatStoppedIt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")
-	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(data, "flights", "2026-01-02-site"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "config.yaml")
@@ -144,6 +145,8 @@ func TestProposeExitsByWhatStoppedIt(t *testing.T) {
 		"a file that failed":        {fmt.Errorf("%w: btfl_003.bbl", propose.ErrIncomplete), 1},
 		"a write that failed":       {fmt.Errorf("%w: disk full", propose.ErrIO), 3},
 		"a hung data root":          {fmt.Errorf("stat: %w", config.ErrNotAnswering), 3},
+		"a cancelled run":           {fmt.Errorf("propose: %w", context.Canceled), 3},
+		"a run that timed out":      {fmt.Errorf("propose: %w", context.DeadlineExceeded), 3},
 		"a retryable file":          {fmt.Errorf("%w: %w", propose.ErrRetryable, propose.ErrIncomplete), 3},
 		"a step the caller missed":  {propose.ErrNeedsExtract, 2},
 		"a bad option":              {propose.ErrUsage, 2},
@@ -151,6 +154,30 @@ func TestProposeExitsByWhatStoppedIt(t *testing.T) {
 	} {
 		if got := exitCode(proposeExit(c.err)); got != c.want {
 			t.Errorf("%s exited %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// A session that is not in the data root, or a name that does not begin with a
+// date, is the caller's, and exits 2 whether or not Anam answers (second round,
+// item 4). The name is judged before any read.
+func TestProposeAMissingSessionOrABadNameExits2(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.yaml")
+	body := "data_root: " + data + "\nanam_url: http://127.0.0.1:1\ncache_dir: " + filepath.Join(dir, "cache") + "\nlisten_address: 127.0.0.1:1\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"2026-01-02-site", "tomorrow", "2026-13-45-x", "2026-01-02"} {
+		var out, errOut bytes.Buffer
+		err := run([]string{"propose", name, "--config", cfg, "--dry-run"}, &out, &errOut)
+		if code := exitCode(err); code != 2 || !strings.Contains(out.String(), `"ok": false`) {
+			t.Errorf("%s exited %d: %v", name, code, err)
 		}
 	}
 }

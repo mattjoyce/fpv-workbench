@@ -119,22 +119,39 @@ func blackboxFacts(lg traces.Log, p *Blackbox, decoderLabel string) error {
 	return nil
 }
 
-// cellCount is the number of cells in the pack, as Betaflight counts them when
-// it arms: the pack's voltage then divided by the greatest cell voltage the
-// configuration allows, whole, plus one, and not more than eight. Both are in the
-// log's header, in hundredths of a volt. It is not there for a log the cache
-// holds from before the decode job read them.
-func cellCount(lg traces.Log) (int64, bool) {
+// cellCandidates are the cell counts, from one to eight, that put the pack's
+// voltage when the log began between the least and the greatest cell voltage of
+// the log's header: each cell then sits within the range the pack is configured
+// for. The header's values are in hundredths of a volt. have says the header gave
+// both, and it is false for a log the cache holds from before the decode job kept
+// them.
+func cellCandidates(lg traces.Log) (counts []int64, have bool) {
 	ref, err := strconv.Atoi(lg.Info["vbat_ref"])
 	parts := strings.Split(lg.Info["vbat_cell_voltage"], ",")
 	if err != nil || ref <= 0 || len(parts) != 3 {
-		return 0, false
+		return nil, false
 	}
-	most, err := strconv.Atoi(strings.TrimSpace(parts[2]))
-	if err != nil || most <= 0 {
-		return 0, false
+	least, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	most, err2 := strconv.Atoi(strings.TrimSpace(parts[2]))
+	if err1 != nil || err2 != nil || least <= 0 || most < least {
+		return nil, false
 	}
-	return int64(min(ref/most+1, 8)), true
+	for n := 1; n <= 8; n++ {
+		if least*n <= ref && ref <= most*n {
+			counts = append(counts, int64(n))
+		}
+	}
+	return counts, true
+}
+
+// cellCount is the number of cells when the header says it exactly: one count and
+// no other puts the starting voltage between the cell limits. A pack at a voltage
+// two counts would both explain, or none would, has no count stated.
+func cellCount(lg traces.Log) (int64, bool) {
+	if counts, have := cellCandidates(lg); have && len(counts) == 1 {
+		return counts[0], true
+	}
+	return 0, false
 }
 
 // battery is the pack as the log saw it, or nil when the log has no voltage or

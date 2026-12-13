@@ -55,12 +55,15 @@ func proposeCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 // (Anam, the data root, the decoder, the target folder, a write), 2 for a wrong
 // option or config, and 1 for the data, such as a payload that fails its
 // definition, a number with no spelling, or a file that failed. A step the caller
-// missed is 2, as it is for align.
+// missed is 2, as it is for align. A run that was cancelled or timed out is the
+// machine's. A session with a file that failed and no retry would help exits 1,
+// and its file is still written.
 func proposeExit(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, propose.ErrIO), errors.Is(err, propose.ErrRetryable), errors.Is(err, config.ErrNotAnswering):
+	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, propose.ErrIO), errors.Is(err, propose.ErrRetryable), errors.Is(err, config.ErrNotAnswering),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return exitError{exitDependency, err}
 	case errors.Is(err, propose.ErrNeedsExtract), errors.Is(err, propose.ErrUsage):
 		return exitError{exitUsage, err}

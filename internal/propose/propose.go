@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -47,6 +48,11 @@ var (
 	// not stand for the whole session. The files that did read are in the report,
 	// and nothing is written (exit 1, or 3 when a retry may help).
 	ErrIncomplete = errors.New("a file failed, so the proposal is not whole")
+	// ErrPartial is joined to ErrIncomplete when the file that failed is a blackbox
+	// log or a clip, no retry would help, and the rest of the session is proposed
+	// and written all the same. The report is not ok and the exit is 1, so the
+	// caller notices (the workbench's own call, for Matt to overrule).
+	ErrPartial = errors.New("the rest of the session is proposed")
 	// ErrRetryable is joined to ErrIncomplete when a retry, or extract run again,
 	// may change the result: the failure is the machine's and not the file's (exit 3).
 	ErrRetryable = errors.New("a retry may help")
@@ -163,6 +169,8 @@ type build struct {
 	// carried are the fields the workbench does not measure and took from the fact
 	// Anam holds, by type and field, with the ids of the facts.
 	carried map[[2]string][]string
+	// noCells are the blackbox facts that leave battery.cells out, by reason.
+	noCells map[string][]string
 	// carryWhy says why each carried field is not measured.
 	carryWhy map[[2]string]string
 	// decoder is the decoder's label, read once for the blackbox facts, and
@@ -189,12 +197,16 @@ func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
 		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{},
 		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{},
-		live: map[string]anam.Entry{}, kept: map[string]string{}, carried: map[[2]string][]string{}, carryWhy: map[[2]string]string{}}
+		live: map[string]anam.Entry{}, kept: map[string]string{}, carried: map[[2]string][]string{}, noCells: map[string][]string{}, carryWhy: map[[2]string]string{}}
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
 	p.Report = *b.rep
 	if err != nil {
 		p.Report.OK, p.Report.Error = false, err.Error()
+		if errors.Is(err, ErrPartial) && len(b.lines) > 0 {
+			p.Rel = path.Join(in.Session[:10], "workbench-"+in.Session+"-"+Source+".jsonl")
+			p.Bytes = b.render()
+		}
 		return p, err
 	}
 	p.Report.OK = true
@@ -223,6 +235,7 @@ func (b *build) run(ctx context.Context) error {
 	}
 	b.staleSynced()
 	b.carriedReport()
+	b.noCellsReport()
 	if err := b.validate(); err != nil {
 		return err
 	}
@@ -236,11 +249,8 @@ func (b *build) run(ctx context.Context) error {
 // live definitions and the facts Anam holds, and settles the times.
 func (b *build) prepare(ctx context.Context) error {
 	in := b.in
-	if len(in.Session) < 11 {
-		return fmt.Errorf("%w: %q does not begin with a date", ErrUsage, in.Session)
-	}
-	if _, err := time.Parse("2006-01-02", in.Session[:10]); err != nil {
-		return fmt.Errorf("%w: %q does not begin with a date", ErrUsage, in.Session)
+	if err := checkName(in.Session); err != nil {
+		return err
 	}
 	if err := b.checkAlign(); err != nil {
 		return err
@@ -389,8 +399,12 @@ func (b *build) radio(ctx context.Context) error {
 		}
 		ev := b.evidence[res.File]
 		f, err := b.in.Traces.Read(ctx, ev)
-		if err != nil || len(f.Logs) != 1 {
+		if err != nil {
 			b.fail("radio log", res, fmt.Sprintf("its traces could not be read: %v", err), true)
+			continue
+		}
+		if len(f.Logs) != 1 {
+			b.fail("radio log", res, fmt.Sprintf("its traces hold %d logs, and a radio log has one", len(f.Logs)), false)
 			continue
 		}
 		lg := f.Logs[0]
@@ -465,25 +479,45 @@ func (b *build) carry(typ, field, id, why string) {
 	b.carryWhy[k] = why
 }
 
-// carryBlackbox takes from the fact Anam holds what the log could not give: the
-// cell count, of a log whose header the cache read before it kept the voltages.
-func (b *build) carryBlackbox(f *Blackbox) {
-	old, ok := b.live[TypeBlackbox+"\x00"+f.ID]
-	if !ok {
+// carryBlackbox settles the cell count of a log whose header did not say it
+// exactly. Anam's held value is carried when the header does not contradict it:
+// the header was not kept, or the held count is one of the counts the voltage
+// allows. Otherwise the field is left out, and the report says so, since a count
+// that is guessed is worse than none.
+func (b *build) carryBlackbox(f *Blackbox, lg traces.Log) {
+	if f.Battery != nil && !f.Battery.Cells.IsZero() {
 		return
 	}
+	candidates, have := cellCandidates(lg)
 	var held struct {
 		Battery struct {
 			Cells *int64 `json:"cells"`
 		} `json:"battery"`
 	}
-	_ = json.Unmarshal(old.Payload, &held)
-	if (f.Battery == nil || f.Battery.Cells.IsZero()) && held.Battery.Cells != nil {
+	if old, ok := b.live[TypeBlackbox+"\x00"+f.ID]; ok {
+		_ = json.Unmarshal(old.Payload, &held)
+	}
+	if c := held.Battery.Cells; c != nil && (!have || slices.Contains(candidates, *c)) {
 		if f.Battery == nil {
 			f.Battery = &BoxBattery{}
 		}
-		f.Battery.Cells = wire.Int(*held.Battery.Cells)
-		b.carry(TypeBlackbox, "battery/cells", f.ID, "the log's header gives no voltage to count the cells from")
+		f.Battery.Cells = wire.Int(*c)
+		b.carry(TypeBlackbox, "battery/cells", f.ID, "the log's header does not give the cell count exactly, and the count Anam holds is one the header allows")
+		return
+	}
+	why := "the starting voltage does not say how many cells, since more than one count or none puts it between the cell limits of the header"
+	if !have {
+		why = "the cache holds no cell voltages of the log's header"
+	}
+	b.noCells[why] = append(b.noCells[why], f.ID)
+}
+
+// noCellsReport says which blackbox facts leave battery.cells out, and why.
+func (b *build) noCellsReport() {
+	for _, why := range slices.Sorted(maps.Keys(b.noCells)) {
+		ids := b.noCells[why]
+		slices.Sort(ids)
+		b.rep.Assumptions = append(b.rep.Assumptions, fmt.Sprintf("battery.cells is left out of %d blackbox facts (%s), since %s.", len(ids), strings.Join(ids, ", "), why))
 	}
 }
 
@@ -534,7 +568,7 @@ func (b *build) boxLog(res align.Result, f traces.File, pl align.Placement) erro
 		b.hold("blackbox log", what, "not-measured", err.Error())
 		return nil
 	}
-	b.carryBlackbox(&fact)
+	b.carryBlackbox(&fact, f.Logs[i])
 	b.state[id] = "placed:" + pl.Method
 	b.ids[id] = true
 	if err := b.add(TypeBlackbox, id, fact); err != nil {
@@ -603,23 +637,33 @@ func (b *build) fail(kind string, res align.Result, reason string, retry bool) {
 }
 
 // incomplete is the stop for a run in which a file failed. The report keeps what
-// the other files gave, the file is not written, and the error says whether a
-// retry may help (exit 3) or the file itself is the trouble (exit 1).
+// the other files gave. When a retry may help, or a radio log failed (every
+// pairing rests on it), nothing is written, and the exit is 3 for a retry and 1
+// for the rest. When a blackbox log or a clip failed and no retry would help, the
+// rest of the session is proposed and written, and the run is still not ok and
+// exits 1. Either way what Anam holds of the failed file is left as it is.
 func (b *build) incomplete() error {
 	if len(b.failures) == 0 {
 		return nil
 	}
-	retry := false
+	retry, blocking := false, false
 	var names []string
 	for _, f := range b.failures {
 		retry = retry || f.retry
+		blocking = blocking || f.retry || f.kind == "radio log"
 		names = append(names, f.file)
 	}
-	for i := range b.rep.Files {
-		b.rep.Files[i].Outcome = "not written, the proposal is not whole"
+	var err error
+	if blocking {
+		for i := range b.rep.Files {
+			b.rep.Files[i].Outcome = "not written, the proposal is not whole"
+		}
+		err = fmt.Errorf("%w: %d of the session's files failed (%s), so their facts and placements on Anam are left as they are and nothing is written",
+			ErrIncomplete, len(names), strings.Join(names, ", "))
+	} else {
+		err = fmt.Errorf("%w: %d of the session's files failed (%s) and no retry would help, so their facts and placements on Anam are left as they are and the rest is written: %w",
+			ErrIncomplete, len(names), strings.Join(names, ", "), ErrPartial)
 	}
-	err := fmt.Errorf("%w: %d of the session's files failed (%s), so their facts and placements on Anam are left as they are and nothing is written",
-		ErrIncomplete, len(names), strings.Join(names, ", "))
 	if retry {
 		err = fmt.Errorf("%w: %w", ErrRetryable, err)
 	}

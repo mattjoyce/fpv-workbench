@@ -49,6 +49,9 @@ const (
 	// ReasonNotJudged a live placement whose target this run did not judge.
 	ReasonFileFailed = "file-failed"
 	ReasonNotJudged  = "not-judged"
+	// ReasonReferenceNotPlaced holds a clip whose every placement that clears the
+	// bars is on a log that is held or retired in this run.
+	ReasonReferenceNotPlaced = "reference-not-placed"
 )
 
 // judgeLog says why a blackbox placement is not sent, or "" when it is.
