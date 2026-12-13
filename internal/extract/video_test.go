@@ -187,3 +187,23 @@ func TestAHungFFmpegIsKilledByTheJobTimeoutAndTheFailureMayBeRetried(t *testing.
 		t.Errorf("the child %d is still running", pid)
 	}
 }
+
+func TestAnFFmpegKilledFromOutsideIsATransientFailureAndOneThatCrashesIsNot(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		signal string
+		retry  bool
+	}{{"KILL", true}, {"SEGV", false}} {
+		w := videoWorld(t)
+		p := filepath.Join(t.TempDir(), "ffmpeg")
+		script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'ffmpeg version 0.0-test'; exit 0; fi\nkill -" + c.signal + " $$\n"
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		w.cfg.FFmpeg = p
+		res := find(t, w.run(Options{}), "VID00001.mov")
+		if res.Status != StatusFailed || res.RetryMayHelp != c.retry {
+			t.Errorf("%s: %+v", c.signal, res)
+		}
+	}
+}
