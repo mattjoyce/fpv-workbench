@@ -459,7 +459,7 @@ func (r *Report) assemble(in input, files []loaded) {
 		r.Radio, r.Packs = out.radios, out.packs
 	}
 	logs := in.clipLogs(out)
-	fits, session := fitClips(files, logs, blocked != "")
+	fits, shared := fitClips(files, logs, blocked != "")
 	for _, f := range files {
 		res := Result{Job: BlackboxJob, File: f.ev.Path, SHA256: f.ev.SHA256, Status: f.status, Reason: f.reason, RetryMayHelp: f.retry, code: f.code}
 		switch f.kind {
@@ -475,7 +475,7 @@ func (r *Report) assemble(in input, files []loaded) {
 		case f.kind == traces.KindRadio:
 			res.Status = StatusOK
 		case f.kind == traces.KindVideo:
-			in.placeClipResult(&res, f, logs, fits[f.ev.Path], session)
+			in.placeClipResult(&res, f, logs, fits[f.ev.Path], shared[f.ev.Path])
 		default:
 			res.Status = StatusOK
 			for _, b := range f.boxes {

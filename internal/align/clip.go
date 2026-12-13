@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
@@ -60,6 +61,9 @@ const (
 	// the two clocks.
 	rateAllowanceMsPerS = 0.05
 	rateUnsettledMsPerS = 1.0
+	// rateInheritedMsPerS is the allowance for a clock taken from sister clips: the
+	// recorder's clock is shared, but it is not measured on this clip.
+	rateInheritedMsPerS = 0.2
 	// rateGain is how much less of the picture's motion one clock must leave
 	// unexplained than the other, as a ratio, for the data to settle the clock. On
 	// the 12-12 logs of a minute or more it is 1.3 to 1.8 where the NTSC clock is
@@ -227,16 +231,16 @@ type clipBox struct {
 
 // placeClip fits one clip to the logs of a session and places it where it fits.
 func (in input) placeClip(c clipInput, logs []clipBox) ([]ClipPlacement, ClipSummary) {
-	return in.placeWith(c, logs, fitAll(c.series, logs), 0)
+	return in.placeWith(c, logs, fitAll(c.series, logs), nil)
 }
 
 // placeWith places a clip from its fits at both clocks. A clip whose own data do
-// not settle its clock takes session's, the clock that the clips of the session that
-// are settled agree on, when there is one (zero when there is not).
-func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, session float64) (placements []ClipPlacement, sum ClipSummary) {
+// not settle its clock takes inherit's, the clock that the clips from the same
+// recorder that are settled agree on, when there is one (nil when there is not).
+func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inherit *sharedClock) (placements []ClipPlacement, sum ClipSummary) {
 	sum = ClipSummary{Outcome: "unplaced", Fits: []ClipFit{}, OSD: osdNotDone}
 	sum.Contrast = median(c.series.Contrast)
-	chosen, basis := clockOf(c.series, attempts, session)
+	chosen, basis := clockOf(c.series, attempts, inherit)
 	sum.RateBasis = basis
 	for _, t := range chosen.fits {
 		sum.Fits = append(sum.Fits, t.record(chosen.rate))
@@ -244,7 +248,7 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, sessi
 	var made []ClipPlacement
 	for i, t := range chosen.fits {
 		if t.placed {
-			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate, basis))
+			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate, basis, inherit))
 		}
 	}
 	if len(made) == 0 {
@@ -281,13 +285,13 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, sessi
 	return made, sum
 }
 
-// clockOf settles a clip's clock from its fits, or takes the session's when the
+// clockOf settles a clip's clock from its fits, or takes the shared one when the
 // clip's own data do not settle it.
-func clockOf(v video.Series, attempts []attempt, session float64) (attempt, string) {
+func clockOf(v video.Series, attempts []attempt, inherit *sharedClock) (attempt, string) {
 	chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/v.FPS())))
-	if basis == BasisAssumed && session != 0 {
+	if basis == BasisAssumed && inherit != nil {
 		for _, a := range attempts {
-			if a.rate == session {
+			if a.rate == inherit.rate {
 				return a, BasisSession
 			}
 		}
@@ -295,23 +299,58 @@ func clockOf(v video.Series, attempts []attempt, session float64) (attempt, stri
 	return chosen, basis
 }
 
-// sessionRate is the clock that every clip of a session whose own data settled
-// its clock agrees on, and zero when none did or they disagree. A recorder's clock
-// is the recorder's and not the clip's, so a clip with only a short log takes it
-// from its sister clips.
-func sessionRate(all [][]attempt, vs []video.Series) float64 {
-	var rate float64
-	for i, attempts := range all {
-		chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/vs[i].FPS())))
+// sharedClock is a clock that the settled clips of one recorder agree on, and the
+// clips that settled it.
+type sharedClock struct {
+	rate float64
+	from []string
+}
+
+// recorder identifies what recorded a clip by what a recorder fixes: the frame size
+// and the nominal frame rate. Clips of another size or rate are not its sister clips.
+type recorder struct{ w, h, num, den int }
+
+func recorderOf(v video.Series) recorder {
+	return recorder{v.Info.Width, v.Info.Height, v.Info.FPSNum, v.Info.FPSDen}
+}
+
+// clipFits is a clip with its fits at both clocks.
+type clipFits struct {
+	file     string
+	series   video.Series
+	attempts []attempt
+}
+
+// sharedClocks finds, for each recorder, the clock that every clip of it whose own
+// data settled its clock agrees on, and gives it to that recorder's other clips. A
+// recorder's clock is the recorder's and not the clip's, so a clip with only a short
+// log takes it from its sister clips, but not from clips of another recorder, and
+// not when the settled ones disagree.
+func sharedClocks(all []clipFits) map[string]*sharedClock {
+	settled := map[recorder]*sharedClock{}
+	broken := map[recorder]bool{}
+	for _, c := range all {
+		chosen, basis := chooseRate(c.attempts[0], c.attempts[1], int64(math.Ceil(1000/c.series.FPS())))
 		if basis == BasisAssumed {
 			continue
 		}
-		if rate != 0 && rate != chosen.rate {
-			return 0
+		k := recorderOf(c.series)
+		switch sc := settled[k]; {
+		case sc == nil:
+			settled[k] = &sharedClock{rate: chosen.rate, from: []string{path.Base(c.file)}}
+		case sc.rate != chosen.rate:
+			broken[k] = true
+		default:
+			sc.from = append(sc.from, path.Base(c.file))
 		}
-		rate = chosen.rate
 	}
-	return rate
+	out := map[string]*sharedClock{}
+	for _, c := range all {
+		if k := recorderOf(c.series); settled[k] != nil && !broken[k] {
+			out[c.file] = settled[k]
+		}
+	}
+	return out
 }
 
 // attempt is the fits of a clip to every log at one model of the clip's clock.
@@ -332,7 +371,7 @@ const (
 	BasisFit       = "fit"
 	BasisAssumed   = "assumed"
 	// BasisSession: the clip's own data did not settle its clock, and those of the
-	// clips of its session that were settled agree on this one.
+	// clips of its recorder that were settled agree on this one.
 	BasisSession = "session"
 )
 
@@ -456,7 +495,7 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 }
 
 // clipPlacement builds the placement of a clip on a log.
-func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, basis string) ClipPlacement {
+func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, basis string, inherit *sharedClock) ClipPlacement {
 	off := int64(math.Round(f.offset * 1000))
 	frameMs := 1000 / c.series.FPS()
 	// The fit pins the offset where the evidence is, the middle of the overlap, and
@@ -464,8 +503,11 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 	// clip's seconds to where the log starts, and half the overlap on.
 	distance := math.Max(0, -f.offset/rate) + f.overlapS/2/rate
 	allowance := rateAllowanceMsPerS
-	if basis == BasisAssumed {
+	switch basis {
+	case BasisAssumed:
 		allowance = rateUnsettledMsPerS
+	case BasisSession:
+		allowance = rateInheritedMsPerS
 	}
 	u := int64(math.Ceil(math.Max(frameMs, math.Max(3*f.sigma, f.blocks)*1000))) + int64(math.Ceil(distance*allowance))
 	p := ClipPlacement{
@@ -492,6 +534,9 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 	}
 	if !f.hasRunnerUp {
 		p.Notes = append(p.Notes, "no fit in another place was found, so the margin of this fit over chance is not known")
+	}
+	if basis == BasisSession && inherit != nil {
+		p.Notes = append(p.Notes, fmt.Sprintf("the data of this clip did not settle its clock rate, so it takes the clock that %s, from the same recorder, settled; the uncertainty carries a wider allowance than a clock settled here", strings.Join(inherit.from, ", ")))
 	}
 	if basis == BasisAssumed {
 		p.Notes = append(p.Notes, "the data did not settle the clip's clock rate, so the clock the container states is taken to be true, and the uncertainty carries the difference to an NTSC clock")
@@ -525,9 +570,9 @@ func (in input) clipLogs(out outcome) []clipBox {
 // placeClipResult writes what became of a clip into its result. A clip that is not
 // placed is an answer, with its reason, and not a failed file: the reason says
 // whether anything is wrong, and the fits say how near it came.
-func (in input) placeClipResult(res *Result, f loaded, logs []clipBox, attempts []attempt, session float64) {
+func (in input) placeClipResult(res *Result, f loaded, logs []clipBox, attempts []attempt, inherit *sharedClock) {
 	res.Status = StatusOK
-	made, sum := in.placeWith(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs, attempts, session)
+	made, sum := in.placeWith(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs, attempts, inherit)
 	res.ClipPlacements, res.Clip = made, &sum
 }
 
@@ -570,23 +615,22 @@ func fitAll(v video.Series, logs []clipBox) []attempt {
 	return attempts
 }
 
-// fitClips fits every clip that was read to the logs, once, and settles the
-// session's clock from them. Nothing is fitted when a radio log was skipped, since
-// no log is placed then.
-func fitClips(files []loaded, logs []clipBox, blocked bool) (map[string][]attempt, float64) {
+// fitClips fits every clip that was read to the logs, once, and finds the clocks
+// that recorders share. Nothing is fitted when a radio log was skipped, since no log
+// is placed then.
+func fitClips(files []loaded, logs []clipBox, blocked bool) (map[string][]attempt, map[string]*sharedClock) {
 	fits := map[string][]attempt{}
 	if blocked {
-		return fits, 0
+		return fits, nil
 	}
-	var all [][]attempt
-	var series []video.Series
+	var all []clipFits
 	for _, f := range files {
 		if f.kind != traces.KindVideo || f.status != "" || f.series == nil {
 			continue
 		}
 		a := fitAll(*f.series, logs)
 		fits[f.ev.Path] = a
-		all, series = append(all, a), append(series, *f.series)
+		all = append(all, clipFits{file: f.ev.Path, series: *f.series, attempts: a})
 	}
-	return fits, sessionRate(all, series)
+	return fits, sharedClocks(all)
 }
