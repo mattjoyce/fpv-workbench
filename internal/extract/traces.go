@@ -212,6 +212,11 @@ func (t *Traces) ffmpeg(ctx context.Context) (string, error) {
 	return t.ffmpegVersion, nil
 }
 
+// DecoderVersion is the version of blackbox_decode that the cache keys of the
+// blackbox logs carry: the time it was built and a digest of the binary. A fact
+// that says how a log was decoded names this one.
+func (t *Traces) DecoderVersion(ctx context.Context) (string, error) { return t.tool(ctx) }
+
 // tool resolves the decoder version, once it has answered.
 func (t *Traces) tool(ctx context.Context) (string, error) {
 	t.mu.Lock()

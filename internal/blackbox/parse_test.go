@@ -72,7 +72,7 @@ func TestParseTypedTraces(t *testing.T) {
 	want := map[string]string{
 		"firmware": "Betaflight 2026.6.0-alpha", "firmware_revision": "abcdef012", "firmware_target": "TESTTARGET",
 		"board": "TESTBOARD", "craft_name": "TEST CRAFT", "acc_1g": "2048", "flight_modes": "angle,horizon,acro", "clean_end": "true",
-		"firmware_date": "Jan  1 2026 00:00:00",
+		"firmware_date": "Jan  1 2026 00:00:00", "vbat_ref": "421", "vbat_cell_voltage": "330,360,440",
 	}
 	for k, v := range want {
 		if l.Info[k] != v {

@@ -57,7 +57,7 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 	return KeyFor(DecodeJob, digest, toolVersion)
 }
 
-func decodeVersion() string { return fmt.Sprintf("3-m%d", blackbox.ModeTableRevision) }
+func decodeVersion() string { return fmt.Sprintf("4-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
 const (
