@@ -4,4 +4,8 @@ if [ ! -x "$gate" ]; then
     echo 'Clone mattjoyce/go-quality at ~/Projects/go-quality to run the pre-push gate.' >&2
     exit 1
 fi
+# Git runs this hook with GIT_DIR and friends pointing at this repository. A test
+# that runs git in a scratch repository would inherit them and write here instead,
+# as one did on 2026-12-14 (a stray commit and core.bare set), so clear them.
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done
 exec "$gate" .
