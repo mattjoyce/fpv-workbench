@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -150,8 +149,8 @@ func openRecord(ctx context.Context, c *anam.Client) (Record, error) {
 }
 
 // FileProber probes a recording where it lies in the data root, one at a time.
-// ffprobe reads the container's index, not the picture. A hung mount blocks a
-// stat that no context reaches, so the stat is abandoned after the timeout.
+// ffprobe reads the container's index, not the picture, and runs as a supervised
+// tool that stops at the timeout.
 type FileProber struct {
 	DataRoot, FFprobe string
 	Timeout           time.Duration
@@ -159,20 +158,15 @@ type FileProber struct {
 
 // Probe implements Prober.
 func (f FileProber) Probe(ctx context.Context, ev session.Evidence) (Probed, error) {
-	full := filepath.Join(f.DataRoot, filepath.FromSlash(ev.Path))
 	timeout := f.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	info, err := config.Within("stat "+ev.Path, timeout, func() (os.FileInfo, error) { return os.Stat(full) })
-	if err != nil {
-		return Probed{}, err
-	}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c, err := video.ProbeContainer(pctx, f.FFprobe, full)
+	c, err := video.ProbeContainer(pctx, f.FFprobe, filepath.Join(f.DataRoot, filepath.FromSlash(ev.Path)))
 	if err != nil {
 		return Probed{}, err
 	}
-	return Probed{Container: c, ModTime: info.ModTime()}, nil
+	return Probed{Container: c}, nil
 }

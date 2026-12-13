@@ -78,12 +78,14 @@ type Firmware struct {
 
 // Decoder says how the log was decoded.
 type Decoder struct {
-	Tool string `json:"tool"`
-	Args string `json:"args,omitempty"`
+	Tool    string `json:"tool"`
+	Version string `json:"version,omitempty"`
+	Args    string `json:"args,omitempty"`
 }
 
 // BoxBattery is the pack as the log saw it.
 type BoxBattery struct {
+	Cells          wire.Num `json:"cells,omitzero"`
 	VbatStartV     wire.Num `json:"vbat_start_v,omitzero"`
 	VbatEndV       wire.Num `json:"vbat_end_v,omitzero"`
 	VbatMinV       wire.Num `json:"vbat_min_v,omitzero"`

@@ -61,13 +61,16 @@ var (
 // Traces reads the traces extract left for an evidence file: *extract.Traces.
 type Traces interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
+	// DecoderVersion is the version of the decoder the cache holds the blackbox
+	// logs of, which a fact names as how its log was decoded.
+	DecoderVersion(ctx context.Context) (string, error)
 }
 
-// Probed is what the container of a recording says, and when the file was last
-// written.
+// Probed is what the container of a recording says. The file's own modification
+// time is not here: it says when a copy was made and not when the picture was
+// taken.
 type Probed struct {
 	Container video.Container
-	ModTime   time.Time
 }
 
 // Prober reads a recording's container.
@@ -156,6 +159,13 @@ type build struct {
 	live map[string]anam.Entry
 	// kept says, by recording id, that the time Anam holds stands.
 	kept map[string]string
+	// carried are the fields the workbench does not measure and took from the fact
+	// Anam holds, by type and field, with the ids of the facts.
+	carried map[[2]string][]string
+	// carryWhy says why each carried field is not measured.
+	carryWhy map[[2]string]string
+	// decoder is the decoder's version, read once for the blackbox facts.
+	decoder string
 	// retired are the targets of the placements sent as unplaced, with the reason.
 	retired map[string]string
 	// radioFailed says a radio log could not be read, so the pairing of the blackbox
@@ -176,7 +186,7 @@ func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
 		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{},
 		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{},
-		live: map[string]anam.Entry{}, kept: map[string]string{}}
+		live: map[string]anam.Entry{}, kept: map[string]string{}, carried: map[[2]string][]string{}, carryWhy: map[[2]string]string{}}
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
 	p.Report = *b.rep
@@ -249,6 +259,7 @@ func (b *build) run(ctx context.Context) error {
 		return err
 	}
 	b.staleSynced()
+	b.carriedReport()
 	if err := b.validate(); err != nil {
 		return err
 	}
@@ -334,7 +345,7 @@ func (b *build) times() error {
 	}
 	b.offset = fmt.Sprintf("%c%02d:%02d", sign, secs/3600, secs%3600/60)
 	b.rep.Assumptions = append(b.rep.Assumptions,
-		fmt.Sprintf("The session has no session.yaml, so the radio's UTC offset is %s, the offset of %s on %s in the tz database. Pending Matt (review 3.3, question 9).", b.offset, zone, b.in.Session[:10]))
+		fmt.Sprintf("The session has no session.yaml, so the radio's UTC offset is %s, the offset of %s on %s in the tz database. To settle it, add a session.yaml with radio_utc_offset (rung 3.3, question 9).", b.offset, zone, b.in.Session[:10]))
 	return nil
 }
 
@@ -415,6 +426,11 @@ func (b *build) blackbox(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%w: the traces of %s: %w", ErrNotAnswering, res.File, err)
 		}
+		if b.decoder == "" {
+			if b.decoder, err = b.in.Traces.DecoderVersion(ctx); err != nil {
+				return fmt.Errorf("%w: the decoder's version: %w", ErrNotAnswering, err)
+			}
+		}
 		for _, pl := range res.Placements {
 			if err := b.boxLog(res, f, pl); err != nil {
 				return err
@@ -429,6 +445,44 @@ func (b *build) blackbox(ctx context.Context) error {
 // that failed with no verdict on any log gave no result at all.
 func judged(res align.Result) bool {
 	return len(res.Placements)+len(res.Duplicates)+len(res.Unplaced) > 0
+}
+
+// carry records that a field of a fact is the one Anam holds, because the
+// workbench cannot measure it. The report lists these as carried and not measured.
+func (b *build) carry(typ, field, id, why string) {
+	k := [2]string{typ, field}
+	b.carried[k] = append(b.carried[k], id)
+	b.carryWhy[k] = why
+}
+
+// carryBlackbox takes from the fact Anam holds what the log could not give:
+// the cell count, of a log the cache read before the header's voltages were kept,
+// and the decoder's version when the decoder gave none.
+func (b *build) carryBlackbox(f *Blackbox) {
+	old, ok := b.live[TypeBlackbox+"\x00"+f.ID]
+	if !ok {
+		return
+	}
+	var held struct {
+		Battery struct {
+			Cells *int64 `json:"cells"`
+		} `json:"battery"`
+		Decoder struct {
+			Version string `json:"version"`
+		} `json:"decoder"`
+	}
+	_ = json.Unmarshal(old.Payload, &held)
+	if (f.Battery == nil || f.Battery.Cells.IsZero()) && held.Battery.Cells != nil {
+		if f.Battery == nil {
+			f.Battery = &BoxBattery{}
+		}
+		f.Battery.Cells = wire.Int(*held.Battery.Cells)
+		b.carry(TypeBlackbox, "battery/cells", f.ID, "the log's header gives no voltage to count the cells from")
+	}
+	if f.Decoder != nil && f.Decoder.Version == "" && held.Decoder.Version != "" {
+		f.Decoder.Version = held.Decoder.Version
+		b.carry(TypeBlackbox, "decoder/version", f.ID, "the decoder gave no version")
+	}
 }
 
 func boxID(sha string, log int) string { return fmt.Sprintf("bblog:%s/%d", idPrefix(sha), log) }
@@ -455,11 +509,12 @@ func (b *build) boxLog(res align.Result, f traces.File, pl align.Placement) erro
 	fact := Blackbox{ID: id, File: FileRef{Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(b.evidence[res.File].Size)},
 		LogIndex: wire.Int(int64(pl.Log)), At: stamp(pl.StartMs, b.offset), Note: b.note(id),
 		Timing: b.timing(pl.StartMs, pl.UncertaintyMs, fmt.Sprintf("First frame placed on the radio clock by %s against %s. Placement %s.", pl.Method, path.Base(pl.RadioFile), placement.ID))}
-	if err := blackboxFacts(f.Logs[i], &fact); err != nil {
+	if err := blackboxFacts(f.Logs[i], &fact, b.decoder); err != nil {
 		b.state[id] = "not-measured"
 		b.hold("blackbox log", what, "not-measured", err.Error())
 		return nil
 	}
+	b.carryBlackbox(&fact)
 	b.state[id] = "placed:" + pl.Method
 	b.ids[id] = true
 	if err := b.add(TypeBlackbox, id, fact); err != nil {

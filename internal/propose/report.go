@@ -2,11 +2,13 @@ package propose
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,6 +42,10 @@ type Report struct {
 	// synced time, whose placement is held or retired in this run: nothing here
 	// supersedes them, and the time they carry no longer rests on a placement.
 	StaleSynced []Stale `json:"stale_synced"`
+	// Carried lists the fields the workbench does not measure, which this run took
+	// from the fact Anam holds so that nothing is removed. They are carried and not
+	// measured, and the workbench's own call, for Matt to overrule.
+	Carried []Carried `json:"carried"`
 	// ClipPlacements are the clip placements, reported and not written: v1 of
 	// analysis.placement has no field for a clip's clock rate (until version 2, Q4, Matt, 2026-12-13).
 	ClipPlacements []ClipReport `json:"clip_placements"`
@@ -53,7 +59,7 @@ type Report struct {
 func newReport(in Input) *Report {
 	return &Report{Schema: ReportSchema, Version: in.Version, Session: in.Session, Definitions: map[string]int{},
 		Assumptions: []string{}, Files: []FileReport{}, Summary: map[string]Counts{}, Facts: []FactReport{},
-		Held: []Held{}, StaleSynced: []Stale{}, ClipPlacements: []ClipReport{}, ToResend: []Resend{}, Packs: in.Align.Packs}
+		Held: []Held{}, StaleSynced: []Stale{}, Carried: []Carried{}, ClipPlacements: []ClipReport{}, ToResend: []Resend{}, Packs: in.Align.Packs}
 }
 
 // StoppedReport is the report of a run that stopped before it had anything to
@@ -117,6 +123,25 @@ type Held struct {
 	What   string `json:"what"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// Carried is a field of some facts that the workbench did not measure and took
+// from what Anam holds.
+type Carried struct {
+	Type  string   `json:"type"`
+	Field string   `json:"field"`
+	Why   string   `json:"why"`
+	Facts []string `json:"facts"`
+}
+
+func (b *build) carriedReport() {
+	for k, ids := range b.carried {
+		slices.Sort(ids)
+		b.rep.Carried = append(b.rep.Carried, Carried{Type: k[0], Field: k[1], Why: b.carryWhy[k], Facts: ids})
+	}
+	slices.SortFunc(b.rep.Carried, func(a, c Carried) int {
+		return cmp.Or(strings.Compare(a.Type, c.Type), strings.Compare(a.Field, c.Field))
+	})
 }
 
 // Stale is an evidence fact on Anam whose synced time has lost its placement.

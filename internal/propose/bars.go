@@ -59,8 +59,10 @@ func judgeLog(p align.Placement) (reason, detail string) {
 		return ReasonMethodNotSent, p.Method + " is a guess, not a measurement, and is never sent"
 	case p.Confidence == align.Low:
 		return ReasonLowConfidence, "confidence is low"
-	case p.Correlation == nil || *p.Correlation < bar.MinCorrelation:
-		return ReasonBelowThreshold, fmt.Sprintf("correlation %s is under %.2f", orNone(p.Correlation), bar.MinCorrelation)
+	case p.Correlation == nil:
+		return ReasonBelowThreshold, "no correlation was measured, since the sticks did not move to fit one"
+	case *p.Correlation < bar.MinCorrelation:
+		return ReasonBelowThreshold, fmt.Sprintf("correlation %.3f is under %.2f", *p.Correlation, bar.MinCorrelation)
 	case bar.RequireUncertainty && p.UncertaintyMs == nil:
 		return ReasonBelowThreshold, "the uncertainty is not known"
 	case p.UncertaintyMs != nil && bar.MaxUncertaintyMs > 0 && *p.UncertaintyMs > bar.MaxUncertaintyMs:
@@ -70,8 +72,11 @@ func judgeLog(p align.Placement) (reason, detail string) {
 	if p.Method != align.MethodThrottle {
 		resid = p.SticksResidualUs
 	}
-	if bar.MaxResidual > 0 && (resid == nil || *resid > bar.MaxResidual) {
-		return ReasonBelowThreshold, fmt.Sprintf("residual %s us is over %.0f us", orNone(resid), bar.MaxResidual)
+	if bar.MaxResidual > 0 && resid == nil {
+		return ReasonBelowThreshold, "no residual was measured"
+	}
+	if bar.MaxResidual > 0 && *resid > bar.MaxResidual {
+		return ReasonBelowThreshold, fmt.Sprintf("residual %.3f us is over %.0f us", *resid, bar.MaxResidual)
 	}
 	return "", ""
 }
@@ -94,11 +99,4 @@ func judgeClip(p align.ClipPlacement) (reason, detail string) {
 		return ReasonBelowThreshold, fmt.Sprintf("chain uncertainty %d ms is over %d ms", *p.ChainUncertaintyMs, bar.MaxUncertaintyMs)
 	}
 	return "", ""
-}
-
-func orNone(f *float64) string {
-	if f == nil {
-		return "none"
-	}
-	return fmt.Sprintf("%.3f", *f)
 }

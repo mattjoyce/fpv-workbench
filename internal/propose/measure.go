@@ -55,7 +55,7 @@ func sumOf(xs []float64, scale int) wire.Num {
 
 // blackboxFacts is what a decoded blackbox log gives the fact: everything but
 // the identity, the file and the time, which come from the placement.
-func blackboxFacts(lg traces.Log, p *Blackbox) error {
+func blackboxFacts(lg traces.Log, p *Blackbox, decoderVersion string) error {
 	tc, ok := lg.Column("time_us")
 	if !ok || len(tc.Data) < 2 {
 		return fmt.Errorf("the log has no usable time column (%d rows)", lg.Rows)
@@ -79,10 +79,10 @@ func blackboxFacts(lg traces.Log, p *Blackbox) error {
 	if fw != (Firmware{}) {
 		p.Firmware = &fw
 	}
-	// The decoder's version is a build time and a digest in the cache key, not
-	// the label the Python producer wrote ("blackbox-tools 49e18ca"), so it is
-	// left out and listed as a difference (review 3.3 H5, pending Matt).
-	p.Decoder = &Decoder{Tool: "blackbox_decode", Args: strings.Join(blackbox.Args[:len(blackbox.Args)-1], " ")}
+	// The decoder's version is what the cache records of it: the time it was built
+	// and a digest of the binary. It is not the label the Python producer wrote
+	// ("blackbox-tools 49e18ca"), so a fact that had that label changes once.
+	p.Decoder = &Decoder{Tool: "blackbox_decode", Version: decoderVersion, Args: strings.Join(blackbox.Args[:len(blackbox.Args)-1], " ")}
 
 	// dts is the time to the next frame, and 0 at the last, as anam_measure.py has it.
 	dts := make([]float64, len(t))
@@ -90,6 +90,12 @@ func blackboxFacts(lg traces.Log, p *Blackbox) error {
 		dts[i] = float64(t[i+1]-t[i]) / 1e6
 	}
 	p.Battery = battery(lg, t, dts)
+	if n, ok := cellCount(lg); ok {
+		if p.Battery == nil {
+			p.Battery = &BoxBattery{}
+		}
+		p.Battery.Cells = wire.Int(n)
+	}
 	if thr := series(lg, "rc_throttle"); len(thr) > 0 {
 		pct := make([]float64, len(thr))
 		for i, v := range thr {
@@ -110,6 +116,24 @@ func blackboxFacts(lg traces.Log, p *Blackbox) error {
 	}
 	p.FlightModes = armedModes(lg)
 	return nil
+}
+
+// cellCount is the number of cells in the pack, as Betaflight counts them when
+// it arms: the pack's voltage then divided by the greatest cell voltage the
+// configuration allows, whole, plus one, and not more than eight. Both are in the
+// log's header, in hundredths of a volt. It is not there for a log the cache
+// holds from before the decode job read them.
+func cellCount(lg traces.Log) (int64, bool) {
+	ref, err := strconv.Atoi(lg.Info["vbat_ref"])
+	parts := strings.Split(lg.Info["vbat_cell_voltage"], ",")
+	if err != nil || ref <= 0 || len(parts) != 3 {
+		return 0, false
+	}
+	most, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+	if err != nil || most <= 0 {
+		return 0, false
+	}
+	return int64(min(ref/most+1, 8)), true
 }
 
 // battery is the pack as the log saw it, or nil when the log has no voltage or

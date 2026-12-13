@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -174,18 +175,18 @@ func differences(p *Proposal) (got map[diff]int, blackboxMoved, recordingMoved [
 }
 
 // measuredDifferences are the fields that differ whatever the session file says:
-// they come from the workbench measuring and not from judgement.
+// they come from the workbench measuring and not from judgement. No field is
+// removed: what the workbench cannot measure is carried from the fact Anam holds.
 func measuredDifferences() map[diff]int {
 	return map[diff]int{
 		// The blackbox facts: the time is spelled to the millisecond and six start
-		// a little later; the window and the note are new; the decoder's label and
-		// the cell count are not measured by the workbench.
+		// a little later; the window and the note are new; the decoder's version is
+		// the one the cache records, in place of the label the Python producer wrote.
+		// The cell count is counted from the log's header, and is the one Anam holds.
 		{TypeBlackbox, "/timing/earliest", "added"}: 20, {TypeBlackbox, "/timing/latest", "added"}: 20, {TypeBlackbox, "/timing/note", "text"}: 20,
-		{TypeBlackbox, "/decoder/version", "removed"}: 20, {TypeBlackbox, "/battery/cells", "removed"}: 20,
-		// The recordings: placed by the picture and not by the OSD timer read by eye,
-		// and the goggles are not measured.
+		{TypeBlackbox, "/decoder/version", "text"}: 20,
+		// The recordings: placed by the picture and not by the OSD timer read by eye.
 		{TypeRecording, "/timing/earliest", "added"}: 5, {TypeRecording, "/timing/latest", "added"}: 5, {TypeRecording, "/timing/note", "text"}: 5,
-		{TypeRecording, "/device", "removed"}: 5,
 	}
 }
 
@@ -265,9 +266,17 @@ func TestParityWithTheLegacyFactsOf1212ListsEveryDifferentField(t *testing.T) {
 	checkDifferences(t, got, measuredDifferences())
 	checkMoves(t, boxes, clips)
 	for k := range got {
-		if k.kind == "removed" && k.path == "/note" {
-			t.Errorf("a note was removed from %s facts", k.typ)
+		if k.kind == "removed" {
+			t.Errorf("a field was removed: %+v", k)
 		}
+	}
+	// The goggles and the device's timestamp are not measured, and are carried.
+	carried := map[string]int{}
+	for _, c := range p.Report.Carried {
+		carried[c.Type+" "+c.Field] = len(c.Facts)
+	}
+	if want := map[string]int{TypeRecording + " device": 5, TypeRecording + " device_timestamp": 5}; !reflect.DeepEqual(carried, want) {
+		t.Errorf("carried %v, want %v", carried, want)
 	}
 }
 

@@ -157,7 +157,15 @@ func (f fakeTraces) Read(_ context.Context, ev session.Evidence) (traces.File, e
 	return traces.File{}, errors.New("no traces for " + ev.Path)
 }
 
-type fakeProbe struct{ err error }
+const decoderVersion = "built Dec 12 2026 11:06:38, sha256:8759df2572d7"
+
+func (fakeTraces) DecoderVersion(context.Context) (string, error) { return decoderVersion, nil }
+
+// fakeProbe is a recording's container. created is its creation_time tag.
+type fakeProbe struct {
+	err     error
+	created string
+}
 
 func (f fakeProbe) Probe(context.Context, session.Evidence) (Probed, error) {
 	if f.err != nil {
@@ -165,8 +173,7 @@ func (f fakeProbe) Probe(context.Context, session.Evidence) (Probed, error) {
 	}
 	return Probed{
 		Container: video.Container{Format: "mov", DurationS: 280.48, Video: video.ContainerVideo{Codec: "h264", Width: 720, Height: 480, FPSNum: 60, FPSDen: 1},
-			Audio: &video.ContainerAudio{Codec: "pcm_s16le", SampleRate: 32000, Channels: 1}},
-		ModTime: time.Date(2018, 6, 5, 15, 7, 4, 0, time.FixedZone("x", 10*3600)),
+			Audio: &video.ContainerAudio{Codec: "pcm_s16le", SampleRate: 32000, Channels: 1}, CreationTime: f.created},
 	}, nil
 }
 
@@ -210,7 +217,7 @@ func syntheticBox() traces.File {
 	return traces.File{Schema: traces.Schema, Kind: traces.KindBlackbox, Logs: []traces.Log{{
 		Index: 1, Rows: n, DurationUs: int64(n-1) * 5000,
 		Info: map[string]string{"firmware": "Betaflight 2026.6.0-alpha", "firmware_revision": "e92c10887", "firmware_date": "May 15 2026 06:14:55", "board": "BETAFPVG473_V2",
-			"craft_name": "AIR75 F", "acc_1g": "2048", "clean_end": "true", "flight_modes": "acro"},
+			"craft_name": "AIR75 F", "acc_1g": "2048", "clean_end": "true", "flight_modes": "acro", "vbat_ref": "421", "vbat_cell_voltage": "330,360,440"},
 		Columns: []traces.Column{col("time_us", traces.I64, 0, tm...), col("rc_throttle", traces.I32, 0, thr...), col("vbat", traces.I32, 3, vb...), col("current", traces.I32, 3, cur...),
 			col("energy", traces.I32, 0, en...), col("gyro_roll", traces.I32, 0, gx...), col("gyro_pitch", traces.I32, 0, gy...), col("gyro_yaw", traces.I32, 0, gz...),
 			col("acc_x", traces.I32, 0, ax...), col("acc_y", traces.I32, 0, ay...), col("acc_z", traces.I32, 0, az...), col("rx_signal", traces.I32, 0, rx...)},
@@ -264,7 +271,7 @@ func newRig(t *testing.T) *rig {
 	}
 	r := &rig{root: root, t: t, record: newRecord(t), report: syntheticReport(),
 		tr: fakeTraces{radioPath: syntheticRadio(), boxPath: syntheticBox()}}
-	r.in = Input{Session: sessionName, Version: "test", Folder: folder, Traces: r.tr, Probe: fakeProbe{}, Record: r.record}
+	r.in = Input{Session: sessionName, Version: "test", Folder: folder, Traces: r.tr, Probe: fakeProbe{created: "2018-06-05T05:07:04.000000Z"}, Record: r.record}
 	return r
 }
 
@@ -353,16 +360,14 @@ func TestTheBlackboxFactHasTheMeasuredValuesSpelledAsPythonSpellsThem(t *testing
 		`"at":"2026-12-12T05:37:33.430+11:00"`, `"earliest":"2026-12-12T05:37:33.420+11:00"`, `"latest":"2026-12-12T05:37:33.440+11:00"`, `"basis":"synced"`,
 		`"frames":300`, `"log_index":1`, `"duration_s":1.5`, `"mah_fc":299.0`, `"gyro_max_dps":299.0`, `"failsafe_s":0.01`,
 		`"flight_modes":["acro"]`, `"craft_name":"AIR75 F"`, `"complete":true`, `"version":"2026.6.0-alpha"`, `"revision":"e92c10887"`,
-		`"tool":"blackbox_decode"`, `"args":"--unit-rotation raw --unit-vbat V --unit-amperage A"`, `"bytes":10`, `"vbat_start_v":4.15`,
+		`"tool":"blackbox_decode"`, `"version":"` + decoderVersion + `"`, `"cells":1`, `"args":"--unit-rotation raw --unit-vbat V --unit-amperage A"`, `"bytes":10`, `"vbat_start_v":4.15`,
 	} {
 		if !strings.Contains(box, want) {
 			t.Errorf("no %s in\n%s", want, box)
 		}
 	}
-	for _, not := range []string{`"cells"`, `"version":"blackbox-tools`} {
-		if strings.Contains(box, not) {
-			t.Errorf("%s was written, and it is not measured", not)
-		}
+	if strings.Contains(box, `"version":"blackbox-tools`) {
+		t.Error("the Python producer's label was written")
 	}
 }
 
@@ -408,14 +413,14 @@ func TestAClipsPlacementsAreReportedAndNotWritten(t *testing.T) {
 	}
 	rec := string(lines(p)[3].payload)
 	for _, want := range []string{`"id":"rec:0ca407426c1e"`, `"at":"2026-12-12T05:33:28.333+11:00"`, `"kind":"dvr"`, `"container":"mov"`, `"duration_s":280.48`,
-		`"device_timestamp":"2018-06-05T15:07:04"`, `"fps":60.0`, `"sample_rate_hz":32000.0`, `"channels":1`, `"session_id":"session:` + sessionName + `"`,
+		`"device_timestamp":"2018-06-05T05:07:04Z"`, `"fps":60.0`, `"sample_rate_hz":32000.0`, `"channels":1`, `"session_id":"session:` + sessionName + `"`,
 		`"earliest":"2026-12-12T05:33:28.283+11:00"`, `"latest":"2026-12-12T05:33:28.383+11:00"`} {
 		if !strings.Contains(rec, want) {
 			t.Errorf("no %s in\n%s", want, rec)
 		}
 	}
 	if strings.Contains(rec, `"device":`) {
-		t.Error("the device is not measured and was written")
+		t.Error("the device is not measured and no fact on Anam holds it, and it was written")
 	}
 }
 
@@ -664,7 +669,7 @@ func TestTheAnchorAndTheOffsetFollowTheSessionsDate(t *testing.T) {
 	r := newRig(t)
 	p := r.mustPropose()
 	if !strings.Contains(string(p.Bytes), `"session_at":"2026-12-11T13:00:00Z"`) || !strings.Contains(string(p.Bytes), "+11:00") ||
-		len(p.Report.Assumptions) != 1 || !strings.Contains(p.Report.Assumptions[0], "Pending Matt") {
+		len(p.Report.Assumptions) != 1 || !strings.Contains(p.Report.Assumptions[0], "add a session.yaml") || strings.Contains(strings.ToLower(p.Report.Assumptions[0]), "pending") {
 		t.Fatalf("%v", p.Report.Assumptions)
 	}
 	// A session file's offset is used, and nothing is assumed.
@@ -1060,5 +1065,134 @@ func TestAStartOutsideTheWindowOrOnAnotherLogSupersedesAndKeepsNothing(t *testin
 				}
 			}
 		})
+	}
+}
+
+// The device's timestamp is the container's creation_time, spelled one way, and
+// is left out when the container has none. The file's modification time is the
+// copy's and never stands in for it (review 3.3 S3).
+func TestTheDeviceTimestampIsTheContainersCreationTimeSpelledOneWay(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ created, want string }{
+		"ffprobe's microseconds": {"2018-06-05T05:07:04.000000Z", "2018-06-05T05:07:04Z"},
+		"a space and no zone":    {"2018-06-05 05:07:04", "2018-06-05T05:07:04Z"},
+		"another zone":           {"2018-06-05T15:07:04+10:00", "2018-06-05T05:07:04Z"},
+		"none":                   {"", ""},
+		"not a time":             {"yesterday", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.in.Probe = fakeProbe{created: c.created}
+			rec := find(t, r.mustPropose(), TypeRecording)[0]
+			got, _ := rec["device_timestamp"].(string)
+			if got != c.want {
+				t.Fatalf("%q", got)
+			}
+		})
+	}
+}
+
+// What the workbench cannot measure is carried from the fact Anam holds and
+// listed as carried, so that nothing is removed: the goggles, the device's
+// timestamp when the container has none, and the cell count of a log whose
+// header the cache did not keep (review 3.3 S5).
+func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Probe = fakeProbe{} // no creation_time
+	box := syntheticBox()
+	delete(box.Logs[0].Info, "vbat_ref")
+	r.tr[boxPath] = box
+	// Anam holds the facts as the Python producer wrote them.
+	r.record.entries = append(r.record.entries,
+		anam.Entry{Type: TypeRecording, Source: Source, Status: "admitted", ContentHash: "sha256:x", Payload: json.RawMessage(
+			`{"id":"rec:0ca407426c1e","device":"item:cobra-x-v4","device_timestamp":"2018-06-05T15:07:04","kind":"dvr"}`)},
+		anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y", Payload: json.RawMessage(
+			`{"id":"bblog:48f9da638566/1","battery":{"cells":2},"decoder":{"tool":"blackbox_decode","version":"blackbox-tools 49e18ca"}}`)})
+	p := r.mustPropose()
+	rec, bb := find(t, p, TypeRecording)[0], find(t, p, TypeBlackbox)[0]
+	if rec["device"] != "item:cobra-x-v4" || rec["device_timestamp"] != "2018-06-05T15:07:04" {
+		t.Fatalf("%v", rec)
+	}
+	if bb["battery"].(map[string]any)["cells"] != float64(2) || bb["decoder"].(map[string]any)["version"] != decoderVersion {
+		t.Fatalf("%v", bb)
+	}
+	got := map[string][]string{}
+	for _, c := range p.Report.Carried {
+		got[c.Type+" "+c.Field] = c.Facts
+		if c.Why == "" {
+			t.Errorf("%+v has no reason", c)
+		}
+	}
+	want := map[string][]string{
+		TypeRecording + " device":           {"rec:0ca407426c1e"},
+		TypeRecording + " device_timestamp": {"rec:0ca407426c1e"},
+		TypeBlackbox + " battery/cells":     {"bblog:48f9da638566/1"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+	// Nothing is removed from the facts Anam holds but the fields the producer
+	// no longer has: no field of the carried three is among the changes.
+	for _, f := range p.Report.Facts {
+		for _, ch := range f.Changes {
+			if ch.Kind == "removed" && (ch.Path == "/device" || ch.Path == "/device_timestamp" || ch.Path == "/battery/cells" || ch.Path == "/decoder/version") {
+				t.Errorf("%s: %+v", f.ID, ch)
+			}
+		}
+	}
+}
+
+// A fact that Anam does not hold has nothing to carry, and no field is invented.
+func TestNothingIsCarriedWhenAnamHoldsNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Probe = fakeProbe{}
+	p := r.mustPropose()
+	if len(p.Report.Carried) != 0 {
+		t.Fatalf("%+v", p.Report.Carried)
+	}
+	if rec := find(t, p, TypeRecording)[0]; rec["device"] != nil || rec["device_timestamp"] != nil {
+		t.Fatalf("%v", rec)
+	}
+}
+
+// The cell count is Betaflight's: the voltage at the start over the greatest cell
+// voltage, whole, plus one.
+func TestTheCellCountFollowsBetaflightsRule(t *testing.T) {
+	t.Parallel()
+	for ref, want := range map[string]int64{"421": 1, "435": 1, "440": 2, "781": 2, "880": 3, "5000": 8} {
+		got, ok := cellCount(traces.Log{Info: map[string]string{"vbat_ref": ref, "vbat_cell_voltage": "330,360,440"}})
+		if !ok || got != want {
+			t.Errorf("%s gave %d, %v", ref, got, ok)
+		}
+	}
+	for _, info := range []map[string]string{{}, {"vbat_ref": "421"}, {"vbat_ref": "x", "vbat_cell_voltage": "330,360,440"}, {"vbat_ref": "421", "vbat_cell_voltage": "330,360,0"}} {
+		if _, ok := cellCount(traces.Log{Info: info}); ok {
+			t.Errorf("%v gave a count", info)
+		}
+	}
+}
+
+// A placement that has no correlation says so plainly, and not as "correlation
+// none is under 0.00" (review 3.3 N7).
+func TestAPlacementWithNoCorrelationSaysSoPlainly(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	pl := &r.report.Results[1].Placements[0]
+	pl.Method, pl.UncertaintyMs, pl.ResidualUs, pl.SticksResidualUs, pl.Correlation = align.MethodPackPowerOn, i64(28), nil, nil, nil
+	p := r.mustPropose()
+	if len(p.Report.Held) != 1 || p.Report.Held[0].Reason != ReasonBelowThreshold {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+	d := p.Report.Held[0].Detail
+	if !strings.Contains(d, "no correlation was measured") || strings.Contains(d, "none") || strings.Contains(d, "0.00") {
+		t.Fatal(d)
+	}
+	pl.Correlation, pl.ResidualUs = f64(0.99), nil
+	pl.Method, pl.SticksResidualUs = align.MethodThrottle, nil
+	if reason, detail := judgeLog(*pl); reason != ReasonBelowThreshold || detail != "no residual was measured" {
+		t.Fatal(reason, detail)
 	}
 }

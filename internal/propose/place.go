@@ -127,15 +127,14 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPla
 
 // fromContainer fills the recording from what ffprobe said of it. The device the
 // goggles are is not measured, and has no home until the session file has one
-// (review 3.3 H5, pending Matt), so it is left out and listed as a difference.
+// (version 2 adds devices), so it is carried forward from the fact Anam holds. So
+// is the device's own timestamp when the container has no creation_time, since
+// the file's modification time is the copy's and not the picture's.
 func (r *Recording) fromContainer(p Probed, b *build) {
 	c := p.Container
 	r.DurationS = wire.Fixed(c.DurationS, 2)
 	r.Container = c.Format
-	r.DeviceTimestamp = c.CreationTime
-	if r.DeviceTimestamp == "" && !p.ModTime.IsZero() {
-		r.DeviceTimestamp = p.ModTime.In(b.zone).Format("2006-01-02T15:04:05")
-	}
+	r.DeviceTimestamp = creationTime(c.CreationTime)
 	r.Video = &RecVideo{Codec: c.Video.Codec, Width: wire.Int(int64(c.Video.Width)), Height: wire.Int(int64(c.Video.Height))}
 	if c.Video.FPSDen > 0 {
 		r.Video.FPS = wire.Fixed(float64(c.Video.FPSNum)/float64(c.Video.FPSDen), 2)
@@ -143,6 +142,33 @@ func (r *Recording) fromContainer(p Probed, b *build) {
 	if c.Audio != nil {
 		r.Audio = &RecAudio{Codec: c.Audio.Codec, SampleRateHz: wire.Exact(float64(c.Audio.SampleRate)), Channels: wire.Int(int64(c.Audio.Channels))}
 	}
+	if old, ok := b.live[TypeRecording+"\x00"+r.ID]; ok {
+		var held struct {
+			Device          string `json:"device"`
+			DeviceTimestamp string `json:"device_timestamp"`
+		}
+		_ = json.Unmarshal(old.Payload, &held)
+		if r.Device == "" && held.Device != "" {
+			r.Device = held.Device
+			b.carry(TypeRecording, "device", r.ID, "the goggles are not measured, and the session file has no devices until its version 2")
+		}
+		if r.DeviceTimestamp == "" && held.DeviceTimestamp != "" {
+			r.DeviceTimestamp = held.DeviceTimestamp
+			b.carry(TypeRecording, "device_timestamp", r.ID, "the container has no creation_time to measure it from")
+		}
+	}
+}
+
+// creationTime is the container's creation_time spelled one way, as UTC to the
+// second, "2006-01-02T15:04:05Z". A time with no zone is read as UTC, which is how
+// ffmpeg writes it. Empty when the container has none or it is not a time.
+func creationTime(s string) string {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05Z")
+		}
+	}
+	return ""
 }
 
 // livePlacement is the part of a placement Anam holds that identifies it. The
