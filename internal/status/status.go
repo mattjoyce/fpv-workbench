@@ -594,6 +594,11 @@ func readAligned(ctx context.Context, a Aligner, name string, decoder Decoder) (
 // leaves a log unknown, which is a dependency that failed, so each is reported
 // as one and status exits 3. A "no" is an answer and is not.
 func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) {
+	// An error from the aligner as a whole is a failed dependency whatever rows
+	// there are: a session with no blackbox log to leave unknown is still one
+	// the aligner could not read. Only the missing aligner of a caller that gave
+	// none is its own choice.
+	dependency = read.err != nil && !errors.Is(read.err, errNoAligner)
 	for i := range files {
 		f := &files[i]
 		switch {
@@ -601,14 +606,13 @@ func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) 
 			f.Aligned = notAligned(f.Kind)
 		case read.err != nil:
 			f.Aligned = Mark{State: Unknown, Reason: read.err.Error()}
-			// An aligner that could not answer for a log leaves it unknown, which
-			// is a failed dependency whatever the reason. Only the missing aligner
-			// of a caller that gave none is its own choice.
-			dependency = dependency || !errors.Is(read.err, errNoAligner)
 		default:
 			m, ok := read.v[f.Path]
 			if !ok {
-				m = Mark{State: No, Reason: "align did not report on this file"}
+				// A log the aligner did not see, such as one that went between
+				// status's read of the folder and align's, is not known to be
+				// unaligned: it was not looked at.
+				m = Mark{State: Unknown, Reason: "align did not report on this file", RetryMayHelp: true}
 			}
 			f.Aligned = m
 			dependency = dependency || m.State == Unknown

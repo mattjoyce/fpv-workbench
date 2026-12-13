@@ -714,7 +714,8 @@ func TestStatusUsesTheAligner(t *testing.T) {
 	w.hold()
 	r := w.status(Options{Align: aligner{marks: map[string]Mark{
 		evdir + "blackbox/btfl_001.bbl": {State: Yes, Reason: "throttle-fit, high confidence"},
-		evdir + "blackbox/btfl_002.bbl": {State: No, Reason: "log 1: no armed radio log pairs with it"}}}})
+		evdir + "blackbox/btfl_002.bbl": {State: No, Reason: "log 1: no armed radio log pairs with it"},
+		evdir + "blackbox/btfl_003.bbl": {State: No, Reason: "no cached traces; run `workbench extract` on the session first", RetryMayHelp: true}}}})
 	// Only a blackbox log is asked about. The radio log is the reference clock,
 	// and video is not placed yet, and each says so.
 	for rel, want := range map[string]string{"blackbox/btfl_001.bbl": Yes, "blackbox/btfl_002.bbl": No, "blackbox/btfl_003.bbl": No,
@@ -748,6 +749,43 @@ func TestStatusUsesTheAligner(t *testing.T) {
 	r = w.status(Options{Deadline: 500 * time.Millisecond, Align: aligner{block: block}})
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || !strings.Contains(f.Aligned.Reason, "align not answering") || r.ExitCode() != 3 || f.Anam.State != Yes {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), f)
+	}
+}
+
+// A log the aligner says nothing of was not looked at, as one that went between
+// status's read of the folder and align's: it is unknown and a dependency, not
+// a "no".
+func TestStatusDoesNotTurnAMissingAnswerIntoANo(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.hold()
+	r := w.status(Options{Align: aligner{marks: map[string]Mark{
+		evdir + "blackbox/btfl_001.bbl": {State: Yes}, evdir + "blackbox/btfl_002.bbl": {State: Yes}}}})
+	if f := file(t, r, "blackbox/btfl_003.bbl"); f.Aligned.State != Unknown || !strings.Contains(f.Aligned.Reason, "did not report") || r.ExitCode() != 3 || r.OK {
+		t.Fatalf("exit %d ok %v: %+v", r.ExitCode(), r.OK, f.Aligned)
+	}
+}
+
+// An error from the aligner as a whole is a failed dependency even when the
+// session has no blackbox log to mark unknown, such as one of video alone.
+func TestStatusExitsWith3ForAnAlignerErrorWithNoBlackboxRows(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.hold()
+	ev := filepath.Join(w.root, filepath.FromSlash(evdir))
+	for _, dir := range []string{"blackbox", "RadioLogs"} {
+		if err := os.RemoveAll(filepath.Join(ev, dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := w.status(Options{Align: aligner{err: errors.New("session.yaml is not valid")}})
+	for _, f := range r.Files {
+		if f.Kind == KindBlackbox {
+			t.Fatalf("a blackbox row is left: %+v", f)
+		}
+	}
+	if r.ExitCode() != 3 || r.OK {
+		t.Fatalf("exit %d ok %v: %+v", r.ExitCode(), r.OK, r.Files)
 	}
 }
 
