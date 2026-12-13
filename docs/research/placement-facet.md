@@ -34,7 +34,7 @@ they already have that spelling, and a number spelled any other way is a differe
 fact. Anam canonicalizes key order and whitespace while preserving numeric
 spellings. Omit run timestamps and other volatile diagnostics. (Rung 3.3; this
 replaces "render each optional decimal with its fixed scale", which the submitter
-cannot honour, and is pending Matt.)
+cannot honour; Matt, 2026-12-13, rung 3.3 Q1.)
 
 Report rejected attempts in the proposal. If a previously placed match becomes
 unusable, or a better aligner places the log by another method, propose an
@@ -43,14 +43,14 @@ unusable, or a better aligner places the log by another method, propose an
 `duplicate-of-another-log`, `low-confidence`, `method-not-sent`). The producer sends every identity it
 has sent, placed or unplaced, on every run, and retracts nothing. A rejected
 attempt with no prior usable match needs only the report, and a `first-row`
-placement, which assumes and does not measure, is never sent. (Rung 3.3, pending Matt.)
+placement, which assumes and does not measure, is never sent. (Rung 3.3 Q6, Matt, 2026-12-13.)
 
 ## Reading and selecting a placement
 
 Use the session's stable anchor for `session_at`, emitted in UTC: local midnight
 of the date in the session's id in the record's zone (`2026-12-11T13:00:00Z` for
 2026-12-12-peace-park). It is not the `activity.session` fact's `at`, which can be
-superseded. Offset corrections leave that anchor fixed. (Rung 3.3, pending Matt.) The placement sits at the session anchor in
+superseded. Offset corrections leave that anchor fixed. (Rung 3.3 Q5, Matt, 2026-12-13.) The placement sits at the session anchor in
 Anam. The workbench derives the aligned start for a consumer by adding the offsets
 along the reference chain to the radio log start. Follow only chains in the same
 session. Require a complete, acyclic chain ending at a known radio time, and

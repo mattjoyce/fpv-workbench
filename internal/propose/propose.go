@@ -133,7 +133,7 @@ type build struct {
 
 // Propose builds the proposal. It reads Anam first, since it needs the live
 // definitions, and returns an error with nothing built when Anam does not
-// answer (review 3.3 A3, pending Matt).
+// answer (review 3.3 A3 and Q7, Matt, 2026-12-13).
 func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
 		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{}}
@@ -244,11 +244,12 @@ func (b *build) definitions(ctx context.Context) error {
 // the placements.
 //
 // The anchor is local midnight of the date in the session's id, which never moves
-// (review 3.3 H2, open question 5, pending Matt): the fact time of the session
+// (review 3.3 H2, open question 5, Matt, 2026-12-13): the fact time of the session
 // can be superseded, and a placement must not move with it. The offset is the
 // session file's radio_utc_offset, and without one, the zone Anam's definitions
-// are read in, through the tz database for the session's date (open question 9,
-// pending Matt); the report records that as an assumption.
+// are read in, through the tz database for the session's date (open question 9;
+// Matt decided on 2026-12-13 that 12-12 gets a session.yaml); the report records
+// that as an assumption.
 func (b *build) times() error {
 	zone := b.defs[TypeBlackbox].Zone
 	if zone == "" {
@@ -424,7 +425,7 @@ func (b *build) placement(targetID, targetType, refID, refType string, pl align.
 	}
 	// analysis.placement v1 carries a throttle fit's residual only. The sticks'
 	// residual stays in the workbench until a definition has a field for it
-	// (review 3.3 Q4, pending Matt).
+	// (review 3.3 Q4; version 2 adds sticks_residual_us, Matt, 2026-12-13).
 	if pl.ResidualUs != nil {
 		p.ResidualUs = wire.Fixed(*pl.ResidualUs, 1)
 	}

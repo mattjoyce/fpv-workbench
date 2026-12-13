@@ -9,7 +9,7 @@ import (
 // Bar is what a placement must clear to be sent. Every ceiling is about 1.5
 // times the worst 12-12 value of its method, so it guards against a fit that
 // has gone wrong and is not a proved bound: one session. They are the review's
-// recommendation for open question 10 and are pending Matt. The parity test
+// recommendation for open question 10, which Matt took on 2026-12-13; they stay provisional. The parity test
 // reads this table again on every run, as the bars of 3.1 and 3.2 are, and says
 // how far the 12-12 values sit under each ceiling.
 type Bar struct {

@@ -17,7 +17,7 @@ import (
 // placements are reported and not written, since analysis.placement v1 has no
 // field for a clip's clock rate, and a reader that took the offset at rate 1
 // would be up to 245 ms out where a log meets the clip (review 3.3 P1, open
-// question 4, pending Matt).
+// question 4; Matt, 2026-12-13: until version 2 adds rate_ppm).
 func (b *build) recordings(ctx context.Context) error {
 	for _, res := range b.in.Align.Results {
 		if res.Job != align.VideoJob || res.Status != align.StatusOK || res.Clip == nil {
@@ -68,7 +68,7 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPla
 		reason, detail := judgeClip(cp)
 		r := ClipReport{Recording: recID, Reference: boxID(cp.ReferenceSHA256, cp.ReferenceLog), Method: cp.Method, OffsetMs: cp.OffsetMs,
 			UncertaintyMs: &cp.UncertaintyMs, ChainMs: cp.ChainUncertaintyMs, Correlation: cp.Correlation, ResidualPx: cp.ResidualPx, ClipRate: cp.ClipRate,
-			Status: "not written: analysis.placement v1 has no clock rate field (pending Matt, question 4)"}
+			Status: "not written: analysis.placement v1 has no clock rate field (until version 2, question 4)"}
 		if reason != "" {
 			r.Status = "held, " + reason + ": " + detail
 		} else {
@@ -109,7 +109,7 @@ func (r *Recording) fromContainer(p Probed, b *build) {
 // this run does not place. The producer is the one writer of its identities and
 // retracts nothing: a log a better aligner moved to another method, or one that no
 // longer clears a bar, is answered with a reason code (review 3.3 H3, open
-// question 6, pending Matt). Placements of another session are not touched: a
+// question 6, Matt, 2026-12-13). Placements of another session are not touched: a
 // session's placements are the ones at its anchor.
 // livePlacement is the part of a placement Anam holds that identifies it. The
 // numbers are left out: this side never reads one back.

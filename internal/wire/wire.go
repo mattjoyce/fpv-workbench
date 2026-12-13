@@ -8,8 +8,8 @@
 // rounds as Python's round does, so a fact the Python producer already sent is
 // the same fact when this one sends it again.
 //
-// The rule is the review's recommendation for open question 1 of rung 3.3 and
-// is pending Matt.
+// The rule is the review's recommendation for open question 1 of rung 3.3,
+// which Matt took on 2026-12-13.
 package wire
 
 import (

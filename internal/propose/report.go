@@ -38,9 +38,9 @@ type Report struct {
 	// Held lists what was measured and not proposed, and why.
 	Held []Held `json:"held"`
 	// ClipPlacements are the clip placements, reported and not written: v1 of
-	// analysis.placement has no field for a clip's clock rate (pending Matt, Q4).
+	// analysis.placement has no field for a clip's clock rate (until version 2, Q4, Matt, 2026-12-13).
 	ClipPlacements []ClipReport `json:"clip_placements"`
-	// Packs are reported and are not facts (pending Matt, Q8).
+	// Packs are reported and are not facts (Q8, Matt, 2026-12-13).
 	Packs align.Packs `json:"packs"`
 	// ToResend lists facts of other sources that name a fact this proposal
 	// supersedes, for rung 4.2 or Claude in fpv.

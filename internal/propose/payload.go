@@ -8,7 +8,7 @@ import (
 
 // The payload types are the fields of the four Anam types the workbench sends.
 // A payload holds no float: every number is a wire.Num, spelled once as Python's
-// repr of the value rounded to its scale (review 3.3 H1, pending Matt), and a
+// repr of the value rounded to its scale (review 3.3 H1 and Q1, Matt, 2026-12-13), and a
 // test fails on any float32 or float64 reachable from these types. A field that
 // is empty is left out, as anam_measure.py's clean() did, since the schemas are
 // closed and an empty field is refused.
