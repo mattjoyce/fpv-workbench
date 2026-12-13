@@ -46,7 +46,7 @@ func Version(ctx context.Context, tool string) (path, version string, err error)
 	cmd.Stdout, cmd.Stderr = &out, &out
 	// The decoder prints its help and exits non-zero, so only a start failure or
 	// a hang is an error.
-	if err := jobs.RunTool(ctx, cmd); err != nil && (cmd.ProcessState == nil || ctx.Err() != nil) {
+	if err := jobs.RunTool(ctx, cmd); err != nil && (ctx.Err() != nil || cmd.ProcessState == nil) {
 		return "", "", fmt.Errorf("%s did not run: %w", path, err)
 	}
 	first, _, _ := strings.Cut(string(out.b), "\n")
