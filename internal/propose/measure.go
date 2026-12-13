@@ -55,7 +55,7 @@ func sumOf(xs []float64, scale int) wire.Num {
 
 // blackboxFacts is what a decoded blackbox log gives the fact: everything but
 // the identity, the file and the time, which come from the placement.
-func blackboxFacts(lg traces.Log, p *Blackbox, decoderVersion string) error {
+func blackboxFacts(lg traces.Log, p *Blackbox, decoderLabel string) error {
 	tc, ok := lg.Column("time_us")
 	if !ok || len(tc.Data) < 2 {
 		return fmt.Errorf("the log has no usable time column (%d rows)", lg.Rows)
@@ -79,10 +79,11 @@ func blackboxFacts(lg traces.Log, p *Blackbox, decoderVersion string) error {
 	if fw != (Firmware{}) {
 		p.Firmware = &fw
 	}
-	// The decoder's version is what the cache records of it: the time it was built
-	// and a digest of the binary. It is not the label the Python producer wrote
-	// ("blackbox-tools 49e18ca"), so a fact that had that label changes once.
-	p.Decoder = &Decoder{Tool: "blackbox_decode", Version: decoderVersion, Args: strings.Join(blackbox.Args[:len(blackbox.Args)-1], " ")}
+	// The decoder's version is its label, "blackbox-tools <short revision>", which
+	// is the same on every machine and after every rebuild. The build stamp the
+	// cache key carries is not in the fact: it would supersede every log whenever
+	// another machine ran propose. With no label the field is left out.
+	p.Decoder = &Decoder{Tool: "blackbox_decode", Version: decoderLabel, Args: strings.Join(blackbox.Args[:len(blackbox.Args)-1], " ")}
 
 	// dts is the time to the next frame, and 0 at the last, as anam_measure.py has it.
 	dts := make([]float64, len(t))

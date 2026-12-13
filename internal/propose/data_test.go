@@ -180,11 +180,10 @@ func differences(p *Proposal) (got map[diff]int, blackboxMoved, recordingMoved [
 func measuredDifferences() map[diff]int {
 	return map[diff]int{
 		// The blackbox facts: the time is spelled to the millisecond and six start
-		// a little later; the window and the note are new; the decoder's version is
-		// the one the cache records, in place of the label the Python producer wrote.
-		// The cell count is counted from the log's header, and is the one Anam holds.
+		// a little later; the window and the note are new. The decoder's label is
+		// the source revision the Python producer named too, and the cell count is
+		// counted from the log's header: both are the ones Anam holds.
 		{TypeBlackbox, "/timing/earliest", "added"}: 20, {TypeBlackbox, "/timing/latest", "added"}: 20, {TypeBlackbox, "/timing/note", "text"}: 20,
-		{TypeBlackbox, "/decoder/version", "text"}: 20,
 		// The recordings: placed by the picture and not by the OSD timer read by eye.
 		{TypeRecording, "/timing/earliest", "added"}: 5, {TypeRecording, "/timing/latest", "added"}: 5, {TypeRecording, "/timing/note", "text"}: 5,
 	}

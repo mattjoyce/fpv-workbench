@@ -157,9 +157,18 @@ func (f fakeTraces) Read(_ context.Context, ev session.Evidence) (traces.File, e
 	return traces.File{}, errors.New("no traces for " + ev.Path)
 }
 
-const decoderVersion = "built Dec 12 2026 11:06:38, sha256:8759df2572d7"
+// decoderLabel is the label of a decoder built from a checkout at 49e18ca, which
+// is what Anam holds on 12-12.
+const decoderLabel = "blackbox-tools 49e18ca"
 
-func (fakeTraces) DecoderVersion(context.Context) (string, error) { return decoderVersion, nil }
+func (fakeTraces) DecoderLabel(context.Context) (string, error) { return decoderLabel, nil }
+
+// unlabelled is a decoder that is not built from a checkout.
+type unlabelled struct{ fakeTraces }
+
+func (unlabelled) DecoderLabel(context.Context) (string, error) {
+	return "", errors.New("it is not in a git checkout")
+}
 
 // fakeProbe is a recording's container. created is its creation_time tag.
 type fakeProbe struct {
@@ -360,14 +369,14 @@ func TestTheBlackboxFactHasTheMeasuredValuesSpelledAsPythonSpellsThem(t *testing
 		`"at":"2026-12-12T05:37:33.430+11:00"`, `"earliest":"2026-12-12T05:37:33.420+11:00"`, `"latest":"2026-12-12T05:37:33.440+11:00"`, `"basis":"synced"`,
 		`"frames":300`, `"log_index":1`, `"duration_s":1.5`, `"mah_fc":299.0`, `"gyro_max_dps":299.0`, `"failsafe_s":0.01`,
 		`"flight_modes":["acro"]`, `"craft_name":"AIR75 F"`, `"complete":true`, `"version":"2026.6.0-alpha"`, `"revision":"e92c10887"`,
-		`"tool":"blackbox_decode"`, `"version":"` + decoderVersion + `"`, `"cells":1`, `"args":"--unit-rotation raw --unit-vbat V --unit-amperage A"`, `"bytes":10`, `"vbat_start_v":4.15`,
+		`"tool":"blackbox_decode"`, `"version":"` + decoderLabel + `"`, `"cells":1`, `"args":"--unit-rotation raw --unit-vbat V --unit-amperage A"`, `"bytes":10`, `"vbat_start_v":4.15`,
 	} {
 		if !strings.Contains(box, want) {
 			t.Errorf("no %s in\n%s", want, box)
 		}
 	}
-	if strings.Contains(box, `"version":"blackbox-tools`) {
-		t.Error("the Python producer's label was written")
+	if strings.Contains(box, "built ") || strings.Contains(box, "sha256:") {
+		t.Error("a build stamp was written")
 	}
 }
 
@@ -1115,7 +1124,7 @@ func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T
 	if rec["device"] != "item:cobra-x-v4" || rec["device_timestamp"] != "2018-06-05T15:07:04" {
 		t.Fatalf("%v", rec)
 	}
-	if bb["battery"].(map[string]any)["cells"] != float64(2) || bb["decoder"].(map[string]any)["version"] != decoderVersion {
+	if bb["battery"].(map[string]any)["cells"] != float64(2) || bb["decoder"].(map[string]any)["version"] != decoderLabel {
 		t.Fatalf("%v", bb)
 	}
 	got := map[string][]string{}
@@ -1194,5 +1203,39 @@ func TestAPlacementWithNoCorrelationSaysSoPlainly(t *testing.T) {
 	pl.Method, pl.SticksResidualUs = align.MethodThrottle, nil
 	if reason, detail := judgeLog(*pl); reason != ReasonBelowThreshold || detail != "no residual was measured" {
 		t.Fatal(reason, detail)
+	}
+}
+
+// A decoder with no label leaves decoder.version out, takes nothing from the fact
+// Anam holds, and says so in the report (second round, item 1).
+func TestADecoderWithNoLabelLeavesTheVersionOutAndSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Traces = unlabelled{r.tr}
+	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y", Payload: json.RawMessage(
+		`{"id":"bblog:48f9da638566/1","decoder":{"tool":"blackbox_decode","version":"blackbox-tools 49e18ca"}}`)})
+	p := r.mustPropose()
+	dec := find(t, p, TypeBlackbox)[0]["decoder"].(map[string]any)
+	if _, has := dec["version"]; has || dec["tool"] != "blackbox_decode" {
+		t.Fatalf("%v", dec)
+	}
+	if len(p.Report.Assumptions) != 2 || !strings.Contains(p.Report.Assumptions[1], "decoder.version") || !strings.Contains(p.Report.Assumptions[1], "blackbox_decode_label") {
+		t.Fatalf("%v", p.Report.Assumptions)
+	}
+	for _, c := range p.Report.Carried {
+		if c.Field == "decoder/version" {
+			t.Fatal("the version was carried")
+		}
+	}
+}
+
+// The label is the same whatever build made the decoder, so the lines are the
+// same bytes (the build stamp is only in the cache key; see the extract tests for
+// two builds with one label).
+func TestTheSameLabelGivesTheSameBlackboxLines(t *testing.T) {
+	t.Parallel()
+	a, b := newRig(t).mustPropose(), newRig(t).mustPropose()
+	if string(a.Bytes) != string(b.Bytes) || strings.Contains(string(a.Bytes), "built ") {
+		t.Fatal("the lines differ")
 	}
 }

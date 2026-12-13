@@ -24,7 +24,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "ffmpeg", "ffprobe"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -53,8 +53,12 @@ type Config struct {
 	WorkerRestartWindow time.Duration
 	// Tool paths are absolute, or a bare name that is looked up on PATH.
 	BlackboxDecode string
-	FFmpeg         string
-	FFprobe        string
+	// BlackboxDecodeLabel is the label a blackbox fact names its decoder by, for
+	// a binary that is not built from a checkout. Empty means the label is read
+	// from the git checkout that holds the binary.
+	BlackboxDecodeLabel string
+	FFmpeg              string
+	FFprobe             string
 
 	settings []Setting
 }
@@ -294,6 +298,8 @@ func (c *Config) set(key, value string) error {
 		c.ListenAddress = value
 	case "blackbox_decode":
 		c.BlackboxDecode = value
+	case "blackbox_decode_label":
+		c.BlackboxDecodeLabel = value
 	case "ffmpeg":
 		c.FFmpeg = value
 	case "ffprobe":

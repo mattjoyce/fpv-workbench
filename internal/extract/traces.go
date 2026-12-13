@@ -63,6 +63,9 @@ type Traces struct {
 	version func(ctx context.Context) (string, error)
 
 	mu             sync.Mutex
+	label          string
+	labelErr       error
+	labelDone      bool
 	decoderVersion string
 	ffmpegVersion  string
 	digests        map[string]string
@@ -212,10 +215,26 @@ func (t *Traces) ffmpeg(ctx context.Context) (string, error) {
 	return t.ffmpegVersion, nil
 }
 
-// DecoderVersion is the version of blackbox_decode that the cache keys of the
-// blackbox logs carry: the time it was built and a digest of the binary. A fact
-// that says how a log was decoded names this one.
-func (t *Traces) DecoderVersion(ctx context.Context) (string, error) { return t.tool(ctx) }
+// DecoderLabel is what a blackbox fact names its decoder by: the label the
+// machine config gives, or "blackbox-tools <short revision>" read once from the
+// git checkout that holds the binary. It is stable across builds and machines,
+// and is not the build stamp the cache key carries.
+func (t *Traces) DecoderLabel(ctx context.Context) (string, error) {
+	if t.cfg.BlackboxDecodeLabel != "" {
+		return t.cfg.BlackboxDecodeLabel, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.labelDone {
+		return t.label, t.labelErr
+	}
+	label, err := blackbox.Label(ctx, t.cfg.BlackboxDecode)
+	if err != nil && ctx.Err() != nil {
+		return "", err // cancelled, not answered: a later call may still succeed
+	}
+	t.label, t.labelErr, t.labelDone = label, err, true
+	return t.label, t.labelErr
+}
 
 // tool resolves the decoder version, once it has answered.
 func (t *Traces) tool(ctx context.Context) (string, error) {

@@ -61,9 +61,10 @@ var (
 // Traces reads the traces extract left for an evidence file: *extract.Traces.
 type Traces interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
-	// DecoderVersion is the version of the decoder the cache holds the blackbox
-	// logs of, which a fact names as how its log was decoded.
-	DecoderVersion(ctx context.Context) (string, error)
+	// DecoderLabel is what a blackbox fact names its decoder by, stable across
+	// builds and machines: "blackbox-tools <short revision>". An error says there
+	// is none, and the fact leaves the field out.
+	DecoderLabel(ctx context.Context) (string, error)
 }
 
 // Probed is what the container of a recording says. The file's own modification
@@ -164,8 +165,10 @@ type build struct {
 	carried map[[2]string][]string
 	// carryWhy says why each carried field is not measured.
 	carryWhy map[[2]string]string
-	// decoder is the decoder's version, read once for the blackbox facts.
-	decoder string
+	// decoder is the decoder's label, read once for the blackbox facts, and
+	// decoderRead says it was.
+	decoder     string
+	decoderRead bool
 	// retired are the targets of the placements sent as unplaced, with the reason.
 	retired map[string]string
 	// radioFailed says a radio log could not be read, so the pairing of the blackbox
@@ -435,10 +438,8 @@ func (b *build) blackbox(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%w: the traces of %s: %w", ErrNotAnswering, res.File, err)
 		}
-		if b.decoder == "" {
-			if b.decoder, err = b.in.Traces.DecoderVersion(ctx); err != nil {
-				return fmt.Errorf("%w: the decoder's version: %w", ErrNotAnswering, err)
-			}
+		if err := b.readDecoderLabel(ctx); err != nil {
+			return err
 		}
 		for _, pl := range res.Placements {
 			if err := b.boxLog(res, f, pl); err != nil {
@@ -464,9 +465,8 @@ func (b *build) carry(typ, field, id, why string) {
 	b.carryWhy[k] = why
 }
 
-// carryBlackbox takes from the fact Anam holds what the log could not give:
-// the cell count, of a log the cache read before the header's voltages were kept,
-// and the decoder's version when the decoder gave none.
+// carryBlackbox takes from the fact Anam holds what the log could not give: the
+// cell count, of a log whose header the cache read before it kept the voltages.
 func (b *build) carryBlackbox(f *Blackbox) {
 	old, ok := b.live[TypeBlackbox+"\x00"+f.ID]
 	if !ok {
@@ -476,9 +476,6 @@ func (b *build) carryBlackbox(f *Blackbox) {
 		Battery struct {
 			Cells *int64 `json:"cells"`
 		} `json:"battery"`
-		Decoder struct {
-			Version string `json:"version"`
-		} `json:"decoder"`
 	}
 	_ = json.Unmarshal(old.Payload, &held)
 	if (f.Battery == nil || f.Battery.Cells.IsZero()) && held.Battery.Cells != nil {
@@ -488,10 +485,24 @@ func (b *build) carryBlackbox(f *Blackbox) {
 		f.Battery.Cells = wire.Int(*held.Battery.Cells)
 		b.carry(TypeBlackbox, "battery/cells", f.ID, "the log's header gives no voltage to count the cells from")
 	}
-	if f.Decoder != nil && f.Decoder.Version == "" && held.Decoder.Version != "" {
-		f.Decoder.Version = held.Decoder.Version
-		b.carry(TypeBlackbox, "decoder/version", f.ID, "the decoder gave no version")
+}
+
+// readDecoderLabel reads the decoder's label once. A decoder with no label leaves
+// the field out, and the report says so. A cancelled context stops the run.
+func (b *build) readDecoderLabel(ctx context.Context) error {
+	if b.decoderRead {
+		return nil
 	}
+	label, err := b.in.Traces.DecoderLabel(ctx)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: the decoder's label: %w", ErrNotAnswering, err)
+	}
+	b.decoderRead, b.decoder = true, label
+	if err != nil {
+		b.rep.Assumptions = append(b.rep.Assumptions,
+			fmt.Sprintf("The blackbox facts leave out decoder.version, since the decoder has no label (%v). Set blackbox_decode_label in the machine config to name it.", err))
+	}
+	return nil
 }
 
 func boxID(sha string, log int) string { return fmt.Sprintf("bblog:%s/%d", idPrefix(sha), log) }
