@@ -168,8 +168,7 @@ func Kind(ev session.Evidence) (string, bool) {
 	case RadioJob:
 		return traces.KindRadio, true
 	}
-	switch ext := strings.ToLower(path.Ext(ev.Path)); {
-	case (ext == ".mov" || ext == ".mp4" || ext == ".mkv") && inFolder(ev.Path, "video"):
+	if ext := strings.ToLower(path.Ext(ev.Path)); (ext == ".mov" || ext == ".mp4" || ext == ".mkv") && inFolder(ev.Path, "video") {
 		return traces.KindVideo, true
 	}
 	return "", false
