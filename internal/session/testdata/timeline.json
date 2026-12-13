@@ -1,0 +1,34 @@
+{
+  "w": 23,
+  "live": 2,
+  "shown": 2,
+  "canonical": "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "entries": [
+    {
+      "facet_id": "11111111-2222-5333-8444-555555555555",
+      "type": "media.recording",
+      "fact_time": "2001-01-01T01:01:00.000000000Z",
+      "source": "example-analysis",
+      "source_ref": "example-analysis:recording:example",
+      "status": "admitted",
+      "classification": "Normal",
+      "content_hash": "sha256:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "payload": {"id":"recording:example","session_id":"session:example","timing":{"basis":"bounded","earliest":"2001-01-01T01:00:00Z","latest":"2001-01-01T01:02:00Z"},"future_field":true}
+    },
+    {
+      "facet_id": "66666666-7777-5888-9999-aaaaaaaaaaaa",
+      "type": "media.recording",
+      "fact_time": "2001-01-01T01:05:00.000000000Z",
+      "source": "example-analysis",
+      "source_ref": "example-analysis:recording:endorsed",
+      "status": "endorsed",
+      "classification": "Normal",
+      "content_hash": "sha256:f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4",
+      "payload": {"id":"recording:endorsed","session_id":"session:example"}
+    }
+  ],
+  "versions": {
+    "11111111-2222-5333-8444-555555555555": 1,
+    "66666666-7777-5888-9999-aaaaaaaaaaaa": 1
+  }
+}

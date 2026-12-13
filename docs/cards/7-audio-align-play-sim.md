@@ -1,0 +1,18 @@
+---
+rung: 7
+status: todo
+claimed_by: null
+blocked_by: [5.1-serve]
+tags: [audio, align, explorer]
+---
+
+# Audio: align by motor tone, play in step, simulate the motors
+
+Carries fpv card 16. Split into rungs when reached:
+
+- **Align.** The Zoom WAV to the blackbox by the motor tone predicted from eRPM against its spectrogram (sturdier than burst matching); check the Zoom's own clock, set on 12-11.
+- **Play.** A stereo or binaural mix from the A-format, made once and cached, in step with the video; switch between Zoom and goggle sound (the goggle track is empty: no microphone on the C03 camera or the VTX).
+- **Sim.** Motor sound from the blackbox eRPM, four voices, labelled as a simulation.
+
+## Narrative
+- 2026-12-12 [claude] Drafted with ARCHITECTURE.md, after Matt set the shape: stages 2 to 4 a Go binary invoked by Claude in fpv (or any AI) given the sources and Anam; stage 5 the explorer in his browser.

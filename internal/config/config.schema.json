@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["data_root", "anam_url", "token_file", "cache_dir", "listen_address"],
+  "$defs": {"text": {"type": "string", "pattern": "\\S"}},
+  "properties": {
+    "data_root": {"$ref": "#/$defs/text"},
+    "anam_url": {"type": "string", "pattern": "^https?://[^@/?#\\s]+/?$"},
+    "token_file": {"$ref": "#/$defs/text"},
+    "cache_dir": {"$ref": "#/$defs/text"},
+    "job_timeout": {"$ref": "#/$defs/text"},
+    "worker_restart_window": {"$ref": "#/$defs/text"},
+    "worker_restarts": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+$"}]},
+    "listen_address": {"$ref": "#/$defs/text"},
+    "blackbox_decode": {"$ref": "#/$defs/text"},
+    "blackbox_decode_label": {"$ref": "#/$defs/text"},
+    "ffmpeg": {"$ref": "#/$defs/text"},
+    "ffprobe": {"$ref": "#/$defs/text"}
+  }
+}

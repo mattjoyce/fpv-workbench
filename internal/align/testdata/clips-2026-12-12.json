@@ -1,0 +1,39 @@
+{
+ "provenance": "The recordings of the 12-12 session as placed by hand: the OSD flight timer's first tick from 00:00 to 00:01 read by eye at 20 frames a second (tick_s, seconds into the clip), taken to be one second after the arm of the blackbox log arm_log. Copied from fpv anam/placements-2026-12-12.json (recordings[].file and .at, and the tick time in its note) on 2026-12-12. at is the clip's start as the hand notes took it, with the arm taken from the radio log's first row, which is about 160 ms after the flight controller armed (the blackbox log's Sync beep event is 159 to 166.5 ms before its first frame); so the test takes the arm from the traces and tick_s, and at is kept as provenance only. VID00001 has no placement there: the goggles recorded with no pack connected. Only file names and times are kept.",
+ "session": "2026-12-12-peace-park",
+ "clips": [
+  {
+   "file": "VID00001.mov"
+  },
+  {
+   "file": "VID00002.mov",
+   "at": "2026-12-12T05:37:19.9+11:00",
+   "arm_log": "btfl_001.bbl",
+   "tick_s": 14.55
+  },
+  {
+   "file": "VID00003.mov",
+   "at": "2026-12-12T05:42:13.4+11:00",
+   "arm_log": "btfl_004.bbl",
+   "tick_s": 19.9
+  },
+  {
+   "file": "VID00004.mov",
+   "at": "2026-12-12T05:48:19.6+11:00",
+   "arm_log": "btfl_012.bbl",
+   "tick_s": 19.95
+  },
+  {
+   "file": "VID00005.mov",
+   "at": "2026-12-12T05:53:57.5+11:00",
+   "arm_log": "btfl_017.bbl",
+   "tick_s": 18.45
+  },
+  {
+   "file": "VID00006.mov",
+   "at": "2026-12-12T05:59:22.1+11:00",
+   "arm_log": "btfl_018.bbl",
+   "tick_s": 26.7
+  }
+ ]
+}

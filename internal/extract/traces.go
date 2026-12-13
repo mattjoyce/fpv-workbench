@@ -1,0 +1,257 @@
+package extract
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"sync"
+
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/resolver"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
+)
+
+// ErrNotExtracted means the cache holds no result for the file, so extract has
+// not run on it, or ran with another decoder or job version.
+var ErrNotExtracted = errors.New("no cached traces; run extract first")
+
+// ErrNoDecoder means the decoder named in the config did not answer, so the
+// cache key of a blackbox log cannot be built.
+var ErrNoDecoder = errors.New("blackbox_decode is not available")
+
+// ErrCache means the cache could not be read: the disk refused or failed an open
+// or a read, which says nothing of the entry. A reader that meets it cannot say
+// whether the file is extracted, and treats the cache as a dependency that
+// failed.
+var ErrCache = errors.New("the cache could not be read")
+
+// ErrNoFFmpeg means ffmpeg, named in the config, did not answer, so the cache key
+// of a clip cannot be built.
+var ErrNoFFmpeg = errors.New("ffmpeg is not available")
+
+// FailedError means extract ran on the file and failed. The commands that read
+// traces report the reason and, as extract does, whether a retry could help.
+type FailedError struct {
+	File         string
+	Reason       string
+	RetryMayHelp bool
+}
+
+func (f *FailedError) Error() string {
+	return fmt.Sprintf("extract failed on %s: %s", f.File, f.Reason)
+}
+
+// Traces reads what extract left in the cache. It is the one place outside
+// extract that knows how a cache entry is named, so a reader asks for an
+// evidence file and never builds a key. It does not run a job and never takes
+// the heavy slot.
+type Traces struct {
+	cfg   config.Config
+	store traceStore
+	// empty is a cache that was never made: nothing is extracted, and no store
+	// is open.
+	empty bool
+	// version answers for the decoder's version, and nil starts the decoder to
+	// ask. A reader that has the version already hands it in, so that reading
+	// starts no tool.
+	version func(ctx context.Context) (string, error)
+
+	mu             sync.Mutex
+	label          string
+	labelErr       error
+	labelDone      bool
+	decoderVersion string
+	ffmpegVersion  string
+	digests        map[string]string
+}
+
+// traceStore is what Traces reads a cache through: *jobs.Store and *jobs.Reader.
+type traceStore interface {
+	Lookup(k resolver.Key) (jobs.Manifest, error)
+	ReadVerified(k resolver.Key) ([]byte, error)
+	Close() error
+}
+
+// OpenTraces opens the cache named in the config. Close it when done.
+func OpenTraces(cfg config.Config) (*Traces, error) {
+	store, err := jobs.Open(cfg.CacheDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Traces{cfg: cfg, store: store}, nil
+}
+
+// OpenTracesReader opens the cache named in the config to read, as
+// jobs.OpenReader does: it makes no directory, writes no marker and takes no
+// slot, so a command that only looks never claims a cache. A cache that is not
+// there holds nothing, so every Read is ErrNotExtracted. version, when set, gives the decoder's version in
+// place of starting the decoder to ask, so the caller can share one answer
+// among its reads. Close it when done.
+func OpenTracesReader(cfg config.Config, version func(ctx context.Context) (string, error)) (*Traces, error) {
+	store, err := jobs.OpenReader(cfg.CacheDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return &Traces{cfg: cfg, empty: true, version: version}, nil
+	case err != nil:
+		return nil, err
+	}
+	return &Traces{cfg: cfg, store: store, version: version}, nil
+}
+
+// Close releases the cache.
+func (t *Traces) Close() error {
+	if t.store == nil {
+		return nil
+	}
+	return t.store.Close()
+}
+
+// Read returns the cached traces of an evidence file that extract takes, as
+// Kind says. The key is built from the digest the manifest declares for the file,
+// and from the file itself when none is declared. An entry exists only if extract
+// found those bytes to have that digest. A file with no entry is
+// ErrNotExtracted, and one whose job failed is a *FailedError. A blackbox log
+// needs the decoder named in the config, since its version is part of the key.
+func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, error) {
+	kind, ok := Kind(ev)
+	if !ok {
+		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
+	}
+	if t.empty {
+		return traces.File{}, ErrNotExtracted
+	}
+	digest, err := t.Digest(ctx, ev)
+	if err != nil {
+		return traces.File{}, err
+	}
+	version := ""
+	switch kind {
+	case traces.KindBlackbox:
+		var err error
+		if version, err = t.tool(ctx); err != nil {
+			return traces.File{}, err
+		}
+	case traces.KindVideo:
+		var err error
+		if version, err = t.ffmpeg(ctx); err != nil {
+			return traces.File{}, err
+		}
+	}
+	key := cacheKey(kind, digest, version)
+	m, err := t.store.Lookup(key)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, jobs.ErrDamaged):
+		return traces.File{}, ErrNotExtracted
+	case err != nil:
+		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
+	case m.Result != StatusOK:
+		return traces.File{}, &FailedError{File: ev.Path, Reason: m.Reason, RetryMayHelp: m.Retryable}
+	}
+	// The bytes parsed are the bytes the manifest describes, as extract checks
+	// before it reuses an entry, so a replaced output is not placed and an older
+	// entry with no digest is extracted again.
+	data, err := t.store.ReadVerified(key)
+	switch {
+	case errors.Is(err, jobs.ErrNoOutputDigest):
+		return traces.File{}, fmt.Errorf("%w: the cache entry is older and records no output digest", ErrNotExtracted)
+	case errors.Is(err, jobs.ErrDamaged):
+		return traces.File{}, fmt.Errorf("%w: the cache entry is damaged or its output is not the recorded one", ErrNotExtracted)
+	case err != nil:
+		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
+	}
+	file, err := traces.Read(bytes.NewReader(data))
+	if err != nil {
+		return traces.File{}, fmt.Errorf("cached traces of %s: %w", ev.Path, err)
+	}
+	return file, nil
+}
+
+// Digest is the sha256 the cache key of a file uses: the one its manifest
+// declares, and for a file the manifests do not list, the one of its bytes. Those
+// are read once, hashed as they stream past and not kept, and the read is
+// abandoned after the job timeout, as extract's is, since a hung mount blocks a
+// read that no context reaches. A data root that does not answer is
+// config.ErrNotAnswering.
+func (t *Traces) Digest(ctx context.Context, ev session.Evidence) (string, error) {
+	if ev.SHA256 != "" {
+		return ev.SHA256, nil
+	}
+	t.mu.Lock()
+	d, ok := t.digests[ev.Path]
+	t.mu.Unlock()
+	if ok {
+		return d, nil
+	}
+	d, err := bounded(ctx, t.cfg.JobTimeout, ev.Path, func() (string, error) { return hashFile(t.cfg.DataRoot, ev.Path) }, nil)
+	if err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.digests == nil {
+		t.digests = map[string]string{}
+	}
+	t.digests[ev.Path] = d
+	return d, nil
+}
+
+// ffmpeg resolves the version of ffmpeg, once it has answered.
+func (t *Traces) ffmpeg(ctx context.Context) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ffmpegVersion == "" {
+		_, v, err := video.Version(ctx, t.cfg.FFmpeg)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrNoFFmpeg, err)
+		}
+		t.ffmpegVersion = v
+	}
+	return t.ffmpegVersion, nil
+}
+
+// DecoderLabel is what a blackbox fact names its decoder by: the label the
+// machine config gives, or "blackbox-tools <short revision>" read once from the
+// git checkout that holds the binary. It is stable across builds and machines,
+// and is not the build stamp the cache key carries.
+func (t *Traces) DecoderLabel(ctx context.Context) (string, error) {
+	if t.cfg.BlackboxDecodeLabel != "" {
+		return t.cfg.BlackboxDecodeLabel, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.labelDone {
+		return t.label, t.labelErr
+	}
+	label, err := blackbox.Label(ctx, t.cfg.BlackboxDecode)
+	if err != nil && ctx.Err() != nil {
+		return "", err // cancelled, not answered: a later call may still succeed
+	}
+	t.label, t.labelErr, t.labelDone = label, err, true
+	return t.label, t.labelErr
+}
+
+// tool resolves the decoder version, once it has answered.
+func (t *Traces) tool(ctx context.Context) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.decoderVersion == "" {
+		var v string
+		var err error
+		if t.version != nil {
+			v, err = t.version(ctx)
+		} else {
+			_, v, err = blackbox.Version(ctx, t.cfg.BlackboxDecode)
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrNoDecoder, err)
+		}
+		t.decoderVersion = v
+	}
+	return t.decoderVersion, nil
+}

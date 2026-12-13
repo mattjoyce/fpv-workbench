@@ -1,0 +1,19 @@
+# Working rules
+
+Follow docs/LADDER.md. Use one card per rung and claim it before starting.
+Append narrative entries as `- YYYY-MM-DD [agent] ...`. Preserve earlier entries.
+A card's "Done when" is never rewritten. It is only ticked, or changed by Matt.
+Commit often. Each rung ends with working code and a commit.
+Use the Hickey and Armstrong questions before design and review the code after.
+Add one more luminary pair when the rung's seam calls for it.
+A rung is done when `~/Projects/go-quality/check.sh .` exits 0.
+Work on a branch and open a pull request. CI must pass before merge, for admins too.
+
+Return errors to the caller and log them once at the boundary.
+Choose a mutex or channels for each shared datum. Prefer real components over
+mocks. Define interfaces where they are used. Call `t.Parallel()` unless a
+test changes process state.
+
+Process one media file at a time. Never rsync onto NAS project folders.
+Push to GitHub and pull from the other clones. Run `date` before writing a
+time. Refer to secrets only by name.
