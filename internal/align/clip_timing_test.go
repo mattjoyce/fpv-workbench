@@ -115,7 +115,7 @@ func TestAMotionAtAKnownFrameIsFoundAtThatFrameAndTheClipPlacedToHalfAFrame(t *t
 	}
 	want := -(pulseLead + pulseHalf/pulseFPS)
 	t.Logf("offset %.4f, want %.4f", f.offset, want)
-	if d := math.Abs(f.offset - want); d > 0.5/pulseFPS {
-		t.Errorf("offset %.4f, want %.4f: %.1f ms out, over half a frame (%.1f ms)", f.offset, want, d*1000, 500/pulseFPS)
+	if d := math.Abs(f.offset - want); d > 0.25/pulseFPS {
+		t.Errorf("offset %.4f, want %.4f: %.1f ms out, over a quarter of a frame (%.1f ms)", f.offset, want, d*1000, 250/pulseFPS)
 	}
 }
