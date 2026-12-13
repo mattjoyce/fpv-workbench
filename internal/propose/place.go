@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
@@ -54,6 +55,7 @@ func (b *build) recordings(ctx context.Context) error {
 		rec := Recording{ID: recID, Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(ev.Size), At: stamp(best.StartMs, b.offset),
 			Timing: b.timing(best.StartMs, best.ChainUncertaintyMs, note), Kind: "dvr", SessionID: "session:" + b.in.Session, Note: b.note(recID)}
 		rec.fromContainer(probed, b)
+		b.keepHeldTime(&rec, best, refID)
 		b.state[recID] = "placed:" + best.Method
 		b.ids[recID] = true
 		if err := b.add(TypeRecording, recID, rec); err != nil {
@@ -64,6 +66,37 @@ func (b *build) recordings(ctx context.Context) error {
 		return cmp.Or(strings.Compare(a.Recording, c.Recording), strings.Compare(a.Reference, c.Reference))
 	})
 	return nil
+}
+
+// keepHeldTime leaves the time Anam holds for the recording as it is when the new
+// start falls inside the window the held one states and rests on the same log.
+// The picture's fit comes out a few milliseconds apart on another machine, and a
+// window is the author's own statement of how far that may be: a start inside it
+// is the same time known again, and sending it as new would supersede a fact for
+// nothing (review 3.3 S2).
+func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID string) {
+	e, ok := b.live[TypeRecording+"\x00"+rec.ID]
+	if !ok {
+		return
+	}
+	var old struct {
+		At     string `json:"at"`
+		Timing Timing `json:"timing"`
+	}
+	if json.Unmarshal(e.Payload, &old) != nil || old.Timing.Basis != "synced" || !strings.Contains(old.Timing.Note, refID) {
+		return
+	}
+	lo, err1 := time.Parse(time.RFC3339Nano, old.Timing.Earliest)
+	hi, err2 := time.Parse(time.RFC3339Nano, old.Timing.Latest)
+	// The start is read as the held times are, on the radio's clock with the
+	// session's offset, so that both are the same kind of instant.
+	start, err3 := time.Parse(time.RFC3339Nano, stamp(best.StartMs, b.offset))
+	if err1 != nil || err2 != nil || err3 != nil || start.Before(lo) || start.After(hi) {
+		return
+	}
+	rec.At, rec.Timing = old.At, old.Timing
+	b.kept[rec.ID] = fmt.Sprintf("the new start, %s, lies inside the held window %s to %s on the same log, %s, so the held time stands",
+		stamp(best.StartMs, b.offset), old.Timing.Earliest, old.Timing.Latest, refID)
 }
 
 // bestClipPlacement reports every placement of the clip and picks the one the

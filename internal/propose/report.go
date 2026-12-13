@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
-	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
@@ -104,6 +103,10 @@ type FactReport struct {
 	Hash string `json:"hash"`
 	// Held is the hash Anam holds, for a supersession.
 	Held string `json:"held,omitempty"`
+	// Kept says that the time Anam holds for this recording stands, and why. It
+	// is the held time that the line carries, so a rerun on another machine is a
+	// no-op.
+	Kept string `json:"kept,omitempty"`
 	// Changes lists the fields a supersession changes.
 	Changes []Change `json:"changes,omitempty"`
 }
@@ -184,19 +187,10 @@ func (b *build) validate() error {
 func (b *build) diff(ctx context.Context) error {
 	var err error
 	b.rep.Anam = &AnamInfo{W: b.facets.W}
-	held := map[string]anam.Entry{}
-	for _, e := range b.facets.Entries {
-		var p struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(e.Payload, &p) == nil && p.ID != "" {
-			held[e.Type+"\x00"+p.ID] = e
-		}
-	}
 	for _, l := range b.lines {
-		f := FactReport{Type: l.typ, ID: l.id, Hash: l.hash, Outcome: OutcomeNew}
+		f := FactReport{Type: l.typ, ID: l.id, Hash: l.hash, Outcome: OutcomeNew, Kept: b.kept[l.id]}
 		c := b.rep.Summary[l.typ]
-		if e, ok := held[l.typ+"\x00"+l.id]; ok {
+		if e, ok := b.live[l.typ+"\x00"+l.id]; ok {
 			f.Held = e.ContentHash
 			if e.ContentHash == l.hash {
 				f.Outcome = OutcomeUnchanged

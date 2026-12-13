@@ -1007,3 +1007,58 @@ func TestAFactWhosePlacementIsHeldIsListedAsStale(t *testing.T) {
 		t.Fatalf("%+v", p.Report.StaleSynced)
 	}
 }
+
+// The picture's fit comes out a few milliseconds apart on another machine. When
+// Anam holds the recording and the new start lies inside the window it holds, on
+// the same log, the held time stands and the line is a no-op, and the report says
+// that it kept it (review 3.3 S2).
+func TestAStartInsideTheHeldWindowKeepsTheHeldTime(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	first := r.mustPropose()
+	r.record.holds(first)
+	clip := &r.report.Results[2].ClipPlacements[0]
+	clip.StartMs += 30 // the window is 50 ms either side
+	clip.ChainUncertaintyMs = i64(45)
+	p := r.mustPropose()
+	if c := counts(p, TypeRecording); c != (Counts{Unchanged: 1}) {
+		t.Fatalf("%+v %+v", c, factsOf(p, TypeRecording))
+	}
+	var kept string
+	for _, f := range factsOf(p, TypeRecording) {
+		kept = f.Kept
+	}
+	if !strings.Contains(kept, "held time stands") || !strings.Contains(kept, "bblog:48f9da638566/1") {
+		t.Fatalf("kept %q", kept)
+	}
+	if string(p.Bytes) != string(first.Bytes) {
+		t.Fatal("the bytes moved")
+	}
+}
+
+func TestAStartOutsideTheWindowOrOnAnotherLogSupersedesAndKeepsNothing(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*align.ClipPlacement){
+		"outside the window": func(c *align.ClipPlacement) { c.StartMs += 80 },
+		"another log": func(c *align.ClipPlacement) {
+			c.ReferenceLog = 2
+		},
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.record.holds(r.mustPropose())
+			edit(&r.report.Results[2].ClipPlacements[0])
+			p := r.mustPropose()
+			if c := counts(p, TypeRecording); c != (Counts{Supersede: 1}) {
+				t.Fatalf("%+v", c)
+			}
+			for _, f := range factsOf(p, TypeRecording) {
+				if f.Kept != "" {
+					t.Fatalf("kept %q", f.Kept)
+				}
+			}
+		})
+	}
+}

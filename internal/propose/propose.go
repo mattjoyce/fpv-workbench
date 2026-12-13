@@ -9,6 +9,7 @@ package propose
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -151,6 +152,10 @@ type build struct {
 	failures []failure
 	// failedSHA is the id prefix of each failed file.
 	failedSHA map[string]bool
+	// live holds each fact of the four types that Anam holds, by type and id.
+	live map[string]anam.Entry
+	// kept says, by recording id, that the time Anam holds stands.
+	kept map[string]string
 	// retired are the targets of the placements sent as unplaced, with the reason.
 	retired map[string]string
 	// radioFailed says a radio log could not be read, so the pairing of the blackbox
@@ -170,7 +175,8 @@ type failure struct {
 func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
 		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{},
-		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{}}
+		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{},
+		live: map[string]anam.Entry{}, kept: map[string]string{}}
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
 	p.Report = *b.rep
@@ -222,6 +228,14 @@ func (b *build) run(ctx context.Context) error {
 		return fmt.Errorf("%w: reading the facts Anam holds: %w", ErrNotAnswering, err)
 	}
 	b.facets = got
+	for _, e := range got.Entries {
+		var p struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.ID != "" {
+			b.live[e.Type+"\x00"+p.ID] = e
+		}
+	}
 	if err := b.radio(ctx); err != nil {
 		return err
 	}
