@@ -46,7 +46,10 @@ type Definition struct {
 }
 
 // Definition reads the current manifest of one type. An unknown type is an
-// unexpected response with status 404.
+// unexpected response with status 404. A manifest keeps its type and version
+// under "meta" (facet_type, definition_version), and one that holds no version
+// is refused: a caller that stamped a payload with version 0 would be wrong
+// without knowing it.
 func (c *Client) Definition(ctx context.Context, typ string) (Definition, error) {
 	op := "GET /v1/definitions/{type}"
 	if typ == "" || strings.ContainsAny(typ, "/?#\\ ") {
@@ -60,15 +63,20 @@ func (c *Client) Definition(ctx context.Context, typ string) (Definition, error)
 		return Definition{}, unexpected(op, "status %d", r.status)
 	}
 	var m struct {
-		Type    string          `json:"type"`
-		Version int             `json:"definition_version"`
-		Schema  json.RawMessage `json:"schema"`
+		Meta struct {
+			Type    string `json:"facet_type"`
+			Version int    `json:"definition_version"`
+		} `json:"meta"`
+		Schema json.RawMessage `json:"schema"`
 	}
 	if err := decode(op, r, &m); err != nil {
 		return Definition{}, err
 	}
-	if m.Type != "" && m.Type != typ {
+	if m.Meta.Type != "" && m.Meta.Type != typ {
 		return Definition{}, unexpected(op, "the manifest names another type")
 	}
-	return Definition{Type: typ, Version: m.Version, Schema: m.Schema, Raw: json.RawMessage(r.body)}, nil
+	if m.Meta.Version < 1 {
+		return Definition{}, unexpected(op, "the manifest holds no definition version under meta")
+	}
+	return Definition{Type: typ, Version: m.Meta.Version, Schema: m.Schema, Raw: json.RawMessage(r.body)}, nil
 }
