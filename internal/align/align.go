@@ -425,10 +425,11 @@ func contentDigest(l traces.Log) string {
 }
 
 // assemble places the logs and writes the results, one per file in path order.
-func (r *Report) assemble(in input, files []loaded) {
+// collect adds the radio logs and blackbox logs that were read to in, and says
+// what keeps the logs from being paired, if anything.
+func (in *input) collect(files []loaded) (blocked string, blockedCode int) {
 	// A radio log with no traces yet could be any of the pairs, so nothing is
 	// placed until extract has run on it. A radio log that failed is left out.
-	blocked, blockedCode := "", 0
 	for _, f := range files {
 		if f.kind == traces.KindRadio {
 			switch f.status {
@@ -445,6 +446,11 @@ func (r *Report) assemble(in input, files []loaded) {
 		}
 		in.boxes = append(in.boxes, f.boxes...)
 	}
+	return blocked, blockedCode
+}
+
+func (r *Report) assemble(in input, files []loaded) {
+	blocked, blockedCode := in.collect(files)
 	var out outcome
 	if blocked == "" {
 		out = compute(in)
