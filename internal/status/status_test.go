@@ -774,7 +774,7 @@ func TestStatusAsksTheDecoderOnceForEveryRead(t *testing.T) {
 	counted := filepath.Join(t.TempDir(), "counted_decode")
 	count := filepath.Join(t.TempDir(), "starts")
 	write(t, counted, "#!/bin/sh\necho started >> '"+count+"'\nexec '"+real+"' \"$@\"\n")
-	if err := os.Chmod(counted, 0o700); err != nil { //nolint:gosec // a test's own script
+	if err := os.Chmod(counted, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := fakedecoder.Warm(counted, "--help"); err != nil {
@@ -795,7 +795,7 @@ func TestStatusAsksTheDecoderOnceForEveryRead(t *testing.T) {
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Yes {
 		t.Fatalf("%+v", f.Extracted)
 	}
-	got, err := os.ReadFile(count) //nolint:gosec // a test's own file
+	got, err := os.ReadFile(count)
 	if err != nil || strings.Count(string(got), "started") != 1 {
 		t.Fatalf("the decoder was started %d times: %q %v", strings.Count(string(got), "started"), got, err)
 	}

@@ -2,7 +2,7 @@
 // traces extract left in the cache and the session folder, so it runs with Anam
 // down, and it is not a heavy job: the one tool it starts is blackbox_decode
 // --help, which prints the decoder's version that names a blackbox log's cache
-// entry and returns at once, and it never takes the heavy slot.
+// entry and returns at once, and it never takes the heavy slot. A ReadOnly run, which status makes, opens the cache without claiming it, and with a DecoderVersion to hand starts no tool at all.
 package align
 
 import (
@@ -257,10 +257,13 @@ func openTraces(cfg config.Config, opt Options) (cachedTraces, func() error, err
 // emptyCache is a cache with nothing in it: every log is not extracted.
 type emptyCache struct{}
 
+// Read finds nothing.
 func (emptyCache) Read(context.Context, session.Evidence) (traces.File, error) {
 	return traces.File{}, extract.ErrNotExtracted
 }
 
+// Digest is the one the manifest declares, if any; nothing is read, since no log
+// is looked up.
 func (emptyCache) Digest(_ context.Context, ev session.Evidence) (string, error) {
 	return ev.SHA256, nil
 }
