@@ -138,6 +138,9 @@ func Measure(ctx context.Context, tools Tools, path string) (Series, error) {
 	if err != nil {
 		return Series{}, err
 	}
+	if info.Frames == 0 {
+		s.Notes = append(s.Notes, "the container does not count its frames, so the number of pictures ffmpeg gave was not checked against it")
+	}
 	if info.Frames > 0 && s.Frames != info.Frames {
 		return Series{}, fmt.Errorf("ffmpeg gave %d pictures and the container counts %d, so the clip is damaged or cut short", s.Frames, info.Frames)
 	}

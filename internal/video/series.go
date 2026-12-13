@@ -29,6 +29,9 @@ type Series struct {
 	Width, Height int
 	// Frames is how many pictures the clip gave. There is one sample fewer.
 	Frames int
+	// Notes say what a reader of the series must know, such as a check that could
+	// not be made.
+	Notes []string
 	// Time is the clip time, in microseconds, of the frame each sample starts at.
 	Time []int64
 	// DX, DY, Roll and Quality are as in Motion.
@@ -83,7 +86,7 @@ func (s Series) File() traces.File {
 		"frames":   strconv.Itoa(s.Frames),
 	}
 	l := traces.Log{
-		Index: 1, Rows: s.Len(), DurationUs: int64(s.Frames) * 1_000_000 * int64(s.Info.FPSDen) / int64(s.Info.FPSNum), Info: info,
+		Index: 1, Notes: s.Notes, Rows: s.Len(), DurationUs: int64(s.Frames) * 1_000_000 * int64(s.Info.FPSDen) / int64(s.Info.FPSNum), Info: info,
 		Columns: []traces.Column{
 			{Name: colTime, Unit: "us", Type: traces.I64, Data: s.Time},
 			{Name: colDX, Unit: "px", Type: traces.I32, Decimals: motionDecimals, Data: enc(s.DX, motionDecimals)},
@@ -102,7 +105,7 @@ func FromFile(f traces.File) (Series, error) {
 		return Series{}, errors.New("not the trace file of one clip's camera motion")
 	}
 	l := f.Logs[0]
-	var s Series
+	s := Series{Notes: l.Notes}
 	fps := l.Info["fps"]
 	if _, err := fmt.Sscanf(fps, "%d/%d", &s.Info.FPSNum, &s.Info.FPSDen); err != nil || s.Info.FPSNum <= 0 || s.Info.FPSDen <= 0 {
 		return Series{}, fmt.Errorf("the frame rate %q is not readable", fps)

@@ -139,3 +139,29 @@ func TestTheVersionNamesTheBuildAndRefusesAProgramThatIsNotFFmpeg(t *testing.T) 
 		t.Error("a missing program was found")
 	}
 }
+
+func TestAContainerWithNoFrameCountSaysTheCheckWasNotMade(t *testing.T) {
+	t.Parallel()
+	tools := Tools{FFmpeg: tool(t, "ffmpeg"), FFprobe: tool(t, "ffprobe")}
+	out := filepath.Join(t.TempDir(), "pan.mkv")
+	cmd := exec.Command(tools.FFmpeg, "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2", "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", out) //nolint:gosec,nolintlint // The test's own ffmpeg.
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	s, err := Measure(context.Background(), tools, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Info.Frames != 0 || len(s.Notes) != 1 || !strings.Contains(s.Notes[0], "not checked") {
+		t.Fatalf("frames %d notes %v", s.Info.Frames, s.Notes)
+	}
+	// The note travels with the series through its trace file.
+	back, err := FromFile(s.File())
+	if err != nil || len(back.Notes) != 1 {
+		t.Errorf("%v %v", err, back.Notes)
+	}
+	// A clip that counts its frames has no note.
+	if s, err := Measure(context.Background(), tools, pan(t, tools.FFmpeg)); err != nil || len(s.Notes) != 0 {
+		t.Errorf("%v %v", err, s.Notes)
+	}
+}

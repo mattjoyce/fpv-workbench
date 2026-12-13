@@ -108,3 +108,17 @@ func TestAPlanRefusesALengthThatIsNotAPowerOfTwo(t *testing.T) {
 		t.Errorf("PlanFor(12) has length %d", got)
 	}
 }
+
+func TestMulRoundsEveryProductBeforeTheAdd(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(9, 9))
+	for range 1000 {
+		a, b := complex(r.NormFloat64(), r.NormFloat64()), complex(r.NormFloat64(), r.NormFloat64())
+		got := Mul(a, b)
+		ar, ai, br, bi := real(a), imag(a), real(b), imag(b)
+		re, im := float64(ar*br), float64(ai*bi)
+		if real(got) != re-im || imag(got) != float64(ar*bi)+float64(ai*br) {
+			t.Fatalf("%v * %v = %v", a, b, got)
+		}
+	}
+}

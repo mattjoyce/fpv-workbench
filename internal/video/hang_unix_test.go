@@ -60,3 +60,21 @@ func TestAHungFFmpegIsKilledWithItsChildrenWhenTheContextEnds(t *testing.T) {
 		t.Errorf("the child %d is still running", pid)
 	}
 }
+
+func TestFFmpegDecodesBitExactSoTwoBuildsGiveTheSameFrames(t *testing.T) {
+	t.Parallel()
+	probe := tool(t, "ffprobe")
+	clip := pan(t, tool(t, "ffmpeg"))
+	argsFile := filepath.Join(t.TempDir(), "args")
+	p := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\necho \"$@\" > %q\nexit 1\n", argsFile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Measure(context.Background(), Tools{FFmpeg: p, FFprobe: probe}, clip); err == nil {
+		t.Fatal("a failing ffmpeg gave a series")
+	}
+	raw, err := os.ReadFile(argsFile) //nolint:gosec,nolintlint // The test's own temp file.
+	if err != nil || !strings.Contains(string(raw), "-flags +bitexact -i ") {
+		t.Errorf("%v %q", err, raw)
+	}
+}
