@@ -31,7 +31,7 @@ Hickey's reading of the per-day builder scripts (`work/<date>/build_facts.py`): 
 Rules for the seam (review 1.4):
 
 - **Judgement is input, never edited output** (H1). The session file also carries a judgement section keyed by fact id (title, summary, outcome, note), written by Claude or Matt after a look, read by `propose`. A proposal is the measured fields plus that section. Nobody edits a generated facts file; a correction goes into the session file and `propose` runs again.
-- **One producer per fact type per session** (H4). The workbench and `scripts/anam_measure.py` never both write facts of one type for one session. Which one owns the `fpv-analysis` types is a question for Matt (review, Q2).
+- **One producer per fact type per session** (H4). The workbench and `scripts/anam_measure.py` never both write facts of one type for one session. The workbench owns the blackbox, radio log and recording types from rung 3.3 (Matt's answer to review Q2, under "Decided" below).
 - **One file per Anam source** (H5). A facet's source is part of its identity and each token writes only its own types, so proposals for `fpv-analysis` and for `fpv-records` are separate files.
 - **Ids do not move when evidence improves** (H2). An event already on Anam keeps its id; a new one is named from things a better alignment cannot change. So proposing events needs Anam, and `propose` refuses to mint event ids while Anam is down.
 - **A proposal is a pure function** (H6) of the evidence, the session file, the workbench version and the ids on Anam. No run time in a payload, lines in a fixed order, fixed rounding per field. Rerunning gives the same bytes, so resending is a no-op.
@@ -184,4 +184,4 @@ The session reader takes an Anam session ID and returns its admitted facts, incl
 
 ## Open
 
-- A placement's residual. Anam's flight and recording types have no number field for it, only `timing.basis` and a free-text `timing.note`. Rung 3.3 decides how a residual travels, and a new field is a definition change that needs Matt's say.
+- A placement's residual. Since PR #2 it travels on `analysis.placement` (version 1: `offset_ms`, `uncertainty_ms`, `correlation`, `residual_us`), and the evidence facts' `timing` can carry the bound as `earliest` and `latest`. Version 1 has no field for a clip's clock rate, a picture residual or a sticks residual; adding them is a definition change that needs Matt's say (review of rung 3.3, `reviews/luminary-3.3-2026-12-13/review.md`, P1 and open question 4).
