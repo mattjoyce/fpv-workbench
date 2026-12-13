@@ -225,6 +225,10 @@ Matt took the recommended answer to each question below. The questions are in `r
 - **Rung 3.1, btfl_009 at +11 ms meets "to 10 ms"**. Why: the oracle prints times cut to 10 ms, so its 05:44:50.81 stands for anything from .810 to .819, and +11 ms against the cut value is at most 2 ms past the oracle's own resolution. Every throttle fit matches exactly; btfl_009 is a pack power-on, the mean of several fits.
 - **Rung 3.2, "within 0.2 s of the by-eye starts" is read against the arm** (anchored on the blackbox log's sync beep). On that reading all five clips are within 0.2 s (-50, +34, -18, -73 and -98 ms). Why: the by-eye starts took the radio log's first row as the arm, which is about 160 ms late, so the literal times carry that error; the OSD timer counts from the arm, which is what the reading was meant to measure.
 
+## Decided since (Matt, 2026-12-14)
+
+- Work built in parallel comes into the workbench: the video cleaner and colour grader in fpv's `work/` at rung 6.5, and the trainer's sound engine (`FPVTrainer-flytest`) for rung 7's motor sound. Until those rungs start, each belongs to the agent building it and is not edited from here. Why: one tool owns the session's media, jobs and cache, so a clip is decoded and measured once, and the explorer plays what the workbench made.
+
 ## Open
 
 - A placement's residual. Since PR #2 it travels on `analysis.placement` (version 1: `offset_ms`, `uncertainty_ms`, `correlation`, `residual_us`), and the evidence facts' `timing` can carry the bound as `earliest` and `latest`. Version 1 has no field for a clip's clock rate, a picture residual or a sticks residual; Matt decided on 2026-12-13 to add them in version 2 (rung 3.3 Q4, above).
