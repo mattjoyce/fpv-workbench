@@ -398,3 +398,45 @@ func TestCloseStopsTheToolAndStoresNothing(t *testing.T) {
 		t.Fatalf("a clean stop marked the slot wedged: %q %v", reason, err)
 	}
 }
+
+// Start can stall where no context reaches, as on a mount that does not answer.
+// RunTool then returns when its context ends instead of waiting, and the child
+// that Start makes late is killed as it arrives. Not parallel: it replaces the
+// function that starts a process.
+func TestRunToolReturnsWhileStartIsStuckAndKillsALateChild(t *testing.T) {
+	entered, release, pids := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+	startProcess = func(cmd *exec.Cmd) error {
+		close(entered)
+		<-release
+		err := cmd.Start()
+		if err == nil {
+			pids <- cmd.Process.Pid
+		}
+		return err
+	}
+	t.Cleanup(func() { startProcess = func(cmd *exec.Cmd) error { return cmd.Start() } })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- RunTool(ctx, exec.Command("sleep", "60")) }()
+	<-entered
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("RunTool waited on a Start that was stuck")
+	}
+	close(release)
+	pid := <-pids
+	deadline := time.Now().Add(5 * time.Second)
+	for unix.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = unix.Kill(-pid, unix.SIGKILL)
+			t.Fatalf("the child that started late, %d, is still running", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

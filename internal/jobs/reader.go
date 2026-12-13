@@ -68,6 +68,10 @@ func (r *Reader) Verify(k resolver.Key) (Manifest, error) {
 	return m, nil
 }
 
+// ReadVerified returns the output of an ok result, checked against its manifest
+// as Store.ReadVerified does.
+func (r *Reader) ReadVerified(k resolver.Key) ([]byte, error) { return r.s.ReadVerified(k) }
+
 // Wedged says why the heavy slot is refusing work, as Store.Wedged does.
 func (r *Reader) Wedged() (string, error) { return r.s.Wedged() }
 

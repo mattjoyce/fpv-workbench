@@ -238,14 +238,15 @@ func (g *flashGraph) edge(x, y *box) {
 }
 
 // sort takes, again and again, the first log of byName that nothing left must
-// come before, and the first of byName when a cycle leaves none.
+// come before, and when a cycle leaves none, the first one on a cycle that
+// nothing outside it feeds.
 func (g *flashGraph) sort(byName []*box) []*box {
 	out := make([]*box, 0, len(byName))
 	left := slices.Clone(byName)
 	for len(left) > 0 {
 		at := slices.IndexFunc(left, func(b *box) bool { return g.before[b] == 0 })
 		if at < 0 {
-			at = 0 // a cycle: the dumps disagree, so the name decides
+			at = g.cycleStart(left) // the dumps disagree, so the name decides among the cycle's logs
 		}
 		b := left[at]
 		left = slices.Delete(left, at, at+1)
@@ -255,6 +256,42 @@ func (g *flashGraph) sort(byName []*box) []*box {
 		}
 	}
 	return out
+}
+
+// cycleStart is the index in left, which is in name order, of the first log on
+// a cycle that no log outside the cycle must come before. Every log of left has
+// one that must come before it, so such a cycle exists. A log that only follows
+// the cycle, or a cycle that another one feeds, is not a place to break it:
+// taking that first would put it before logs the dumps put ahead of it.
+func (g *flashGraph) cycleStart(left []*box) int {
+	reach := make(map[*box]map[*box]bool, len(left))
+	for _, b := range left {
+		seen := map[*box]bool{}
+		var walk func(x *box)
+		walk = func(x *box) {
+			for y := range g.next[x] {
+				if !seen[y] && slices.Contains(left, y) {
+					seen[y] = true
+					walk(y)
+				}
+			}
+		}
+		walk(b)
+		reach[b] = seen
+	}
+	for at, x := range left {
+		inCycle := func(y *box) bool { return y == x || reach[x][y] && reach[y][x] }
+		fed := false
+		for _, y := range left {
+			for _, p := range left {
+				fed = fed || inCycle(y) && g.next[p][y] && !inCycle(p)
+			}
+		}
+		if !fed {
+			return at
+		}
+	}
+	return 0
 }
 
 // naturalCompare compares two file names with each run of digits read as a

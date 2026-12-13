@@ -79,15 +79,10 @@ func TestParityWithThe1212Placements(t *testing.T) {
 		}
 		want := oracleMs(t, o.At)
 		delta := p.StartMs - want
-		if m := expectedMethod(name); p.Method != m {
-			t.Errorf("%s: placed by %s, expected %s", name, p.Method, m)
+		if !parityHolds(p.Method, name, delta) {
+			lo, hi, _ := parityBound(p.Method, name)
+			t.Errorf("%s: %s by %s (expected %s), oracle %s, %+d ms apart, bound %+d to %+d", name, p.Start, p.Method, expectedMethod(name), o.At, delta, lo, hi)
 			continue
-		}
-		lo, hi, ok := parityBound(p.Method, name)
-		if !ok {
-			t.Errorf("%s: placed by %s, which the oracle has no bound for", name, p.Method)
-		} else if delta < lo || delta > hi {
-			t.Errorf("%s: %s by %s, oracle %s, %+d ms apart, outside %+d to %+d", name, p.Start, p.Method, o.At, delta, lo, hi)
 		}
 		cut := p.StartMs - p.StartMs%10 - want
 		fmt.Fprintf(&table, "| %s | %s | %s | %+d | %+d | %s | %s |\n", name, p.Start[11:], o.At[11:22], delta, cut, p.Method, p.Confidence)
@@ -294,6 +289,15 @@ func parityBound(method, file string) (lo, hi int64, ok bool) {
 	return 0, 0, false
 }
 
+// parityHolds is the one test of a placement against the oracle, which the
+// 12-12 loop and the table of bounds both ask: the log was placed by the method
+// it should be, and its raw difference from the oracle is inside that method's
+// bound. A check dropped here drops it from both.
+func parityHolds(method, file string, delta int64) bool {
+	lo, hi, ok := parityBound(method, file)
+	return ok && method == expectedMethod(file) && delta >= lo && delta <= hi
+}
+
 // oracleMs reads an oracle time such as 2026-12-12T05:37:33.43+11:00 as the
 // radio's clock reading, which is how the radio traces count.
 func oracleMs(t *testing.T, at string) int64 {
@@ -337,8 +341,7 @@ func TestParityBoundCatchesWhatTheCutHid(t *testing.T) {
 		{MethodSticks, "btfl_001.bbl", 0, false},
 		{MethodFirstRow, "btfl_001.bbl", 0, false},
 	} {
-		lo, hi, ok := parityBound(c.method, c.file)
-		if got := ok && c.method == expectedMethod(c.file) && c.delta >= lo && c.delta <= hi; got != c.pass {
+		if got := parityHolds(c.method, c.file, c.delta); got != c.pass {
 			t.Errorf("%s %s %+d ms: passes %v, want %v", c.method, c.file, c.delta, got, c.pass)
 		}
 	}

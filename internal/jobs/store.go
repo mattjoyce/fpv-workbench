@@ -331,6 +331,39 @@ func measure(r io.Reader) (int64, string, error) {
 	return n, hex.EncodeToString(h.Sum(nil)), err
 }
 
+// ReadVerified returns the output of an ok result, having checked the bytes it
+// returns against the size and digest the manifest records, so what a caller
+// parses is what extract wrote. A manifest with no digest, an output that is
+// gone, or one that is not the recorded one is ErrDamaged; a disk that will not
+// open or read it is that error, since the entry may be fine.
+func (s *Store) ReadVerified(k resolver.Key) ([]byte, error) {
+	m, err := s.Lookup(k)
+	if err != nil {
+		return nil, err
+	}
+	if m.Result != "ok" {
+		return nil, errors.New(m.Reason)
+	}
+	if m.OutputSHA256 == "" {
+		return nil, fmt.Errorf("%w: %w", ErrDamaged, ErrNoOutputDigest)
+	}
+	path, err := k.Path()
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.root.ReadFile(filepath.Join(path, "output"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(data); int64(len(data)) != m.OutputBytes || hex.EncodeToString(sum[:]) != m.OutputSHA256 {
+		return nil, fmt.Errorf("%w: the output is not the one recorded", ErrDamaged)
+	}
+	return data, nil
+}
+
 // OpenOutput reads a successful job's derived bytes.
 func (s *Store) OpenOutput(k resolver.Key) (*os.File, error) {
 	path, err := k.Path()

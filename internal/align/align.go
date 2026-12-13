@@ -2,7 +2,7 @@
 // traces extract left in the cache and the session folder, so it runs with Anam
 // down, and it is not a heavy job: the one tool it starts is blackbox_decode
 // --help, which prints the decoder's version that names a blackbox log's cache
-// entry and returns at once, and it never takes the heavy slot.
+// entry and returns at once, and it never takes the heavy slot. RunReader, which status uses, reads through a trace reader that cannot write, and with the decoder's version handed in starts no tool at all.
 package align
 
 import (
@@ -156,6 +156,14 @@ type Result struct {
 	code int // the exit code a skipped result asks for
 }
 
+// NeedsExtract says the file was skipped because extract has not run on it, or
+// on a radio log it would be paired with.
+func (r Result) NeedsExtract() bool { return r.Status == StatusSkipped && r.code == exitMissedStep }
+
+// DependencyDown says the file was skipped because something it needs did not
+// answer: the data root or the decoder.
+func (r Result) DependencyDown() bool { return r.Status == StatusSkipped && r.code == exitDependency }
+
 // Options are the caller's choices.
 type Options struct {
 	// Version is the workbench version named in the report.
@@ -166,9 +174,30 @@ type Options struct {
 	Deadline time.Duration
 }
 
-// Run aligns the blackbox logs of a session. It always returns a report. A
-// problem that stops the whole run is in Error and in the exit code.
+// Run aligns the blackbox logs of a session, reading the traces through the
+// cache as extract opens it. It always returns a report. A problem that stops
+// the whole run is in Error and in the exit code.
 func Run(ctx context.Context, cfg config.Config, name string, opt Options) Report {
+	return run(ctx, cfg, name, opt, func() (TraceReader, func() error, error) {
+		tr, err := extract.OpenTraces(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tr, tr.Close, nil
+	})
+}
+
+// RunReader is Run for a caller that only looks, as status does. It takes
+// nothing but a trace reader, which can read and cannot write, so it cannot
+// claim, make or change a cache however it is called. The caller opens and
+// closes the reader.
+func RunReader(ctx context.Context, cfg config.Config, name string, tr TraceReader, opt Options) Report {
+	return run(ctx, cfg, name, opt, func() (TraceReader, func() error, error) {
+		return tr, func() error { return nil }, nil
+	})
+}
+
+func run(ctx context.Context, cfg config.Config, name string, opt Options, open func() (TraceReader, func() error, error)) Report {
 	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Results: []Result{},
 		Search: Search{SpanS: searchSpan, StepMs: int(searchStep * 1000)}, Radio: []RadioLog{}, Packs: Packs{List: []Pack{}}}
 	if opt.Log == nil {
@@ -182,12 +211,12 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		r.Error, r.code = err.Error(), code
 		return r
 	}
-	tr, err := extract.OpenTraces(cfg)
+	tr, closeTraces, err := open()
 	if err != nil {
 		r.Error, r.code = err.Error(), 3
 		return r
 	}
-	defer func() { _ = tr.Close() }()
+	defer func() { _ = closeTraces() }()
 
 	in := input{}
 	if meta, ok := folder.Metadata(); ok {
@@ -238,15 +267,16 @@ const (
 	exitDependency = 3
 )
 
-// cachedTraces is what align reads traces through: extract.Traces.
-type cachedTraces interface {
+// TraceReader is what align reads traces through: *extract.Traces. It can read
+// what extract left in the cache and nothing else.
+type TraceReader interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
 	Digest(ctx context.Context, ev session.Evidence) (string, error)
 }
 
 type loader struct {
 	ctx context.Context
-	tr  cachedTraces
+	tr  TraceReader
 	log *slog.Logger
 	// down is the first time the data root did not answer. A read that hangs
 	// is abandoned, not stopped, so after one, every file that would need the
@@ -280,8 +310,13 @@ func (l *loader) read(out loaded) loaded {
 	case err == nil:
 	case errors.Is(err, extract.ErrNotExtracted):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true, exitMissedStep
+		if err.Error() != extract.ErrNotExtracted.Error() { // it says which entry is unusable and why
+			out.reason = err.Error() + "; run `workbench extract` on the session first"
+		}
 		return out
-	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering):
+	// A cache the disk will not read says nothing of the file, so the file, and
+	// every log a radio log it would pair with, is not known.
+	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering), errors.Is(err, extract.ErrCache):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, err.Error(), true, exitDependency
 		l.notAnswering(err)
 		return out

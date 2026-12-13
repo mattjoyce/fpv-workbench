@@ -839,6 +839,19 @@ func TestReaderChangesNothing(t *testing.T) {
 	if got, err := r.Lookup(job().Key); err != nil || got.OutputSHA256 != m.OutputSHA256 {
 		t.Fatalf("%+v %v", got, err)
 	}
+	// Its output reads back checked, and a result that is not there does not.
+	stored := listing(t, s.root.Name())
+	if b, err := r.ReadVerified(job().Key); err != nil || string(b) != "done" {
+		t.Fatalf("%q %v", b, err)
+	}
+	absent := job()
+	absent.Version = "absent"
+	if _, err := r.ReadVerified(absent.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%v", err)
+	}
+	if after := listing(t, s.root.Name()); !slices.Equal(stored, after) {
+		t.Fatalf("reading an output changed the cache: %v, was %v", after, stored)
+	}
 }
 
 // Verify checks the output as a cached run does: a manifest whose output is
@@ -870,6 +883,9 @@ func TestReaderVerifiesTheOutput(t *testing.T) {
 		}
 		if _, err := r.Verify(j.Key); !errors.Is(err, ErrDamaged) {
 			t.Fatalf("a damaged output verified: %v", err)
+		}
+		if _, err := r.ReadVerified(j.Key); !errors.Is(err, ErrDamaged) {
+			t.Fatalf("a damaged output was returned: %v", err)
 		}
 		// Lookup reads only the manifest, which still says ok.
 		if m, err := r.Lookup(j.Key); err != nil || m.Result != "ok" {
@@ -956,4 +972,131 @@ func TestShowOfAMissingRemoteCacheIsRefused(t *testing.T) {
 	if sum, err := showAt(path, dirKind); err != nil || sum.Entries != 0 {
 		t.Fatalf("%+v %v", sum, err)
 	}
+}
+
+// releases counts the calls of a job's Release and signals the first.
+type releases struct {
+	n    atomic.Int32
+	done chan struct{}
+}
+
+func newReleases() *releases { return &releases{done: make(chan struct{})} }
+
+func (r *releases) release() {
+	if r.n.Add(1) == 1 {
+		close(r.done)
+	}
+}
+
+// A Run that ignores its context is abandoned, and the job is settled while Run
+// still runs, so the input it reads must stay until Run returns, however late.
+func TestReleaseWaitsForAnAbandonedRunThatReturnsLate(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 50 * time.Millisecond
+	s, q := fixture(t, p)
+	s.env.bound = 10 * time.Millisecond
+	started, proceed := make(chan struct{}), make(chan struct{})
+	rel := newReleases()
+	j := job()
+	j.Release = rel.release
+	j.Run = func(context.Context, *os.File) error { close(started); <-proceed; return nil }
+	if m, err := q.Do(t.Context(), j, false); err == nil && m.Result == "ok" {
+		t.Fatalf("an abandoned job reported success: %+v", m)
+	}
+	<-started
+	if n := rel.n.Load(); n != 0 {
+		t.Fatalf("the input was released %d times while Run was still running", n)
+	}
+	close(proceed)
+	select {
+	case <-rel.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the input was never released after the abandoned Run returned")
+	}
+	// Once, and not again by anything that settles the job later.
+	time.Sleep(50 * time.Millisecond)
+	if n := rel.n.Load(); n != 1 {
+		t.Fatalf("released %d times", n)
+	}
+}
+
+// A Run that would start after its input was released is refused as transient,
+// and does not run, since what it reads is gone.
+func TestARunThatWouldStartAfterReleaseIsRefused(t *testing.T) {
+	t.Parallel()
+	rel := newReleases()
+	own := &ownership{release: rel.release}
+	ran := false
+	run := own.wrap(func(context.Context, *os.File) error { ran = true; return nil })
+	own.settle()
+	if n := rel.n.Load(); n != 1 {
+		t.Fatalf("settling an idle job released %d times", n)
+	}
+	err := run(t.Context(), nil)
+	if ran || !IsTransient(err) || !strings.Contains(err.Error(), "released before it ran") {
+		t.Fatalf("ran %v, error %v", ran, err)
+	}
+	own.settle()
+	if n := rel.n.Load(); n != 1 {
+		t.Fatalf("released %d times", n)
+	}
+}
+
+// A job the worker never takes is released at once, and its Run never runs: the
+// caller left while the worker was busy, or the queue was closed, or the worker
+// is down.
+func TestAJobTheWorkerNeverTakesIsReleasedOnce(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, q *Queue, ctx context.Context, want error) {
+		t.Helper()
+		rel := newReleases()
+		j := job()
+		j.Source = strings.Repeat("e", 64)
+		j.Release = rel.release
+		j.Run = func(context.Context, *os.File) error { t.Error("a refused job ran"); return nil }
+		if _, err := q.Do(ctx, j, false); !errors.Is(err, want) {
+			t.Fatalf("%v, want %v", err, want)
+		}
+		if n := rel.n.Load(); n != 1 {
+			t.Fatalf("released %d times, want once", n)
+		}
+	}
+	t.Run("the caller left while the worker was busy", func(t *testing.T) {
+		t.Parallel()
+		_, q := fixture(t, policy())
+		started, proceed := make(chan struct{}), make(chan struct{})
+		busy := job()
+		busy.Run = func(context.Context, *os.File) error { close(started); <-proceed; return nil }
+		finished := make(chan error, 1)
+		go func() { _, err := q.Do(t.Context(), busy, false); finished <- err }()
+		<-started
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		refused(t, q, ctx, context.Canceled)
+		close(proceed)
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("the queue was closed", func(t *testing.T) {
+		t.Parallel()
+		_, q := fixture(t, policy())
+		q.Close()
+		refused(t, q, t.Context(), context.Canceled)
+	})
+	t.Run("the worker is down", func(t *testing.T) {
+		t.Parallel()
+		_, q := fixture(t, policy())
+		crash := job()
+		crash.Run = func(context.Context, *os.File) error { runtime.Goexit(); return nil }
+		for i := range 2 {
+			crash.Version = strings.Repeat("1", i+1)
+			mustRun(t, q, crash, true)
+		}
+		refused(t, q, t.Context(), ErrDown)
+		if !q.Down() {
+			t.Fatal("the queue is not down")
+		}
+	})
 }

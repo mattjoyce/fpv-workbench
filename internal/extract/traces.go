@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
@@ -21,6 +23,12 @@ var ErrNotExtracted = errors.New("no cached traces; run extract first")
 // ErrNoDecoder means the decoder named in the config did not answer, so the
 // cache key of a blackbox log cannot be built.
 var ErrNoDecoder = errors.New("blackbox_decode is not available")
+
+// ErrCache means the cache could not be read: the disk refused or failed an open
+// or a read, which says nothing of the entry. A reader that meets it cannot say
+// whether the file is extracted, and treats the cache as a dependency that
+// failed.
+var ErrCache = errors.New("the cache could not be read")
 
 // FailedError means extract ran on the file and failed. The commands that read
 // traces report the reason and, as extract does, whether a retry could help.
@@ -40,11 +48,25 @@ func (f *FailedError) Error() string {
 // the heavy slot.
 type Traces struct {
 	cfg   config.Config
-	store *jobs.Store
+	store traceStore
+	// empty is a cache that was never made: nothing is extracted, and no store
+	// is open.
+	empty bool
+	// version answers for the decoder's version, and nil starts the decoder to
+	// ask. A reader that has the version already hands it in, so that reading
+	// starts no tool.
+	version func(ctx context.Context) (string, error)
 
 	mu             sync.Mutex
 	decoderVersion string
 	digests        map[string]string
+}
+
+// traceStore is what Traces reads a cache through: *jobs.Store and *jobs.Reader.
+type traceStore interface {
+	Lookup(k resolver.Key) (jobs.Manifest, error)
+	ReadVerified(k resolver.Key) ([]byte, error)
+	Close() error
 }
 
 // OpenTraces opens the cache named in the config. Close it when done.
@@ -56,8 +78,30 @@ func OpenTraces(cfg config.Config) (*Traces, error) {
 	return &Traces{cfg: cfg, store: store}, nil
 }
 
+// OpenTracesReader opens the cache named in the config to read, as
+// jobs.OpenReader does: it makes no directory, writes no marker and takes no
+// slot, so a command that only looks never claims a cache. A cache that is not
+// there holds nothing, so every Read is ErrNotExtracted. version, when set, gives the decoder's version in
+// place of starting the decoder to ask, so the caller can share one answer
+// among its reads. Close it when done.
+func OpenTracesReader(cfg config.Config, version func(ctx context.Context) (string, error)) (*Traces, error) {
+	store, err := jobs.OpenReader(cfg.CacheDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return &Traces{cfg: cfg, empty: true, version: version}, nil
+	case err != nil:
+		return nil, err
+	}
+	return &Traces{cfg: cfg, store: store, version: version}, nil
+}
+
 // Close releases the cache.
-func (t *Traces) Close() error { return t.store.Close() }
+func (t *Traces) Close() error {
+	if t.store == nil {
+		return nil
+	}
+	return t.store.Close()
+}
 
 // Read returns the cached traces of an evidence file that extract takes, as
 // Kind says. The key is built from the digest the manifest declares for the file,
@@ -69,6 +113,9 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	kind, ok := Kind(ev)
 	if !ok {
 		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
+	}
+	if t.empty {
+		return traces.File{}, ErrNotExtracted
 	}
 	digest, err := t.Digest(ctx, ev)
 	if err != nil {
@@ -87,16 +134,24 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, jobs.ErrDamaged):
 		return traces.File{}, ErrNotExtracted
 	case err != nil:
-		return traces.File{}, err
+		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	case m.Result != StatusOK:
 		return traces.File{}, &FailedError{File: ev.Path, Reason: m.Reason, RetryMayHelp: m.Retryable}
 	}
-	f, err := t.store.OpenOutput(key)
-	if err != nil {
-		return traces.File{}, err
+	// The bytes parsed are the bytes the manifest describes, as extract checks
+	// before it reuses an entry, so a replaced output is not placed and an older
+	// entry with no digest is extracted again.
+	data, err := t.store.ReadVerified(key)
+	switch {
+	case errors.Is(err, jobs.ErrNoOutputDigest):
+		return traces.File{}, fmt.Errorf("%w: the cache entry is older and records no output digest", ErrNotExtracted)
+	case errors.Is(err, jobs.ErrDamaged):
+		return traces.File{}, fmt.Errorf("%w: the cache entry is damaged or its output is not the recorded one", ErrNotExtracted)
+	case err != nil:
+		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	}
-	file, err := traces.Read(f)
-	if err = errors.Join(err, f.Close()); err != nil {
+	file, err := traces.Read(bytes.NewReader(data))
+	if err != nil {
 		return traces.File{}, fmt.Errorf("cached traces of %s: %w", ev.Path, err)
 	}
 	return file, nil
@@ -136,7 +191,13 @@ func (t *Traces) tool(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.decoderVersion == "" {
-		_, v, err := blackbox.Version(ctx, t.cfg.BlackboxDecode)
+		var v string
+		var err error
+		if t.version != nil {
+			v, err = t.version(ctx)
+		} else {
+			_, v, err = blackbox.Version(ctx, t.cfg.BlackboxDecode)
+		}
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrNoDecoder, err)
 		}

@@ -35,6 +35,10 @@ func releaseSlot(f *os.File, keep bool) error {
 	return errors.Join(unix.Flock(fd(f), unix.LOCK_UN), f.Close())
 }
 
+// startProcess starts a command. It is a variable so a test can make Start
+// stall.
+var startProcess = func(cmd *exec.Cmd) error { return cmd.Start() }
+
 // RunTool starts an unstarted command in its own group and stops the group when
 // the context ends.
 //
@@ -57,14 +61,34 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	if env.lock != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, env.lock)
 	}
-	// Linux signals the child when the thread that started it exits, so the
-	// starting thread must not be one the runtime can retire while the workbench
-	// still runs. Holding it only for Start leaves it a normal pooled thread.
-	runtime.LockOSThread()
-	err := cmd.Start()
-	runtime.UnlockOSThread()
-	if err != nil {
-		return err
+	// Start can stall, as on a mount that does not answer, and no context
+	// reaches it. So it runs on its own, and a context that ends first returns
+	// RunTool at once; whatever Start makes after that is killed on arrival and
+	// reaped, so a late child is not left running.
+	started := make(chan error, 1)
+	go func() {
+		// Linux signals the child when the thread that started it exits, so the
+		// starting thread must not be one the runtime can retire while the
+		// workbench still runs. Holding it only for Start leaves it a normal
+		// pooled thread.
+		runtime.LockOSThread()
+		err := startProcess(cmd)
+		runtime.UnlockOSThread()
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		go func() {
+			if <-started == nil {
+				_ = killGroup(cmd.Process.Pid)
+				_ = cmd.Wait()
+			}
+		}()
+		return ctx.Err()
 	}
 	pid := cmd.Process.Pid
 	start := processStart(pid)
