@@ -11,25 +11,55 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
 )
 
 const clipOracle = "testdata/clips-2026-12-12.json"
 
-// maxLandingMs is how far from the by-eye start a clip may land, and maxScatterMs
-// how far its delta may be from the session's median delta, which is by-eye's own
-// scatter. See the card: the
-// picture reaches the goggles later than the on-screen display does, by a fifth of
-// a second or so, and the by-eye start is read from the display.
+// landingMs is the bound of card 3.2: a clip lands within 0.2 s of its by-eye
+// start. spreadMs is how far apart the logs of one clip may put its start.
 const (
-	maxLandingMs = 300
-	maxScatterMs = 150
-	// byEyeMs is the bound of card 3.2, which is reported and not asserted.
-	byEyeMs = 200
-	// spreadMs is how far apart the logs of one clip may put its start.
-	spreadMs = 20
+	landingMs = 200
+	spreadMs  = 20
 )
+
+// armMs is the arm of a blackbox log on the radio clock. The log's first frame is
+// on the radio clock by its placement, and Betaflight writes the first frame about
+// 160 ms after the arm, which the log's Sync beep event marks, so the arm is that
+// much earlier. The OSD flight timer counts from the arm and not from the first
+// frame.
+func armMs(t *testing.T, tr *extract.Traces, folder session.Folder, file string, firstFrameMs int64) int64 {
+	t.Helper()
+	for _, ev := range folder.Evidence() {
+		if path.Base(ev.Path) != file {
+			continue
+		}
+		f, err := tr.Read(t.Context(), ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := f.Logs[0]
+		beep, err := strconv.ParseInt(l.Info[blackbox.SyncBeepKey], 10, 64)
+		if err != nil {
+			t.Fatalf("%s has no sync beep: %v", file, err)
+		}
+		tc, _ := l.Column("time_us")
+		gap := (tc.Data[0] - beep) / 1000
+		if gap < 100 || gap > 250 {
+			t.Fatalf("%s: the first frame is %d ms after the sync beep", file, gap)
+		}
+		return firstFrameMs - gap
+	}
+	t.Fatalf("no %s", file)
+	return 0
+}
 
 // TestClipParityWithThe1212ByEyeStarts aligns the 12-12 clips to the blackbox
 // logs and compares each clip's start on the radio clock with the by-eye start
@@ -46,8 +76,10 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 	}
 	var oracle struct {
 		Clips []struct {
-			File string `json:"file"`
-			At   string `json:"at"`
+			File   string  `json:"file"`
+			At     string  `json:"at"`
+			ArmLog string  `json:"arm_log"`
+			TickS  float64 `json:"tick_s"`
 		} `json:"clips"`
 	}
 	if err := json.Unmarshal(raw, &oracle); err != nil {
@@ -77,7 +109,16 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 	}
 
 	var table strings.Builder
-	fmt.Fprintf(&table, "\n| clip | ours | by eye | delta ms | within 0.2 s | logs | spread ms | clock | uncertainty ms (chain) |\n|---|---|---|---|---|---|---|---|---|\n")
+	fmt.Fprintf(&table, "\n| clip | ours | by eye (from the arm) | delta ms | within 0.2 s | logs | spread ms | clock | uncertainty ms (chain) |\n|---|---|---|---|---|---|---|---|---|\n")
+	folder, _, err := extract.ReadFolder(cfg.DataRoot, paritySession, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := extract.OpenTraces(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr.Close() }()
 	var deltas []int64
 	eyeStart := map[string]int64{}
 	for _, o := range oracle.Clips {
@@ -90,7 +131,9 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 			fmt.Fprintf(&table, "| %s | no pack connected | none | | | | | | |\n", o.File)
 			continue
 		}
-		want := oracleMs(t, o.At)
+		// The by-eye start, from the arm of the log the clip was armed with, one
+		// second before the timer's first tick: the radio clock at the clip's start.
+		want := armMs(t, tr, folder, o.ArmLog, starts[boxKey{"flights/" + paritySession + "/evidence/blackbox/" + o.ArmLog, 1}]) + 1000 - int64(math.Round(o.TickS*1000))
 		eyeStart[o.File] = want
 		if r.Status != StatusOK || r.Clip == nil || r.Clip.Outcome != "placed" || len(r.ClipPlacements) == 0 {
 			t.Errorf("%s: not placed: %+v", o.File, r.Clip)
@@ -99,7 +142,7 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 		delta := r.Clip.StartMs - want
 		deltas = append(deltas, delta)
 		within := "no"
-		if math.Abs(float64(delta)) <= byEyeMs {
+		if math.Abs(float64(delta)) <= landingMs {
 			within = "yes"
 		}
 		spread := int64(0)
@@ -107,7 +150,7 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 			spread = *r.Clip.SpreadMs
 		}
 		best := slices.MinFunc(r.ClipPlacements, func(a, b ClipPlacement) int { return cmp.Compare(chainBound(a), chainBound(b)) })
-		fmt.Fprintf(&table, "| %s | %s | %s | %+d | %s | %d | %d | %.6f by %s | %d (%d) |\n", o.File, r.Clip.Start[11:], o.At[11:22], delta, within, len(r.ClipPlacements), spread, r.Clip.Rate, r.Clip.RateBasis, best.UncertaintyMs, *best.ChainUncertaintyMs)
+		fmt.Fprintf(&table, "| %s | %s | %s | %+d | %s | %d | %d | %.6f by %s | %d (%d) |\n", o.File, r.Clip.Start[11:], clock(want, "")[11:23], delta, within, len(r.ClipPlacements), spread, r.Clip.Rate, r.Clip.RateBasis, best.UncertaintyMs, *best.ChainUncertaintyMs)
 		if spread > spreadMs {
 			t.Errorf("%s: its logs put its start %d ms apart, over %d", o.File, spread, spreadMs)
 		}
@@ -122,17 +165,10 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 	if len(deltas) != 5 {
 		return
 	}
-	// The picture arrives later than the display, so every clip lands earlier than
-	// its by-eye start by about the same, and a clip that does not is a clip that
-	// fit badly.
-	med := median64(deltas)
-	t.Logf("median delta %+d ms; the card's 0.2 s is met by %d of 5 clips", med, countWithin(deltas, byEyeMs))
-	for _, d := range deltas {
-		if abs(d) > maxLandingMs {
-			t.Errorf("a clip landed %+d ms from its by-eye start, over %d", d, maxLandingMs)
-		}
-		if abs(d-med) > maxScatterMs {
-			t.Errorf("a clip landed %+d ms from its by-eye start and the median is %+d, over %d apart", d, med, maxScatterMs)
+	t.Logf("deltas %v ms", deltas)
+	for i, d := range deltas {
+		if abs(d) > landingMs {
+			t.Errorf("clip %d landed %+d ms from its by-eye start, over the card's %d", i+1, d, landingMs)
 		}
 	}
 
@@ -175,23 +211,8 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 			t.Fatalf("too few pairs to say anything: %d wrong, %d right", wrongN, trueN)
 		}
 		// The bar must stay clear of the wrong fits by a margin, and not touch them.
-		if wrongBest > minFitCorr-0.05 {
+		if wrongBest > minFitCorr-0.05 || (wrongBest > minFitCorr-0.15 && wrongMargin > minFitMargin-0.05) {
 			t.Errorf("a wrong pair correlates at %.3f (%s), within 0.05 of the %.2f bar", wrongBest, wrongName, minFitCorr)
 		}
 	})
-}
-
-func median64(v []int64) int64 {
-	s := slices.Clone(v)
-	slices.Sort(s)
-	return s[len(s)/2]
-}
-
-func countWithin(v []int64, bound int64) (n int) {
-	for _, d := range v {
-		if abs(d) <= bound {
-			n++
-		}
-	}
-	return n
 }

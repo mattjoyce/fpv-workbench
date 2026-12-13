@@ -285,7 +285,7 @@ func coarseSearch(v video.Series, g gyro, rate, needS float64) []coarsePeak {
 	prefix := func(x []float64) []float64 {
 		p := make([]float64, len(x)+1)
 		for i, f := range x {
-			p[i+1] = p[i] + f*f
+			p[i+1] = p[i] + float64(f*f)
 		}
 		return p
 	}
@@ -311,7 +311,7 @@ func coarseSearch(v video.Series, g gyro, rate, needS float64) []coarsePeak {
 				ev := pv[c][k1] - pv[c][k0]
 				eg := pg[a][k1+L] - pg[a][k0+L]
 				r := real(buf[(L+size)%size])
-				scores[L-lo] += r * r / (ev*eg + 1e-12)
+				scores[L-lo] += float64(r*r) / (float64(ev*eg) + 1e-12)
 			}
 		}
 	}
@@ -453,12 +453,12 @@ func curvature(scores []float64, step float64, bi int) float64 {
 		x := float64(i-bi) * step
 		y := scores[i]
 		sx += x
-		sx2 += x * x
-		sx3 += x * x * x
-		sx4 += x * x * x * x
+		sx2 += float64(x * x)
+		sx3 += float64(float64(x*x) * x)
+		sx4 += float64(float64(x*x) * float64(x*x))
 		sy += y
-		sxy += x * y
-		sx2y += x * x * y
+		sxy += float64(x * y)
+		sx2y += float64(float64(x*x) * y)
 		cnt++
 	}
 	// Solve the 3x3 normal equations by Cramer's rule.
@@ -576,7 +576,7 @@ func bestFitting(first lsResult, m int) []int {
 		}
 		for i := range cost {
 			e := first.resid[c][i]
-			cost[i] += e * e / first.variance[c]
+			cost[i] += float64(e*e) / first.variance[c]
 		}
 	}
 	// The cut is the cost below which the best of the samples lie.
@@ -673,7 +673,7 @@ func lsFit(xs [][nreg]float64, ys [3][]float64, idx []int) (lsResult, bool) {
 		x := xs[i]
 		for r := 0; r < nreg; r++ {
 			for c := r; c < nreg; c++ {
-				xtx[r][c] += x[r] * x[c]
+				xtx[r][c] += float64(x[r] * x[c])
 			}
 		}
 	}
@@ -704,7 +704,7 @@ func lsFit(xs [][nreg]float64, ys [3][]float64, idx []int) (lsResult, bool) {
 		var xty [nreg]float64
 		for _, i := range idx {
 			for r := 0; r < nreg; r++ {
-				xty[r] += xs[i][r] * ys[c][i]
+				xty[r] += float64(xs[i][r] * ys[c][i])
 			}
 		}
 		beta, ok := solve(xtx, xty)
@@ -715,12 +715,12 @@ func lsFit(xs [][nreg]float64, ys [3][]float64, idx []int) (lsResult, bool) {
 		for i := range ys[c] {
 			var pred float64
 			for r := 0; r < nreg; r++ {
-				pred += beta[r] * xs[i][r]
+				pred += float64(beta[r] * xs[i][r])
 			}
 			res.resid[c][i] = ys[c][i] - pred
 		}
 		for _, i := range idx {
-			res.rss[c] += res.resid[c][i] * res.resid[c][i]
+			res.rss[c] += float64(res.resid[c][i] * res.resid[c][i])
 		}
 	}
 	return res, true
@@ -732,7 +732,7 @@ func meanVar(x []float64) (mean, variance float64) {
 	}
 	mean /= float64(len(x))
 	for _, f := range x {
-		variance += (f - mean) * (f - mean)
+		variance += float64((f - mean) * (f - mean))
 	}
 	return mean, variance / float64(len(x))
 }
@@ -749,7 +749,7 @@ func effectiveN(resid [3][]float64) float64 {
 		}
 		var var0 float64
 		for _, f := range e {
-			var0 += f * f
+			var0 += float64(f * f)
 		}
 		if var0 == 0 {
 			continue
@@ -758,7 +758,7 @@ func effectiveN(resid [3][]float64) float64 {
 		for lag := 1; lag < len(e)/4; lag++ {
 			var s float64
 			for i := lag; i < len(e); i++ {
-				s += e[i] * e[i-lag]
+				s += float64(e[i] * e[i-lag])
 			}
 			rho := s / var0
 			if rho <= 0 {

@@ -70,7 +70,7 @@ func (p *Plan) Transform(x []complex128, inverse bool) {
 				if inverse {
 					w = complex(real(w), -imag(w))
 				}
-				a, b := x[start+k], x[start+k+half]*w
+				a, b := x[start+k], Mul(x[start+k+half], w)
 				x[start+k], x[start+k+half] = a+b, a-b
 			}
 		}
@@ -126,4 +126,12 @@ func NextPow2(n int) int {
 		return 1
 	}
 	return 1 << bits.Len(uint(n-1))
+}
+
+// Mul is the product of two complex numbers with every real product rounded before
+// the add, so that arm64, which would otherwise fuse a multiply and an add, and
+// amd64 give the same bits.
+func Mul(a, b complex128) complex128 {
+	ar, ai, br, bi := real(a), imag(a), real(b), imag(b)
+	return complex(float64(ar*br)-float64(ai*bi), float64(ar*bi)+float64(ai*br))
 }

@@ -124,7 +124,7 @@ func (e *Estimator) load(frame []byte, i int) {
 		row := frame[(e.y0[i]+y)*e.w+e.x0[i]:]
 		for x := 0; x < patch; x++ {
 			w := e.window[y*patch+x]
-			sum += float64(row[x]) * w
+			sum += float64(float64(row[x]) * w)
 			wsum += w
 		}
 	}
@@ -135,7 +135,7 @@ func (e *Estimator) load(frame []byte, i int) {
 		for x := 0; x < patch; x++ {
 			d := float64(row[x]) - mean
 			dst[y*block+x] = complex(d*e.window[y*patch+x], 0)
-			sq += d * d * e.window[y*patch+x]
+			sq += float64(float64(d*d) * e.window[y*patch+x])
 		}
 	}
 	e.spread[i] = math.Sqrt(sq / wsum)
@@ -146,9 +146,9 @@ func (e *Estimator) load(frame []byte, i int) {
 func (e *Estimator) shift(prev, cur []complex128) (dx, dy, quality float64) {
 	var mx float64
 	for k := range e.cross {
-		c := cur[k] * complex(real(prev[k]), -imag(prev[k]))
+		c := dsp.Mul(cur[k], complex(real(prev[k]), -imag(prev[k])))
 		e.cross[k] = c
-		if a := real(c)*real(c) + imag(c)*imag(c); a > mx {
+		if a := float64(real(c)*real(c)) + float64(imag(c)*imag(c)); a > mx {
 			mx = a
 		}
 	}
@@ -156,7 +156,8 @@ func (e *Estimator) shift(prev, cur []complex128) (dx, dy, quality float64) {
 	// from counting as much as the ones that hold the picture.
 	floor := 1e-3 * math.Sqrt(mx)
 	for k, c := range e.cross {
-		e.cross[k] = c / complex(math.Hypot(real(c), imag(c))+floor, 0)
+		norm := math.Hypot(real(c), imag(c)) + floor
+		e.cross[k] = complex(real(c)/norm, imag(c)/norm)
 	}
 	e.plan.Transform(e.cross, true)
 	best, bi := math.Inf(-1), 0
