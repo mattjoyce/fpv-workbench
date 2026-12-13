@@ -16,13 +16,16 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 // ReportSchema names the align report in the CLI contract.
@@ -32,13 +35,19 @@ const ReportSchema = "workbench.align/1"
 // offset_ms and uncertainty_ms, and moved the residual of the sticks out of
 // residual_us, which now holds the throttle's only, into sticks_residual_us. A
 // reader of version 1 would have taken a sticks residual for a throttle one, so
-// the change is not one a reader can ignore.
-const PlacementSchema = "workbench.placement/2"
+// the change is not one a reader can ignore. Version 3 added a second kind of
+// placement, a clip placed on a blackbox log (Kind "clip"), with fields of its
+// own: the reference, the chain to the radio clock, the correlation's margin,
+// the residual in pixels and the clip's clock rate. A reader of version 2 takes
+// every placement for a blackbox log's, so it must not be handed a clip's. A
+// blackbox placement is unchanged but for the number.
+const PlacementSchema = "workbench.placement/3"
 
 // The job names of the results.
 const (
 	BlackboxJob = "blackbox-align"
 	RadioJob    = "radio-read"
+	VideoJob    = "video-align"
 )
 
 // Statuses of one result, as in the extract report.
@@ -134,6 +143,11 @@ type Summary struct {
 	Skipped    int `json:"skipped"`
 	Placed     int `json:"placed"`
 	Duplicates int `json:"duplicates"`
+	// ClipsPlaced and ClipsUnplaced count the clips, and ClipPlacements their
+	// placements on blackbox logs.
+	ClipsPlaced    int `json:"clips_placed"`
+	ClipsUnplaced  int `json:"clips_unplaced"`
+	ClipPlacements int `json:"clip_placements"`
 }
 
 // Result is the outcome of the job on one file. A blackbox file's result lists
@@ -149,6 +163,10 @@ type Result struct {
 	Placements   []Placement `json:"placements,omitempty"`
 	Duplicates   []Duplicate `json:"duplicates,omitempty"`
 	Unplaced     []Unplaced  `json:"unplaced,omitempty"`
+	// ClipPlacements and Clip are a clip's result (job video-align): every
+	// placement of it on a blackbox log, and what became of it.
+	ClipPlacements []ClipPlacement `json:"clip_placements,omitempty"`
+	Clip           *ClipSummary    `json:"clip,omitempty"`
 	// Warnings say what a reader of the result must know, such as that a file
 	// repeats logs of other files.
 	Warnings []string `json:"warnings,omitempty"`
@@ -172,6 +190,8 @@ type Options struct {
 	Log *slog.Logger
 	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
 	Deadline time.Duration
+	// WithoutVideo leaves the clips out, for a caller that wants the logs only.
+	WithoutVideo bool
 }
 
 // Run aligns the blackbox logs of a session, reading the traces through the
@@ -229,7 +249,7 @@ func run(ctx context.Context, cfg config.Config, name string, opt Options, open 
 	var files []loaded
 	for _, ev := range folder.Evidence() {
 		kind, ok := extract.Kind(ev)
-		if !ok {
+		if !ok || (kind == traces.KindVideo && opt.WithoutVideo) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -251,6 +271,7 @@ type loaded struct {
 	kind   string
 	radio  *radio
 	boxes  []*box
+	series *video.Series
 	status string // empty when the traces were read
 	reason string
 	retry  bool
@@ -316,7 +337,7 @@ func (l *loader) read(out loaded) loaded {
 		return out
 	// A cache the disk will not read says nothing of the file, so the file, and
 	// every log a radio log it would pair with, is not known.
-	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering), errors.Is(err, extract.ErrCache):
+	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, extract.ErrNoFFmpeg), errors.Is(err, config.ErrNotAnswering), errors.Is(err, extract.ErrCache):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, err.Error(), true, exitDependency
 		l.notAnswering(err)
 		return out
@@ -340,10 +361,18 @@ func (l *loader) read(out loaded) loaded {
 		if out.radio, err = readRadio(ev.Path, out.ev.SHA256, f); err != nil {
 			out.status, out.reason = StatusFailed, err.Error()
 		}
+	case traces.KindVideo:
+		s, err := video.FromFile(f)
+		if err != nil {
+			out.status, out.reason, out.retry = StatusFailed, "cached camera motion unreadable: "+err.Error(), true
+			return out
+		}
+		out.series = &s
 	default:
 		for _, lg := range f.Logs {
+			g, gerr := newGyro(lg)
 			out.boxes = append(out.boxes, &box{file: ev.Path, sha: out.ev.SHA256, index: lg.Index, digest: contentDigest(lg),
-				log: slim(lg), single: len(f.Logs) == 1, duration: float64(lg.DurationUs) / 1e6})
+				log: slim(lg), single: len(f.Logs) == 1, duration: float64(lg.DurationUs) / 1e6, gyro: g, gyroErr: gerr, armGapMs: armGap(lg)})
 		}
 	}
 	return out
@@ -398,10 +427,11 @@ func contentDigest(l traces.Log) string {
 }
 
 // assemble places the logs and writes the results, one per file in path order.
-func (r *Report) assemble(in input, files []loaded) {
+// collect adds the radio logs and blackbox logs that were read to in, and says
+// what keeps the logs from being paired, if anything.
+func (in *input) collect(files []loaded) (blocked string, blockedCode int) {
 	// A radio log with no traces yet could be any of the pairs, so nothing is
 	// placed until extract has run on it. A radio log that failed is left out.
-	blocked, blockedCode := "", 0
 	for _, f := range files {
 		if f.kind == traces.KindRadio {
 			switch f.status {
@@ -418,15 +448,25 @@ func (r *Report) assemble(in input, files []loaded) {
 		}
 		in.boxes = append(in.boxes, f.boxes...)
 	}
+	return blocked, blockedCode
+}
+
+func (r *Report) assemble(in input, files []loaded) {
+	blocked, blockedCode := in.collect(files)
 	var out outcome
 	if blocked == "" {
 		out = compute(in)
 		r.Radio, r.Packs = out.radios, out.packs
 	}
+	logs := in.clipLogs(out)
+	fits, shared := fitClips(files, logs, blocked != "")
 	for _, f := range files {
 		res := Result{Job: BlackboxJob, File: f.ev.Path, SHA256: f.ev.SHA256, Status: f.status, Reason: f.reason, RetryMayHelp: f.retry, code: f.code}
-		if f.kind == traces.KindRadio {
+		switch f.kind {
+		case traces.KindRadio:
 			res.Job = RadioJob
+		case traces.KindVideo:
+			res.Job = VideoJob
 		}
 		switch {
 		case f.status != "":
@@ -434,6 +474,8 @@ func (r *Report) assemble(in input, files []loaded) {
 			res.Status, res.Reason, res.RetryMayHelp, res.code = StatusSkipped, "a radio log was skipped, so nothing can be paired: "+blocked, true, blockedCode
 		case f.kind == traces.KindRadio:
 			res.Status = StatusOK
+		case f.kind == traces.KindVideo:
+			in.placeClipResult(&res, f, logs, fits[f.ev.Path], shared[f.ev.Path])
 		default:
 			res.Status = StatusOK
 			for _, b := range f.boxes {
@@ -470,6 +512,14 @@ func (r *Report) finish() {
 		}
 		r.Summary.Placed += len(res.Placements)
 		r.Summary.Duplicates += len(res.Duplicates)
+		r.Summary.ClipPlacements += len(res.ClipPlacements)
+		if res.Clip != nil {
+			if res.Clip.Outcome == "placed" {
+				r.Summary.ClipsPlaced++
+			} else {
+				r.Summary.ClipsUnplaced++
+			}
+		}
 	}
 	r.OK = r.Error == "" && r.Summary.Failed == 0 && r.Summary.Skipped == 0
 	skip := 0
@@ -501,4 +551,17 @@ func duplicateSources(dups []Duplicate) string {
 		return fmt.Sprintf("%d other files", len(names))
 	}
 	return strings.Join(names, ", ")
+}
+
+// armGap is how long before a log's first frame the flight controller armed, in
+// milliseconds, from the sync beep extract kept in the log's info. It is nil when
+// the log has none.
+func armGap(l traces.Log) *int64 {
+	beep, err := strconv.ParseInt(l.Info[blackbox.SyncBeepKey], 10, 64)
+	tc, ok := l.Column("time_us")
+	if err != nil || !ok || len(tc.Data) == 0 {
+		return nil
+	}
+	gap := (tc.Data[0] - beep) / 1000
+	return &gap
 }

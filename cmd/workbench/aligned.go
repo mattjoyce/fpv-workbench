@@ -25,7 +25,9 @@ type cachedAligner struct {
 }
 
 func (a cachedAligner) Aligned(ctx context.Context, name string, decoder status.Decoder) (map[string]status.Mark, error) {
-	opt := align.Options{Version: a.version}
+	// Clips are left out: status has no clip column yet, and reading them would ask
+	// ffmpeg for its version, which status starts no tool to do.
+	opt := align.Options{Version: a.version, WithoutVideo: true}
 	if deadline, ok := ctx.Deadline(); ok {
 		opt.Deadline = max(time.Until(deadline), time.Millisecond)
 	}

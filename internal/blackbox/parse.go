@@ -3,6 +3,7 @@ package blackbox
 import (
 	"bufio"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -179,11 +180,12 @@ func parseCounted(d Decoded) (traces.Log, int, error) {
 	}
 	log := p.log(d.Index, hdr.info)
 	if d.Events != nil {
-		clean, err := cleanEnd(d.Events)
+		ev, err := readEvents(d.Events)
 		if err != nil {
 			return traces.Log{}, 0, err
 		}
-		log.Info["clean_end"] = strconv.FormatBool(clean)
+		log.Info["clean_end"] = strconv.FormatBool(ev.cleanEnd)
+		keepSyncBeep(&log, ev)
 	}
 	if p.flags >= 0 {
 		addModes(&log, hdr.firmware, p.flags)
@@ -333,13 +335,65 @@ func inRange(v int64, t traces.Type) bool {
 	return t == traces.I64 || (v > math.MinInt32 && v <= math.MaxInt32)
 }
 
-func cleanEnd(r io.Reader) (bool, error) {
+// SyncBeepKey is the log's info key for the time of the "Sync beep" event, in
+// microseconds on the FC's clock, as the decoder prints it. Betaflight writes the
+// event when the craft arms, and the first frame comes about 160 ms later, since
+// the logger waits before it writes its header. The arm is what the OSD flight
+// timer counts from, so a reader that wants the arm must not take it from the first
+// frame.
+const SyncBeepKey = "sync_beep_us"
+
+// The window, before the first frame, in which a sync beep is taken for the arm.
+// Betaflight writes the first frame about 160 ms after it arms; an event outside
+// this is not the arm of this log.
+const (
+	minArmGapUs = 50_000
+	maxArmGapUs = 500_000
+)
+
+// keepSyncBeep keeps the arm in the log's info when it is a sane distance before
+// the log's first frame, and says in the notes why it does not when it is not.
+func keepSyncBeep(log *traces.Log, ev events) {
+	tc, ok := log.Column("time_us")
+	switch {
+	case ev.syncBeep < 0:
+		return
+	case !ok || len(tc.Data) == 0:
+		return
+	}
+	gap := tc.Data[0] - ev.syncBeep
+	if gap < minArmGapUs || gap > maxArmGapUs {
+		log.Notes = append(log.Notes, fmt.Sprintf("the Sync beep is %d ms before the first frame, outside %d to %d ms, so it is not kept as the arm", gap/1000, minArmGapUs/1000, maxArmGapUs/1000))
+		return
+	}
+	log.Info[SyncBeepKey] = strconv.FormatInt(ev.syncBeep, 10)
+}
+
+// events is what the .event file says that a reader of the traces needs.
+type events struct {
+	cleanEnd bool
+	syncBeep int64 // microseconds on the FC's clock, or -1 when the log has none
+}
+
+// readEvents reads the decoder's .event file, one JSON object a line.
+func readEvents(r io.Reader) (events, error) {
+	ev := events{syncBeep: -1}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<16), 1<<20)
 	for sc.Scan() {
-		if strings.Contains(sc.Text(), `"Log clean end"`) {
-			return true, nil
+		line := sc.Text()
+		switch {
+		case strings.Contains(line, `"Log clean end"`):
+			ev.cleanEnd = true
+		case strings.Contains(line, `"Sync beep"`) && ev.syncBeep < 0:
+			// A line with no time is no arm: a missing time must not read as 0.
+			var e struct {
+				Time *int64 `json:"time"`
+			}
+			if json.Unmarshal([]byte(line), &e) == nil && e.Time != nil && *e.Time >= 0 {
+				ev.syncBeep = *e.Time
+			}
 		}
 	}
-	return false, sc.Err()
+	return ev, sc.Err()
 }

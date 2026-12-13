@@ -14,6 +14,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 // ErrNotExtracted means the cache holds no result for the file, so extract has
@@ -29,6 +30,10 @@ var ErrNoDecoder = errors.New("blackbox_decode is not available")
 // whether the file is extracted, and treats the cache as a dependency that
 // failed.
 var ErrCache = errors.New("the cache could not be read")
+
+// ErrNoFFmpeg means ffmpeg, named in the config, did not answer, so the cache key
+// of a clip cannot be built.
+var ErrNoFFmpeg = errors.New("ffmpeg is not available")
 
 // FailedError means extract ran on the file and failed. The commands that read
 // traces report the reason and, as extract does, whether a retry could help.
@@ -59,6 +64,7 @@ type Traces struct {
 
 	mu             sync.Mutex
 	decoderVersion string
+	ffmpegVersion  string
 	digests        map[string]string
 }
 
@@ -122,9 +128,15 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 		return traces.File{}, err
 	}
 	version := ""
-	if kind == traces.KindBlackbox {
+	switch kind {
+	case traces.KindBlackbox:
 		var err error
 		if version, err = t.tool(ctx); err != nil {
+			return traces.File{}, err
+		}
+	case traces.KindVideo:
+		var err error
+		if version, err = t.ffmpeg(ctx); err != nil {
 			return traces.File{}, err
 		}
 	}
@@ -184,6 +196,20 @@ func (t *Traces) Digest(ctx context.Context, ev session.Evidence) (string, error
 	}
 	t.digests[ev.Path] = d
 	return d, nil
+}
+
+// ffmpeg resolves the version of ffmpeg, once it has answered.
+func (t *Traces) ffmpeg(ctx context.Context) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ffmpegVersion == "" {
+		_, v, err := video.Version(ctx, t.cfg.FFmpeg)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrNoFFmpeg, err)
+		}
+		t.ffmpegVersion = v
+	}
+	return t.ffmpegVersion, nil
 }
 
 // tool resolves the decoder version, once it has answered.

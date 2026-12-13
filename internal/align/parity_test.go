@@ -20,6 +20,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 const (
@@ -49,10 +50,10 @@ func TestParityWithThe1212Placements(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.CacheDir = t.TempDir()
-	if r := extract.Run(context.Background(), cfg, paritySession, extract.Options{Version: "test"}); r.ExitCode() != 0 {
+	if r := extract.Run(context.Background(), cfg, paritySession, extract.Options{Version: "test", WithoutVideo: true}); r.ExitCode() != 0 {
 		t.Fatalf("extract: exit %d: %s", r.ExitCode(), r.Error)
 	}
-	report := Run(context.Background(), cfg, paritySession, Options{Version: "test"})
+	report := Run(context.Background(), cfg, paritySession, Options{Version: "test", WithoutVideo: true})
 	if report.ExitCode() != 0 {
 		t.Fatalf("exit %d: %s", report.ExitCode(), report.Error)
 	}
@@ -110,7 +111,7 @@ func TestNegativeControlOn1209(t *testing.T) {
 	t.Parallel()
 	const session = "2026-12-09-yeo-park"
 	cfg := machineConfig(t, session)
-	report := Run(context.Background(), cfg, session, Options{Version: "test"})
+	report := Run(context.Background(), cfg, session, Options{Version: "test", WithoutVideo: true})
 	if report.Summary.Skipped > 0 {
 		t.Skipf("12-09 is not extracted in %s (%d files skipped) %s", cfg.CacheDir, report.Summary.Skipped, report.Error)
 	}
@@ -147,7 +148,7 @@ func negativeControl(t *testing.T, cfg config.Config, session string, report Rep
 	var boxes []*box
 	for _, ev := range folder.Evidence() {
 		kind, ok := extract.Kind(ev)
-		if !ok {
+		if !ok || kind == traces.KindVideo { // the logs are what this control fits
 			continue
 		}
 		f := l.load(ev, kind)

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 // ReportSchema names the extract report in the CLI contract.
@@ -37,19 +39,25 @@ const (
 	DecodeJob = "blackbox-decode"
 	RadioJob  = "radio-parse"
 	radioVer  = "1"
+	// MotionJob measures a clip's camera motion, a sample for each pair of frames.
+	MotionJob = "camera-motion"
 )
 
 // cacheKey names the cache entry of a file's traces. Both extract and the
 // commands that read its output build the key here, so they cannot disagree.
-// The decoder version matters only to a blackbox log.
-func cacheKey(kind, digest, decoderVersion string) resolver.Key {
-	if kind == traces.KindRadio {
+// The tool version is the decoder's for a blackbox log and ffmpeg's for a clip,
+// and no radio log has one.
+func cacheKey(kind, digest, toolVersion string) resolver.Key {
+	switch kind {
+	case traces.KindRadio:
 		return KeyFor(RadioJob, digest, "")
+	case traces.KindVideo:
+		return resolver.Key{Source: digest, Job: MotionJob, Version: video.EstimatorVersion, Tools: map[string]string{"ffmpeg": toolVersion}}
 	}
-	return KeyFor(DecodeJob, digest, decoderVersion)
+	return KeyFor(DecodeJob, digest, toolVersion)
 }
 
-func decodeVersion() string { return fmt.Sprintf("2-m%d", blackbox.ModeTableRevision) }
+func decodeVersion() string { return fmt.Sprintf("3-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.
 const (
@@ -127,18 +135,22 @@ type Options struct {
 	Log *slog.Logger
 	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
 	Deadline time.Duration
+	// WithoutVideo leaves the clips out, for a caller that wants the logs only.
+	WithoutVideo bool
 }
 
 type target struct {
 	ev   session.Evidence
-	kind string // traces.KindBlackbox or traces.KindRadio
+	kind string // traces.KindBlackbox, traces.KindRadio or traces.KindVideo
 }
 
-// plan picks the files extract reads, in path order.
-func plan(folder session.Folder) []target {
+// plan picks the files extract reads, in path order. A log is a .bbl or .bfl
+// anywhere under evidence, a radio log is a .csv under a RadioLogs folder, and a
+// clip is a .mov, .mp4 or .mkv under a video folder.
+func plan(folder session.Folder, withoutVideo bool) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
-		if kind, ok := Kind(ev); ok {
+		if kind, ok := Kind(ev); ok && (!withoutVideo || kind != traces.KindVideo) {
 			out = append(out, target{ev, kind})
 		}
 	}
@@ -146,14 +158,18 @@ func plan(folder session.Folder) []target {
 }
 
 // Kind says what extract makes of an evidence file: traces.KindBlackbox for a
-// .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder, and
-// false for anything else.
+// .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder,
+// traces.KindVideo for a .mov, .mp4 or .mkv under a video folder, and false for
+// anything else.
 func Kind(ev session.Evidence) (string, bool) {
 	switch JobFor(ev.Path) {
 	case DecodeJob:
 		return traces.KindBlackbox, true
 	case RadioJob:
 		return traces.KindRadio, true
+	}
+	if ext := strings.ToLower(path.Ext(ev.Path)); (ext == ".mov" || ext == ".mp4" || ext == ".mkv") && inFolder(ev.Path, "video") {
+		return traces.KindVideo, true
 	}
 	return "", false
 }
@@ -165,7 +181,7 @@ func JobFor(evidencePath string) string {
 	switch ext := strings.ToLower(path.Ext(evidencePath)); {
 	case ext == ".bbl" || ext == ".bfl":
 		return DecodeJob
-	case ext == ".csv" && inRadioLogs(evidencePath):
+	case ext == ".csv" && inFolder(evidencePath, "RadioLogs"):
 		return RadioJob
 	}
 	return ""
@@ -182,9 +198,9 @@ func KeyFor(job, digest, decoderVersion string) resolver.Key {
 	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
 }
 
-func inRadioLogs(p string) bool {
+func inFolder(p, name string) bool {
 	for _, part := range strings.Split(path.Dir(p), "/") {
-		if strings.EqualFold(part, "RadioLogs") {
+		if strings.EqualFold(part, name) {
 			return true
 		}
 	}
@@ -225,7 +241,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	defer q.Close()
 	e := &extractor{cfg: cfg, store: store, queue: q, opt: opt, log: opt.Log}
-	targets := plan(folder)
+	targets := plan(folder, opt.WithoutVideo)
 	e.prepareTools(ctx, targets, &r)
 	for _, t := range targets {
 		if ctx.Err() != nil {
@@ -305,6 +321,11 @@ type extractor struct {
 	decoder        string // resolved path
 	decoderVersion string
 	decoderErr     error
+	// ffmpeg and ffprobe are the resolved paths of the tools a clip is measured
+	// with, ffmpegVersion the one that names the cache entries, and videoErr why
+	// they cannot be used.
+	ffmpeg, ffprobe, ffmpegVersion string
+	videoErr                       error
 	// blocked is why no further job can run, once the queue has refused one.
 	blocked *blockedJobs
 }
@@ -314,31 +335,58 @@ type blockedJobs struct {
 	retry  bool
 }
 
-// prepareTools resolves the decoder once, and only when a blackbox log is there.
+// prepareTools resolves the decoder once, and only when a blackbox log is there,
+// and ffmpeg and ffprobe, only when a clip is.
 func (e *extractor) prepareTools(ctx context.Context, targets []target, r *Report) {
+	var haveBlackbox, haveVideo bool
 	for _, t := range targets {
-		if t.kind != traces.KindBlackbox {
-			continue
-		}
+		haveBlackbox = haveBlackbox || t.kind == traces.KindBlackbox
+		haveVideo = haveVideo || t.kind == traces.KindVideo
+	}
+	if haveBlackbox {
 		e.decoder, e.decoderVersion, e.decoderErr = blackbox.Version(ctx, e.cfg.BlackboxDecode)
 		if e.decoderErr == nil {
-			r.Tools = map[string]string{"blackbox_decode": e.decoderVersion}
+			r.addTool("blackbox_decode", e.decoderVersion)
 			e.log.Info("decoder", "path", e.decoder, "version", e.decoderVersion)
 		}
-		return
 	}
+	if haveVideo {
+		e.ffmpeg, e.ffmpegVersion, e.videoErr = video.Version(ctx, e.cfg.FFmpeg)
+		if e.videoErr == nil {
+			if e.ffprobe, e.videoErr = exec.LookPath(e.cfg.FFprobe); e.videoErr != nil {
+				e.videoErr = fmt.Errorf("ffprobe: %w", e.videoErr)
+			}
+		}
+		if e.videoErr == nil {
+			r.addTool("ffmpeg", e.ffmpegVersion)
+			e.log.Info("ffmpeg", "path", e.ffmpeg, "version", e.ffmpegVersion)
+		}
+	}
+}
+
+func (r *Report) addTool(name, version string) {
+	if r.Tools == nil {
+		r.Tools = map[string]string{}
+	}
+	r.Tools[name] = version
 }
 
 func (e *extractor) one(ctx context.Context, t target) Result {
 	res := Result{File: t.ev.Path, Declared: t.ev.SHA256 != "", Job: RadioJob}
-	if t.kind == traces.KindBlackbox {
+	switch t.kind {
+	case traces.KindBlackbox:
 		res.Job = DecodeJob
+	case traces.KindVideo:
+		res.Job = MotionJob
 	}
 	if e.blocked != nil {
 		return skipped(res, e.blocked.reason, e.blocked.retry)
 	}
 	if t.kind == traces.KindBlackbox && e.decoderErr != nil {
 		return skipped(res, "blackbox_decode is not available: "+e.decoderErr.Error(), true)
+	}
+	if t.kind == traces.KindVideo && e.videoErr != nil {
+		return skipped(res, "ffmpeg is not available: "+e.videoErr.Error(), true)
 	}
 	// The key is the digest of the bytes on disk, never the declared one. A file
 	// that differs from its manifest is refused, and evidence is never fixed.
@@ -420,11 +468,21 @@ func entryPath(k resolver.Key) string {
 // the job really runs, and stays clear when the result came from the cache.
 func (e *extractor) job(t target, st *staged) (jobs.Job, *atomic.Bool) {
 	ran := &atomic.Bool{}
-	key := cacheKey(t.kind, st.digest, e.decoderVersion)
-	if t.kind == traces.KindRadio {
+	tool := e.decoderVersion
+	if t.kind == traces.KindVideo {
+		tool = e.ffmpegVersion
+	}
+	key := cacheKey(t.kind, st.digest, tool)
+	switch t.kind {
+	case traces.KindRadio:
 		return jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
 			ran.Store(true)
 			return parseRadio(t.ev.Path, st, out)
+		}}, ran
+	case traces.KindVideo:
+		return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
+			ran.Store(true)
+			return e.measure(ctx, t.ev.Path, st, out)
 		}}, ran
 	}
 	return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
@@ -506,10 +564,10 @@ func (e *extractor) summarize(res *Result, key resolver.Key) error {
 	}
 	for _, l := range h.Logs {
 		s := LogSummary{Index: l.Index, DurationS: math.Round(float64(l.DurationUs)/1000) / 1000, FlightModes: []string{}}
-		if h.Kind == traces.KindBlackbox {
-			s.Frames = l.Rows
-		} else {
+		if h.Kind == traces.KindRadio {
 			s.Rows = l.Rows
+		} else {
+			s.Frames = l.Rows
 		}
 		s.Firmware = l.Info["firmware"]
 		if m := l.Info["flight_modes"]; m != "" {

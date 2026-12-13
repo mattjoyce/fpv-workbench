@@ -435,7 +435,7 @@ func TestAPlacementCarriesItsOffsetUncertaintyAndTheRightResidual(t *testing.T) 
 	t.Parallel()
 	in, _ := world([]flight{moving(1), turtle(2), moving(3)}, 12, []int{3})
 	o := compute(in)
-	if PlacementSchema != "workbench.placement/2" {
+	if PlacementSchema != "workbench.placement/3" {
 		t.Fatal(PlacementSchema)
 	}
 
