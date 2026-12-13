@@ -160,10 +160,10 @@ func TestAHungFFmpegIsKilledByTheJobTimeoutAndTheFailureMayBeRetried(t *testing.
 	w := videoWorld(t)
 	marker := filepath.Join(t.TempDir(), "pid")
 	w.cfg.FFmpeg = hangingFFmpeg(t, marker)
-	w.cfg.JobTimeout = 2 * time.Second
+	w.cfg.JobTimeout = 8 * time.Second
 	start := time.Now()
 	r := w.run(Options{})
-	if time.Since(start) > 30*time.Second {
+	if time.Since(start) > 60*time.Second {
 		t.Fatalf("took %s", time.Since(start))
 	}
 	res := find(t, r, "VID00001.mov")

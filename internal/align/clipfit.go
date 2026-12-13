@@ -87,7 +87,7 @@ func newGyro(l traces.Log) (gyro, error) {
 			}
 			// The trapezoid: the rate is read at a moment, not held over a step.
 			mean := (float64(c.Data[i]) + float64(c.Data[i-1])) / 2 / scale
-			g.ang[a][i] = g.ang[a][i-1] + mean*(g.t[i]-g.t[i-1])
+			g.ang[a][i] = g.ang[a][i-1] + float64(mean*(g.t[i]-g.t[i-1]))
 		}
 	}
 	return g, nil
@@ -108,7 +108,7 @@ func (g gyro) angle(axis int, t float64) float64 {
 	i, _ := slices.BinarySearch(g.t, t) // g.t[i-1] < t <= g.t[i]
 	i = max(i, 1)
 	f := (t - g.t[i-1]) / (g.t[i] - g.t[i-1])
-	return g.ang[axis][i-1] + f*(g.ang[axis][i]-g.ang[axis][i-1])
+	return g.ang[axis][i-1] + float64(f*(g.ang[axis][i]-g.ang[axis][i-1]))
 }
 
 // cursor reads angles for a run of rising times without a search each time.
@@ -134,7 +134,7 @@ func (c *cursor) angle(axis int, t float64) float64 {
 	}
 	i := max(c.i, 1)
 	f := (t - g.t[i-1]) / (g.t[i] - g.t[i-1])
-	return g.ang[axis][i-1] + f*(g.ang[axis][i]-g.ang[axis][i-1])
+	return g.ang[axis][i-1] + float64(f*(g.ang[axis][i]-g.ang[axis][i-1]))
 }
 
 // clipFit is where a clip sits on a log, and how well.
@@ -300,7 +300,7 @@ func coarseSearch(v video.Series, g gyro, rate, needS float64) []coarsePeak {
 	for c := 0; c < 3; c++ {
 		for a := 0; a < 3; a++ {
 			for i := range buf {
-				buf[i] = cmplxConj(fv[c][i]) * fg[a][i]
+				buf[i] = dsp.Mul(cmplxConj(fv[c][i]), fg[a][i])
 			}
 			plan.Transform(buf, true)
 			for L := lo; L <= hi; L++ {
@@ -360,7 +360,7 @@ func onRealTime(v video.Series, rate float64) [3][]float64 {
 			if i >= n {
 				return cum[n]
 			}
-			return cum[i] + (u-float64(i))*(cum[i+1]-cum[i])
+			return cum[i] + float64((u-float64(i))*(cum[i+1]-cum[i]))
 		}
 		out[c] = make([]float64, cells)
 		for j := range out[c] {
@@ -392,7 +392,7 @@ func refine(v video.Series, g gyro, rate, centre float64) (clipFit, bool) {
 	scores := make([]float64, steps+1)
 	var fits []fineFit
 	for i := range scores {
-		f := evalRate(v, g, centre-span+float64(i)*fineStepS, rate, false)
+		f := evalRate(v, g, centre-span+float64(float64(i)*fineStepS), rate, false)
 		fits = append(fits, f)
 		scores[i] = f.r2
 	}
@@ -405,9 +405,9 @@ func refine(v video.Series, g gyro, rate, centre float64) (clipFit, bool) {
 	if fits[bi].n == 0 {
 		return clipFit{}, false
 	}
-	off := centre - span + float64(bi)*fineStepS
+	off := centre - span + float64(float64(bi)*fineStepS)
 	if bi > 0 && bi < len(scores)-1 {
-		off += fineStepS * subpixelOffset(scores[bi-1], scores[bi], scores[bi+1])
+		off += float64(fineStepS * subpixelOffset(scores[bi-1], scores[bi], scores[bi+1]))
 	}
 	best := evalRate(v, g, off, rate, true)
 	if best.n == 0 {
@@ -639,7 +639,7 @@ func regressors(v video.Series, g gyro, offset, rate float64, k0, k1 int) (xs []
 	fps := v.FPS()
 	cur := cursor{g: g}
 	for k := k0; k < k1; k++ {
-		ta := rate*float64(v.Time[k])/1e6 + offset
+		ta := float64(rate*float64(v.Time[k])/1e6) + offset
 		tb := ta + rate/fps
 		if ta < 0 || tb > g.duration() {
 			continue
@@ -793,15 +793,15 @@ func solve(a [nreg][nreg]float64, b [nreg]float64) ([nreg]float64, bool) {
 		for r := col + 1; r < nreg; r++ {
 			f := a[r][col] / a[col][col]
 			for c := col; c < nreg; c++ {
-				a[r][c] -= f * a[col][c]
+				a[r][c] -= float64(f * a[col][c])
 			}
-			b[r] -= f * b[col]
+			b[r] -= float64(f * b[col])
 		}
 	}
 	for r := nreg - 1; r >= 0; r-- {
 		s := b[r]
 		for c := r + 1; c < nreg; c++ {
-			s -= a[r][c] * x[c]
+			s -= float64(a[r][c] * x[c])
 		}
 		x[r] = s / a[r][r]
 	}

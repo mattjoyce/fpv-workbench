@@ -1,6 +1,7 @@
 package video
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 func TestTheProbeOutputIsReadAndAVariableRateIsRefused(t *testing.T) {
@@ -163,5 +166,27 @@ func TestAContainerWithNoFrameCountSaysTheCheckWasNotMade(t *testing.T) {
 	// A clip that counts its frames has no note.
 	if s, err := Measure(context.Background(), tools, pan(t, tools.FFmpeg)); err != nil || len(s.Notes) != 0 {
 		t.Errorf("%v %v", err, s.Notes)
+	}
+}
+
+func TestMeasuringAClipTwiceGivesTheSameBytes(t *testing.T) {
+	t.Parallel()
+	tools := Tools{FFmpeg: tool(t, "ffmpeg"), FFprobe: tool(t, "ffprobe")}
+	clip := pan(t, tools.FFmpeg)
+	var out [2]bytes.Buffer
+	for i := range out {
+		s, err := Measure(context.Background(), tools, clip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := traces.Write(&out[i], s.File()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// On one machine and one build. Across machines the floats are not claimed to
+	// be identical until measured: a re-run is a no-op when it agrees within the
+	// placement's uncertainty.
+	if !bytes.Equal(out[0].Bytes(), out[1].Bytes()) {
+		t.Error("two measurements of one clip differ")
 	}
 }

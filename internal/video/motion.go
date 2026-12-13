@@ -75,10 +75,10 @@ func NewEstimator(w, h int) (*Estimator, bool) {
 func hann(n int) []float64 {
 	win := make([]float64, n*n)
 	for y := 0; y < n; y++ {
-		wy := 0.5 - 0.5*math.Cos(2*math.Pi*(float64(y)+0.5)/float64(n))
+		wy := 0.5 - float64(0.5*math.Cos(2*math.Pi*(float64(y)+0.5)/float64(n)))
 		for x := 0; x < n; x++ {
-			wx := 0.5 - 0.5*math.Cos(2*math.Pi*(float64(x)+0.5)/float64(n))
-			win[y*n+x] = wx * wy
+			wx := 0.5 - float64(0.5*math.Cos(2*math.Pi*(float64(x)+0.5)/float64(n)))
+			win[y*n+x] = float64(wx * wy)
 		}
 	}
 	return win

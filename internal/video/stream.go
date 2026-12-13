@@ -154,7 +154,7 @@ func Measure(ctx context.Context, tools Tools, path string) (Series, error) {
 // values the callee must not keep.
 func stream(ctx context.Context, ffmpeg, path string, aw, ah int, each func([]byte)) error {
 	cmd := exec.Command(ffmpeg, "-nostdin", "-v", "error", "-flags", "+bitexact", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", //nolint:gosec,nolintlint // The machine config names ffmpeg.
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=area,format=gray", aw, ah),
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=area+accurate_rnd+bitexact+full_chroma_int,format=gray", aw, ah),
 		"-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1")
 	pr, pw := io.Pipe()
 	var errb capped

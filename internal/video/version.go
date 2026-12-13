@@ -17,7 +17,7 @@ import (
 // EstimatorVersion changes when a series the estimator makes could change: the
 // analysis size, the patches, the way a shift is read, or the columns of a
 // series. It is part of the cache key of the series.
-const EstimatorVersion = "2"
+const EstimatorVersion = "3"
 
 // Version names an ffmpeg for the cache key: the version it reports and a digest
 // of the binary, which tells two builds apart that report the same version. It
