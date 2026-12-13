@@ -45,12 +45,12 @@ const (
 // Two models of the clip's clock are tried. The clock is true, one second of the
 // clip being one second of the log; or it is that of an NTSC recorder, which
 // stamps its frames as if they came at 60 a second when the camera sends them at
-// 60/1.001. Then the clip's clock runs a thousandth slow against the log's: a
+// 60000/1001. Then the clip's clock runs a thousandth slow against the log's: a
 // moment 200 seconds into the clip is 200 ms later in the log than the clip's
 // clock says.
 const (
 	RateTrue = 1.0
-	RateNTSC = 1.001001
+	RateNTSC = 1.001
 )
 
 // gyroAxes are the blackbox columns the camera's turning is compared with, in
@@ -155,6 +155,9 @@ type clipFit struct {
 	// correlation of the best fit in another place: one more than coarseSeparationS
 	// from it, found by the coarse search among the best few.
 	coarse, runnerUp float64
+	// hasRunnerUp says a fit in another place was found. Without one the margin is
+	// not known, which is not a margin of the whole correlation.
+	hasRunnerUp bool
 	// neff is how many independent samples the fit rests on.
 	neff float64
 	// blocks is the largest distance, in seconds, between the whole fit's offset and
@@ -215,7 +218,7 @@ func fitClip(v video.Series, g gyro, rate float64) (clipFit, error) {
 	// separation from the best.
 	for _, p := range places[1:] {
 		if math.Abs(p.offset-fit.offset) > coarseSeparationS {
-			fit.runnerUp = math.Sqrt(math.Max(0, p.r2))
+			fit.runnerUp, fit.hasRunnerUp = math.Sqrt(math.Max(0, p.r2)), true
 			break
 		}
 	}

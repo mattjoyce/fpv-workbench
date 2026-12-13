@@ -5,6 +5,9 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 const e2eZone = "+11:00"
@@ -113,12 +116,12 @@ func TestAnUnknownReferenceUncertaintyIsUnknownAlongTheChain(t *testing.T) {
 func TestAClipOfAPictureOfNothingIsNoPackConnected(t *testing.T) {
 	t.Parallel()
 	g := synthGyro(t, 40, 47, allAxes)
-	v := clipOf(g, -10, RateTrue, 70, 48, nil)
+	v := clipOf(synthGyro(t, 40, 49, allAxes), -10, RateTrue, 70, 48, nil) // no flight of this log
 	for i := range v.Contrast {
 		v.Contrast[i] = 1.3
 	}
 	made, sum := (input{}).placeClip(clipInput{file: "v.mov", series: v}, []clipBox{logBox("a.bbl", g, logStart, nil)})
-	if made != nil || sum.Outcome != "unplaced" || sum.Reason != ReasonNoPack || !strings.Contains(sum.Detail, "no power") || len(sum.Fits) != 0 {
+	if made != nil || sum.Outcome != "unplaced" || sum.Reason != ReasonNoPack || !strings.Contains(sum.Detail, "flat") || len(sum.Fits) != 1 || !sum.Fits[0].Tried || sum.Contrast != 1.3 {
 		t.Errorf("%+v", sum)
 	}
 }
@@ -132,7 +135,7 @@ func TestAClipWithOnlyOtherFlightsLogsIsNotPlaced(t *testing.T) {
 		t.Fatalf("%+v", sum)
 	}
 	for _, f := range sum.Fits {
-		if !f.Tried || f.Placed || f.Reason == "" || f.Correlation >= minFitCorr && f.Margin >= minFitMargin {
+		if !f.Tried || f.Placed || f.Reason == "" || f.Correlation >= minFitCorr && f.margin() >= minFitMargin {
 			t.Errorf("%+v", f)
 		}
 	}
@@ -179,5 +182,108 @@ func TestLogsFarApartInAClipSettleItsClock(t *testing.T) {
 		for _, p := range made {
 			near(t, "the clip's start", p.StartMs, c, 12)
 		}
+	}
+}
+
+func TestAFlatPictureThatAFlightFitsIsPlacedAndNotCalledNoPack(t *testing.T) {
+	t.Parallel()
+	g := synthGyro(t, 40, 71, allAxes)
+	v := clipOf(g, -10, RateTrue, 70, 72, nil)
+	for i := range v.Contrast {
+		v.Contrast[i] = 1.3 // flat as measured, though the motion is a flight's
+	}
+	made, sum := (input{}).placeClip(clipInput{file: "v.mov", series: v}, []clipBox{logBox("a.bbl", g, logStart, nil)})
+	if len(made) != 1 || sum.Outcome != "placed" || sum.Reason != "" || sum.Contrast != 1.3 {
+		t.Errorf("%+v", sum)
+	}
+}
+
+func TestAClipThatIsNotPlacedIsAnAnswerAndNotAFailedFile(t *testing.T) {
+	t.Parallel()
+	mine := synthGyro(t, 60, 73, allAxes)
+	other := synthGyro(t, 60, 74, allAxes)
+	logs := []clipBox{logBox("x.bbl", other, logStart, nil)}
+	var res Result
+	v := clipOf(mine, -20, RateNTSC, 120, 75, nil)
+	(input{}).placeClipResult(&res, loaded{ev: session.Evidence{Path: "v.mov"}, series: &v}, logs, fitAll(v, logs), 0)
+	if res.Status != StatusOK || res.Reason != "" || res.Clip == nil || res.Clip.Outcome != "unplaced" || res.Clip.Reason != ReasonNoFit {
+		t.Errorf("%+v %+v", res, res.Clip)
+	}
+}
+
+func TestAFitWithNoRunnerUpHasAnUnknownMarginAndIsNeverHigh(t *testing.T) {
+	t.Parallel()
+	g := synthGyro(t, 40, 76, allAxes)
+	v := clipOf(g, -10, RateTrue, 70, 77, nil)
+	f, err := fitClip(v, g, RateTrue)
+	if err != nil || !f.hasRunnerUp {
+		t.Fatalf("%v %+v", err, f)
+	}
+	b := logBox("a.bbl", g, logStart, nil)
+	c := clipInput{file: "v.mov", series: v}
+	f.corr, f.runnerUp = 0.95, 0.3
+	if p := (input{}).clipPlacement(c, b, f, RateTrue, BasisAssumed); p.Confidence != High || p.RunnerUpCorrelation == nil {
+		t.Fatalf("a clean fit with a margin is not high: %+v", p)
+	}
+	f.hasRunnerUp = false
+	if p := (input{}).clipPlacement(c, b, f, RateTrue, BasisAssumed); p.Confidence == High || p.RunnerUpCorrelation != nil || len(p.Notes) < 2 {
+		t.Errorf("a fit with no margin is %s, runner-up %v", p.Confidence, p.RunnerUpCorrelation)
+	}
+	rec := tried{box: b.box, ran: true, fit: f}.record(RateTrue)
+	if rec.Margin != nil || rec.RunnerUp != nil {
+		t.Errorf("%+v", rec)
+	}
+}
+
+func TestTheUncertaintyReachesFromTheMiddleOfTheOverlapAndNotFromTheLogsStart(t *testing.T) {
+	t.Parallel()
+	g := synthGyro(t, 40, 78, allAxes)
+	b := logBox("a.bbl", g, logStart, nil)
+	c := clipInput{file: "v.mov", series: clipOf(g, -10, RateTrue, 70, 79, nil)}
+	short := clipFit{offset: -10, overlapS: 4, sigma: 0.001}
+	long := clipFit{offset: -10, overlapS: 400, sigma: 0.001}
+	us := (input{}).clipPlacement(c, b, short, RateTrue, BasisAssumed).UncertaintyMs
+	ul := (input{}).clipPlacement(c, b, long, RateTrue, BasisAssumed).UncertaintyMs
+	// At 1 ms a second: the log starts 10 s in and the middle of the overlap is 2 or
+	// 200 s past that.
+	if us < 17+12 || us > 17+13 || ul < 17+210 || ul > 17+211 {
+		t.Errorf("uncertainty %d for a short overlap and %d for a long one", us, ul)
+	}
+}
+
+func TestAClipWhoseDataDoNotSettleItsClockTakesItFromItsSisters(t *testing.T) {
+	t.Parallel()
+	g1 := synthGyro(t, 40, 81, allAxes)
+	g2 := synthGyro(t, 40, 82, allAxes)
+	const c, t1, t2 = int64(1_797_053_000_000), 20.0, 140.0
+	long := clipOf(g1, -RateNTSC*t1, RateNTSC, 200, 83, nil)
+	b := clipOf(g2, -RateNTSC*t2, RateNTSC, 200, 84, nil)
+	for k := range long.DX {
+		if float64(k)/60 >= t2-1 {
+			long.DX[k], long.DY[k], long.Roll[k] = b.DX[k], b.DY[k], b.Roll[k]
+		}
+	}
+	logs := []clipBox{logBox("a.bbl", g1, c+int64(RateNTSC*t1*1000), nil), logBox("b.bbl", g2, c+int64(RateNTSC*t2*1000), nil)}
+	// A sister clip with one short log, whose own data cannot tell the clocks apart.
+	g3 := synthGyro(t, 22, 85, allAxes)
+	short := clipOf(g3, -4*RateNTSC, RateNTSC, 30, 86, nil)
+	sisterLogs := []clipBox{logBox("c.bbl", g3, c+int64(4*RateNTSC*1000), nil)}
+	all := [][]attempt{fitAll(long, logs), fitAll(short, sisterLogs)}
+	rate := sessionRate(all, []video.Series{long, short})
+	if rate != RateNTSC {
+		t.Fatalf("session rate %v", rate)
+	}
+	// Its fits at the two clocks are made alike, as over a log too short to tell
+	// them apart.
+	att := all[1]
+	att[1] = attempt{rate: RateTrue, fits: att[0].fits, placed: att[0].placed}
+	alone, aloneSum := (input{}).placeWith(clipInput{file: "s.mov", series: short}, sisterLogs, att, 0)
+	shared, sharedSum := (input{}).placeWith(clipInput{file: "s.mov", series: short}, sisterLogs, att, rate)
+	if len(alone) != 1 || len(shared) != 1 || aloneSum.RateBasis != BasisAssumed || sharedSum.RateBasis != BasisSession || shared[0].ClipRate != RateNTSC || alone[0].ClipRate != RateTrue {
+		t.Fatalf("alone %+v shared %+v", aloneSum, sharedSum)
+	}
+	// Clips that disagree about their clock have none in common.
+	if r := sessionRate([][]attempt{fitAll(long, logs), fitAll(clipOf(g1, -t1, RateTrue, 200, 87, nil), logs)}, []video.Series{long, long}); r != 0 {
+		t.Errorf("clips that disagree gave a session rate of %v", r)
 	}
 }

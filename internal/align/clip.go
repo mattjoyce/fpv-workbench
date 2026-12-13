@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
@@ -144,13 +145,23 @@ type ClipFit struct {
 	Tried bool `json:"tried"`
 	// Placed says whether this fit placed the clip.
 	Placed      bool    `json:"placed"`
-	Rate        float64 `json:"rate,omitempty"`
-	Correlation float64 `json:"correlation,omitempty"`
-	RunnerUp    float64 `json:"runner_up_correlation,omitempty"`
-	Margin      float64 `json:"margin,omitempty"`
-	OverlapS    float64 `json:"overlap_s,omitempty"`
-	OffsetMs    int64   `json:"offset_ms,omitempty"`
-	Reason      string  `json:"reason,omitempty"`
+	Rate        float64 `json:"rate"`
+	Correlation float64 `json:"correlation"`
+	// RunnerUp and Margin are absent when no fit in another place was found, so the
+	// margin is not known.
+	RunnerUp *float64 `json:"runner_up_correlation,omitempty"`
+	Margin   *float64 `json:"margin,omitempty"`
+	OverlapS float64  `json:"overlap_s"`
+	OffsetMs int64    `json:"offset_ms"`
+	Reason   string   `json:"reason,omitempty"`
+}
+
+// margin is the fit's margin, and zero when it is not known.
+func (f ClipFit) margin() float64 {
+	if f.Margin == nil {
+		return 0
+	}
+	return *f.Margin
 }
 
 // ClipSummary is what became of a clip.
@@ -210,19 +221,17 @@ type clipBox struct {
 }
 
 // placeClip fits one clip to the logs of a session and places it where it fits.
-func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlacement, sum ClipSummary) {
+func (in input) placeClip(c clipInput, logs []clipBox) ([]ClipPlacement, ClipSummary) {
+	return in.placeWith(c, logs, fitAll(c.series, logs), 0)
+}
+
+// placeWith places a clip from its fits at both clocks. A clip whose own data do
+// not settle its clock takes session's, the clock that the clips of the session that
+// are settled agree on, when there is one (zero when there is not).
+func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, session float64) (placements []ClipPlacement, sum ClipSummary) {
 	sum = ClipSummary{Outcome: "unplaced", Fits: []ClipFit{}, OSD: osdNotDone}
 	sum.Contrast = median(c.series.Contrast)
-	if sum.Contrast < minPictureContrast {
-		sum.Reason = ReasonNoPack
-		sum.Detail = fmt.Sprintf("the pictures show nothing: their grey levels spread by %.1f of 255 (a real scene has 30 or more), as with a camera that has no power, so there was no flight to fit", sum.Contrast)
-		return nil, sum
-	}
-	// Two models of the clip's clock are tried, the NTSC one first. A fit at each,
-	// for every log long enough, is kept, and the clock that places the clip's logs
-	// better is the clip's.
-	attempts := fitAll(c.series, logs)
-	chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/c.series.FPS())))
+	chosen, basis := clockOf(c.series, attempts, session)
 	sum.RateBasis = basis
 	for _, t := range chosen.fits {
 		sum.Fits = append(sum.Fits, t.record(chosen.rate))
@@ -235,6 +244,11 @@ func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlaceme
 	}
 	if len(made) == 0 {
 		switch {
+		case sum.Contrast < minPictureContrast:
+			// A flat picture is what was measured. It is called no pack only because no
+			// log fits it either.
+			sum.Reason = ReasonNoPack
+			sum.Detail = fmt.Sprintf("the picture is flat (its grey levels spread by %.1f of 255, where a real scene has 30 or more) and no log fits it, as with a camera that has no power, so there was no flight to fit", sum.Contrast)
 		case len(logs) == 0 || !slices.ContainsFunc(chosen.fits, func(t tried) bool { return t.ran }):
 			sum.Reason = ReasonNoLog
 			sum.Detail = fmt.Sprintf("no blackbox log placed on the radio clock is %.0f s long, the least a fit can tell from chance", minLogS)
@@ -262,6 +276,39 @@ func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlaceme
 	return made, sum
 }
 
+// clockOf settles a clip's clock from its fits, or takes the session's when the
+// clip's own data do not settle it.
+func clockOf(v video.Series, attempts []attempt, session float64) (attempt, string) {
+	chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/v.FPS())))
+	if basis == BasisAssumed && session != 0 {
+		for _, a := range attempts {
+			if a.rate == session {
+				return a, BasisSession
+			}
+		}
+	}
+	return chosen, basis
+}
+
+// sessionRate is the clock that every clip of a session whose own data settled
+// its clock agrees on, and zero when none did or they disagree. A recorder's clock
+// is the recorder's and not the clip's, so a clip with only a short log takes it
+// from its sister clips.
+func sessionRate(all [][]attempt, vs []video.Series) float64 {
+	var rate float64
+	for i, attempts := range all {
+		chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/vs[i].FPS())))
+		if basis == BasisAssumed {
+			continue
+		}
+		if rate != 0 && rate != chosen.rate {
+			return 0
+		}
+		rate = chosen.rate
+	}
+	return rate
+}
+
 // attempt is the fits of a clip to every log at one model of the clip's clock.
 type attempt struct {
 	rate   float64
@@ -279,6 +326,9 @@ const (
 	BasisAgreement = "agreement"
 	BasisFit       = "fit"
 	BasisAssumed   = "assumed"
+	// BasisSession: the clip's own data did not settle its clock, and those of the
+	// clips of its session that were settled agree on this one.
+	BasisSession = "session"
 )
 
 // chooseRate settles the clock of a clip. It is taken to be true unless the
@@ -358,7 +408,11 @@ type tried struct {
 func (t tried) record(rate float64) ClipFit {
 	f := ClipFit{File: t.box.file, Log: t.box.index, Tried: t.ran, Placed: t.placed, Reason: t.why}
 	if t.ran {
-		f.Rate, f.Correlation, f.RunnerUp, f.Margin = rate, t.fit.corr, t.fit.runnerUp, t.fit.corr-t.fit.runnerUp
+		f.Rate, f.Correlation = rate, t.fit.corr
+		if t.fit.hasRunnerUp {
+			r, m := t.fit.runnerUp, t.fit.corr-t.fit.runnerUp
+			f.RunnerUp, f.Margin = &r, &m
+		}
 		f.OverlapS, f.OffsetMs = t.fit.overlapS, int64(math.Round(t.fit.offset*1000))
 	}
 	return f
@@ -387,7 +441,7 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 	switch {
 	case f.corr < minFitCorr:
 		t.why = fmt.Sprintf("the picture's turning correlates with the gyro at %.2f, under %.2f", f.corr, minFitCorr)
-	case margin < minFitMargin:
+	case f.hasRunnerUp && margin < minFitMargin:
 		t.why = fmt.Sprintf("the fit, %.2f, stands only %.2f above the best fit in another place, %.2f, under the %.2f the fit needs to be more than chance", f.corr, margin, f.runnerUp, minFitMargin)
 	default:
 		t.placed = true
@@ -400,9 +454,10 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, basis string) ClipPlacement {
 	off := int64(math.Round(f.offset * 1000))
 	frameMs := 1000 / c.series.FPS()
-	// How far into the clip the log starts, in seconds, is how far the clip's clock
-	// rate is extrapolated to reach the clip's start.
-	distance := math.Max(0, -f.offset)
+	// The fit pins the offset where the evidence is, the middle of the overlap, and
+	// the clip's clock rate is extrapolated from there to the clip's start: the
+	// clip's seconds to where the log starts, and half the overlap on.
+	distance := math.Max(0, -f.offset/rate) + f.overlapS/2/rate
 	allowance := rateAllowanceMsPerS
 	if basis == BasisAssumed {
 		allowance = rateUnsettledMsPerS
@@ -417,7 +472,7 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 		Correlation: f.corr, ResidualPx: f.residualPx, ClipRate: rate, ClipRateBasis: basis, OverlapS: f.overlapS, Notes: []string{},
 	}
 	p.Start = clock(p.StartMs, in.offset)
-	if f.runnerUp > 0 {
+	if f.hasRunnerUp {
 		r := f.runnerUp
 		p.RunnerUpCorrelation = &r
 	}
@@ -426,8 +481,12 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 		p.ChainUncertaintyMs = &c
 	}
 	p.Confidence = Medium
-	if f.corr >= highCorr && f.corr-f.runnerUp >= highMargin {
+	// A margin that is not known is not a wide one, so it cannot make a placement high.
+	if f.corr >= highCorr && f.hasRunnerUp && f.corr-f.runnerUp >= highMargin {
 		p.Confidence = High
+	}
+	if !f.hasRunnerUp {
+		p.Notes = append(p.Notes, "no fit in another place was found, so the margin of this fit over chance is not known")
 	}
 	if basis == BasisAssumed {
 		p.Notes = append(p.Notes, "the data did not settle the clip's clock rate, so the clock the container states is taken to be true, and the uncertainty carries the difference to an NTSC clock")
@@ -454,17 +513,13 @@ func (in input) clipLogs(out outcome) []clipBox {
 	return logs
 }
 
-// placeClipResult places a clip and writes what became of it into its result. A
-// clip of a camera with no power is a result, and any other clip that is not
-// placed fails the file.
-func (in input) placeClipResult(res *Result, f loaded, logs []clipBox) {
+// placeClipResult writes what became of a clip into its result. A clip that is not
+// placed is an answer, with its reason, and not a failed file: the reason says
+// whether anything is wrong, and the fits say how near it came.
+func (in input) placeClipResult(res *Result, f loaded, logs []clipBox, attempts []attempt, session float64) {
 	res.Status = StatusOK
-	made, sum := in.placeClip(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs)
+	made, sum := in.placeWith(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs, attempts, session)
 	res.ClipPlacements, res.Clip = made, &sum
-	if sum.Outcome != "placed" && sum.Reason != ReasonNoPack {
-		res.Status = StatusFailed
-		res.Reason = "the clip could not be placed: " + sum.Detail
-	}
 }
 
 // fitAll fits a clip to every log at both models of the clip's clock. Every fit
@@ -504,4 +559,25 @@ func fitAll(v video.Series, logs []clipBox) []attempt {
 		}
 	}
 	return attempts
+}
+
+// fitClips fits every clip that was read to the logs, once, and settles the
+// session's clock from them. Nothing is fitted when a radio log was skipped, since
+// no log is placed then.
+func fitClips(files []loaded, logs []clipBox, blocked bool) (map[string][]attempt, float64) {
+	fits := map[string][]attempt{}
+	if blocked {
+		return fits, 0
+	}
+	var all [][]attempt
+	var series []video.Series
+	for _, f := range files {
+		if f.kind != traces.KindVideo || f.status != "" || f.series == nil {
+			continue
+		}
+		a := fitAll(*f.series, logs)
+		fits[f.ev.Path] = a
+		all, series = append(all, a), append(series, *f.series)
+	}
+	return fits, sessionRate(all, series)
 }

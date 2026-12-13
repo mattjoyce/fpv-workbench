@@ -155,7 +155,7 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 				start := starts[boxKey{f.File, f.Log}] + f.OffsetMs
 				if abs(start-want) <= 1000 {
 					trueN++
-					trueLeast, trueMarginLeast = math.Min(trueLeast, f.Correlation), math.Min(trueMarginLeast, f.Margin)
+					trueLeast, trueMarginLeast = math.Min(trueLeast, f.Correlation), math.Min(trueMarginLeast, f.margin())
 					continue
 				}
 				wrongN++
@@ -165,7 +165,7 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 				if f.Correlation > wrongBest {
 					wrongBest, wrongName = f.Correlation, fmt.Sprintf("%s with %s", name, path.Base(f.File))
 				}
-				wrongMargin = math.Max(wrongMargin, f.Margin)
+				wrongMargin = math.Max(wrongMargin, f.margin())
 			}
 		}
 		t.Logf("%d wrong pairs and %d right ones, the logs under %.0f s not tried", wrongN, trueN, minLogS)
