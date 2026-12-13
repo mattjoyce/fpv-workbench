@@ -545,7 +545,7 @@ func (b *build) checkLabel(f Blackbox) error {
 		} `json:"decoder"`
 	}
 	if json.Unmarshal(old.Payload, &held) == nil && held.Decoder.Version != "" {
-		return fmt.Errorf("%w: Anam holds decoder.version %q for %s and this run would remove it, since %v; set blackbox_decode_label in the machine config to name the decoder",
+		return fmt.Errorf("%w: Anam holds decoder.version %q for %s and this run would remove it, since %w; set blackbox_decode_label in the machine config to name the decoder",
 			ErrUsage, held.Decoder.Version, f.ID, b.noLabel)
 	}
 	return nil
