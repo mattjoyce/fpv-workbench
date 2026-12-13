@@ -18,5 +18,6 @@ Process one media file at a time. Never rsync onto NAS project folders.
 Other agents work in parallel: a video cleaner and colour grader in fpv's
 `work/` and a sound engine in `FPVTrainer-flytest`. Leave their files alone, and
 do not run heavy ffmpeg work on fpv's clips while theirs may be running.
+Both come into the workbench later (rungs 6.5 and 7).
 Push to GitHub and pull from the other clones. Run `date` before writing a
 time. Refer to secrets only by name.

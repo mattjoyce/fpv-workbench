@@ -35,6 +35,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
 | 6 | `6-quality-indices` | Per-second quality lanes |
+| 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |
 | 7 | `7-audio-align-play-sim` | Zoom audio aligned and playing; motor sound sim |
 | 8 | `8-battery-sag` | Sag and internal resistance per battery |
 
