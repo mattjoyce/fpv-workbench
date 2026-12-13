@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
@@ -734,8 +736,11 @@ func TestStatusUsesTheAligner(t *testing.T) {
 		t.Errorf("exit %d", r.ExitCode())
 	}
 	r = w.status(Options{Align: aligner{err: errors.New("traces unreadable")}})
-	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || f.Aligned.Reason != "align: traces unreadable" || r.ExitCode() != 0 {
-		t.Fatalf("exit %d: %+v", r.ExitCode(), f.Aligned)
+	// A whole-aligner error leaves every blackbox log unknown, which is a
+	// dependency that failed: exit 3 and not ok, though the rest of the report
+	// is whole.
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Aligned.State != Unknown || f.Aligned.Reason != "align: traces unreadable" || r.ExitCode() != 3 || r.OK || f.Extracted.State != No {
+		t.Fatalf("exit %d ok %v: %+v", r.ExitCode(), r.OK, f)
 	}
 	// An aligner that never answers is abandoned, and is a dependency down.
 	block := make(chan struct{})
@@ -783,27 +788,68 @@ func TestStatusAsksTheDecoderOnceForEveryRead(t *testing.T) {
 	// The decoder's version is part of a cache key, so extract runs with the
 	// counting script too, and the count starts again after it.
 	w.cfg.BlackboxDecode = counted
+	_, want, err := blackbox.Version(t.Context(), counted)
+	if err != nil {
+		t.Fatal(err)
+	}
 	w.extract()
 	if err := os.Remove(count); err != nil {
 		t.Fatal(err)
 	}
-	var versions sync.Map
+	var mu sync.Mutex
+	var got []string
+	var errs []error
 	r := w.status(Options{Align: aligner{ask: func(ctx context.Context, decoder Decoder) {
 		v, err := decoder(ctx)
-		versions.Store(v, err)
+		mu.Lock()
+		defer mu.Unlock()
+		got, errs = append(got, v), append(errs, err)
 	}}})
 	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Yes {
 		t.Fatalf("%+v", f.Extracted)
 	}
-	got, err := os.ReadFile(count)
-	if err != nil || strings.Count(string(got), "started") != 1 {
-		t.Fatalf("the decoder was started %d times: %q %v", strings.Count(string(got), "started"), got, err)
+	// The aligner got the decoder's real version, and no error.
+	if len(got) != 1 || errs[0] != nil || got[0] != want {
+		t.Fatalf("the aligner got %q and %v, want %q", got, errs, want)
 	}
-	if n := 0; true {
-		versions.Range(func(k, v any) bool { n++; return v == nil && k.(string) != "" })
-		if n != 1 {
-			t.Errorf("the aligner got %d answers", n)
-		}
+	starts, err := os.ReadFile(count) //nolint:gosec,nolintlint // a test's own file
+	if err != nil || strings.Count(string(starts), "started") != 1 {
+		t.Fatalf("the decoder was started %d times: %q %v", strings.Count(string(starts), "started"), starts, err)
+	}
+}
+
+// The probe is owned by the status run: a decoder that hangs is killed, group
+// and all, before Run returns, and does not outlive it.
+func TestStatusKillsAHungDecoderProbeBeforeItReturns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.extract()
+	w.hold()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	hang := filepath.Join(t.TempDir(), "hung_decode")
+	write(t, hang, "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\necho $$ > '"+pidFile+"'\nexec sleep 60\n")
+	if err := os.Chmod(hang, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := fakedecoder.Warm(hang, "--warm"); err != nil {
+		t.Fatal(err)
+	}
+	w.cfg.BlackboxDecode = hang
+	r := w.status(Options{Deadline: 2 * time.Second, Align: aligner{ask: func(ctx context.Context, decoder Decoder) { _, _ = decoder(ctx) }}})
+	raw, err := os.ReadFile(pidFile) //nolint:gosec,nolintlint // a test's own file
+	if err != nil {
+		t.Fatalf("the probe never started: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		t.Fatalf("the hung probe %d was still there when status returned: %v", pid, err)
+	}
+	if f := file(t, r, "blackbox/btfl_001.bbl"); f.Extracted.State != Unknown || r.ExitCode() != 3 {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), f.Extracted)
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
@@ -217,7 +218,8 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 			logs = append(logs, lf)
 		}
 	}
-	decoder := shareDecoder(cfg.BlackboxDecode)
+	decoder, stopDecoder := shareDecoder(ctx, cfg.BlackboxDecode, opt.Deadline)
+	defer stopDecoder()
 	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs, decoder), nil })
 	anamDone := start(ctx, "anam", opt.Deadline, func(ctx context.Context) (anam.Holdings, error) { return readHoldings(ctx, opt.Anam, r.AnamSession) })
 	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) {
@@ -236,20 +238,28 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	return r
 }
 
-// shareDecoder asks blackbox_decode for its version the first time it is called
-// and gives every later call the same answer. The ask runs on its own, so a
-// caller whose context ends stops waiting for it and the others still get it;
-// the decoder's own bound ends a hung one.
-func shareDecoder(path string) Decoder {
+// shareDecoder asks blackbox_decode for its version the first time the Decoder
+// is called, and gives every later call the same answer. The ask runs under a
+// context the status run owns, ended at the deadline, so it never outlives the
+// run. A caller whose own context ends stops waiting and the others still get
+// the answer. stop ends the ask and waits for the tool's group to be killed and
+// reaped, so the process is gone before status returns; it is called once.
+func shareDecoder(ctx context.Context, path string, deadline time.Duration) (decoder Decoder, stop func()) {
+	pctx, cancel := context.WithTimeout(ctx, deadline)
 	var once sync.Once
+	var started atomic.Bool
 	done := make(chan struct{})
 	var version string
 	var err error // both are written before done is closed, and read after it
-	return func(ctx context.Context) (string, error) {
+	decoder = func(ctx context.Context) (string, error) {
+		if pctx.Err() != nil { // the run is over, so no tool is started for it
+			return "", pctx.Err()
+		}
 		once.Do(func() {
+			started.Store(true)
 			go func() {
 				defer close(done)
-				_, version, err = blackbox.Version(context.WithoutCancel(ctx), path)
+				_, version, err = blackbox.Version(pctx, path)
 			}()
 		})
 		select {
@@ -259,6 +269,18 @@ func shareDecoder(path string) Decoder {
 			return "", ctx.Err()
 		}
 	}
+	stop = func() {
+		cancel()
+		if started.Load() {
+			// The kill is bounded by the tool's own bound, so this waits a
+			// couple of seconds at most.
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+	return decoder, stop
 }
 
 // grace is how much longer than its deadline a source is waited for.
@@ -567,9 +589,10 @@ func readAligned(ctx context.Context, a Aligner, name string, decoder Decoder) (
 
 // markAligned fills the aligned column from the align read: for a blackbox log
 // yes, no or unknown as the aligner said, and not applicable for any other
-// file. An aligner that fails leaves the column unknown with its reason. One
-// that does not answer, or whose error says a dependency is down, or that
-// could not tell for a log, is a dependency that failed, which it reports.
+// file. An aligner that fails leaves the column unknown with its reason, and
+// so does one that does not answer, or that could not tell for a log. Each
+// leaves a log unknown, which is a dependency that failed, so each is reported
+// as one and status exits 3. A "no" is an answer and is not.
 func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) {
 	for i := range files {
 		f := &files[i]
@@ -578,6 +601,10 @@ func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) 
 			f.Aligned = notAligned(f.Kind)
 		case read.err != nil:
 			f.Aligned = Mark{State: Unknown, Reason: read.err.Error()}
+			// An aligner that could not answer for a log leaves it unknown, which
+			// is a failed dependency whatever the reason. Only the missing aligner
+			// of a caller that gave none is its own choice.
+			dependency = dependency || !errors.Is(read.err, errNoAligner)
 		default:
 			m, ok := read.v[f.Path]
 			if !ok {
