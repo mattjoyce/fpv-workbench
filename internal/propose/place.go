@@ -20,7 +20,14 @@ import (
 // question 4; Matt, 2026-12-13: until version 2 adds rate_ppm).
 func (b *build) recordings(ctx context.Context) error {
 	for _, res := range b.in.Align.Results {
-		if res.Job != align.VideoJob || res.Status != align.StatusOK || res.Clip == nil {
+		if res.Job != align.VideoJob {
+			continue
+		}
+		if res.Status != align.StatusOK {
+			b.fail("recording", res, res.Reason, res.RetryMayHelp)
+			continue
+		}
+		if res.Clip == nil {
 			continue
 		}
 		recID := "rec:" + idPrefix(res.SHA256)
@@ -105,12 +112,6 @@ func (r *Recording) fromContainer(p Probed, b *build) {
 	}
 }
 
-// retire sends, as unplaced, every placement of this session that Anam holds and
-// this run does not place. The producer is the one writer of its identities and
-// retracts nothing: a log a better aligner moved to another method, or one that no
-// longer clears a bar, is answered with a reason code (review 3.3 H3, open
-// question 6, Matt, 2026-12-13). Placements of another session are not touched: a
-// session's placements are the ones at its anchor.
 // livePlacement is the part of a placement Anam holds that identifies it. The
 // numbers are left out: this side never reads one back.
 type livePlacement struct {
@@ -121,6 +122,19 @@ type livePlacement struct {
 	Reference Ref    `json:"reference"`
 }
 
+// retire sends, as unplaced, the placements of this session that Anam holds and
+// this run judged and does not place. The producer is the one writer of its
+// identities and retracts nothing: a log a better aligner moved to another
+// method, or one that no longer clears a bar, is answered with a reason code
+// (review 3.3 H3, open question 6, Matt, 2026-12-13).
+//
+// A placement is this session's when its target or its reference is a file of
+// this session's folder, by the digest prefix in the id: two sessions on one date
+// share the anchor, and the anchor alone says nothing of whose placement it is.
+// A placement is retired only when this run judged its target, or when the target
+// is gone from the folder while its radio log is still there. A target whose file
+// failed, or that this run did not judge, is left as it is and reported (review
+// 3.3 B1).
 func (b *build) retire() error {
 	type held struct {
 		id string
@@ -138,13 +152,15 @@ func (b *build) retire() error {
 		if old.SessionAt != b.sessionAt || old.Target.Type != TypeBlackbox || b.placed[old.ID] {
 			continue
 		}
-		reason := ReasonEvidenceMissing
-		switch st := b.state[old.Target.ID]; {
-		case strings.HasPrefix(st, "placed:"):
-			reason = ReasonMethodNA
-		case st != "":
-			reason = st
+		reason, mine := b.retirement(old)
+		if !mine {
+			continue
 		}
+		if reason == "" {
+			b.hold("placement", old.ID, ReasonNotJudged, "its target was not judged by this run, so the placement on Anam is left as it is")
+			continue
+		}
+		b.retired[old.Target.ID] = reason
 		out = append(out, held{old.ID, Placement{ID: old.ID, SessionAt: b.sessionAt, Target: old.Target, Reference: old.Reference,
 			Method: old.Method, Status: StatusUnplaced, Reason: reason}})
 	}
@@ -155,4 +171,62 @@ func (b *build) retire() error {
 		}
 	}
 	return nil
+}
+
+// retirement says what this run does with a live placement of the anchor's date.
+// mine is false for a placement of another session. For one that is this
+// session's, an empty reason says it is left as it is.
+func (b *build) retirement(old livePlacement) (reason string, mine bool) {
+	inTarget, inRef := b.folderSHA[idSHA(old.Target.ID)], b.folderSHA[idSHA(old.Reference.ID)]
+	switch {
+	case !inTarget && !inRef:
+		return "", false
+	case !inTarget:
+		return ReasonEvidenceMissing, true
+	}
+	st := b.state[old.Target.ID]
+	switch {
+	case st == "", st == ReasonNoPartner && b.radioFailed:
+		return "", true
+	case strings.HasPrefix(st, "placed:"):
+		return ReasonMethodNA, true
+	}
+	return st, true
+}
+
+// staleSynced lists the evidence facts of this session that Anam holds with a
+// synced time and that this run does not propose again, because their placement
+// is held or retired: the time they carry rests on a placement that no longer
+// stands, and nothing here supersedes it (review 3.3 S6).
+func (b *build) staleSynced() {
+	for _, e := range b.facets.Entries {
+		if e.Type != TypeBlackbox && e.Type != TypeRecording {
+			continue
+		}
+		var p struct {
+			ID     string `json:"id"`
+			Timing struct {
+				Basis string `json:"basis"`
+			} `json:"timing"`
+		}
+		if json.Unmarshal(e.Payload, &p) != nil || p.ID == "" || p.Timing.Basis != "synced" || b.ids[p.ID] {
+			continue
+		}
+		if _, gone := b.retired[p.ID]; !b.folderSHA[idSHA(p.ID)] && !gone {
+			continue
+		}
+		why := b.state[p.ID]
+		switch {
+		case b.retired[p.ID] != "":
+			why = "its placement is retired as " + b.retired[p.ID]
+		case b.failedSHA[idSHA(p.ID)]:
+			why = ReasonFileFailed + ", so it was not measured again"
+		case strings.HasPrefix(why, "placed:"):
+			why = "not proposed again: " + why
+		case why == "":
+			why = "this run did not judge it"
+		}
+		b.rep.StaleSynced = append(b.rep.StaleSynced, Stale{Type: e.Type, ID: p.ID, Basis: p.Timing.Basis, Why: why})
+	}
+	slices.SortFunc(b.rep.StaleSynced, func(a, c Stale) int { return cmp.Or(strings.Compare(a.Type, c.Type), strings.Compare(a.ID, c.ID)) })
 }

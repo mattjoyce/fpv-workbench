@@ -41,9 +41,7 @@ func proposeCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	cfg, err := config.Load(*path, nil)
 	if err != nil {
-		report := propose.Report{Schema: propose.ReportSchema, Version: resolveVersion(), Session: extract.SessionName(session), Error: err.Error(),
-			Definitions: map[string]int{}, Assumptions: []string{}, Files: []propose.FileReport{}, Facts: []propose.FactReport{}, Held: []propose.Held{},
-			ClipPlacements: []propose.ClipReport{}, ToResend: []propose.Resend{}, Summary: map[string]propose.Counts{}}
+		report := propose.StoppedReport(resolveVersion(), extract.SessionName(session), err)
 		return errors.Join(writeReport(stdout, report), exitError{exitCode(err), err})
 	}
 	p, err := propose.Run(ctx, cfg, session, propose.Options{Version: resolveVersion(), Out: *out, DryRun: *dry, Log: slog.New(slog.NewTextHandler(stderr, nil))})
@@ -62,7 +60,7 @@ func proposeExit(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, propose.ErrIO), errors.Is(err, config.ErrNotAnswering):
+	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, propose.ErrIO), errors.Is(err, propose.ErrRetryable), errors.Is(err, config.ErrNotAnswering):
 		return exitError{exitDependency, err}
 	case errors.Is(err, propose.ErrNeedsExtract), errors.Is(err, propose.ErrUsage):
 		return exitError{exitUsage, err}

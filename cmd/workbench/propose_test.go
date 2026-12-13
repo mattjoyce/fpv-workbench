@@ -144,7 +144,7 @@ func TestProposeExitsByWhatStoppedIt(t *testing.T) {
 		"a file that failed":        {fmt.Errorf("%w: btfl_003.bbl", propose.ErrIncomplete), 1},
 		"a write that failed":       {fmt.Errorf("%w: disk full", propose.ErrIO), 3},
 		"a hung data root":          {fmt.Errorf("stat: %w", config.ErrNotAnswering), 3},
-		"a retryable file":          {fmt.Errorf("%w: %w", propose.ErrNotAnswering, propose.ErrIncomplete), 3},
+		"a retryable file":          {fmt.Errorf("%w: %w", propose.ErrRetryable, propose.ErrIncomplete), 3},
 		"a step the caller missed":  {propose.ErrNeedsExtract, 2},
 		"a bad option":              {propose.ErrUsage, 2},
 		"something unnamed":         {errors.New("surprise"), 1},

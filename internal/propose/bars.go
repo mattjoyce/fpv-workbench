@@ -45,6 +45,10 @@ const (
 	ReasonNoPartner       = "no-partner"
 	ReasonDuplicate       = "duplicate-of-another-log"
 	ReasonEvidenceMissing = "evidence-missing"
+	// ReasonFileFailed holds a file whose align or extract result failed, and
+	// ReasonNotJudged a live placement whose target this run did not judge.
+	ReasonFileFailed = "file-failed"
+	ReasonNotJudged  = "not-judged"
 )
 
 // judgeLog says why a blackbox placement is not sent, or "" when it is.

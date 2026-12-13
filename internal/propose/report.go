@@ -37,6 +37,10 @@ type Report struct {
 	Facts   []FactReport      `json:"facts"`
 	// Held lists what was measured and not proposed, and why.
 	Held []Held `json:"held"`
+	// StaleSynced lists the evidence facts of this session that Anam holds with a
+	// synced time, whose placement is held or retired in this run: nothing here
+	// supersedes them, and the time they carry no longer rests on a placement.
+	StaleSynced []Stale `json:"stale_synced"`
 	// ClipPlacements are the clip placements, reported and not written: v1 of
 	// analysis.placement has no field for a clip's clock rate (until version 2, Q4, Matt, 2026-12-13).
 	ClipPlacements []ClipReport `json:"clip_placements"`
@@ -50,7 +54,15 @@ type Report struct {
 func newReport(in Input) *Report {
 	return &Report{Schema: ReportSchema, Version: in.Version, Session: in.Session, Definitions: map[string]int{},
 		Assumptions: []string{}, Files: []FileReport{}, Summary: map[string]Counts{}, Facts: []FactReport{},
-		Held: []Held{}, ClipPlacements: []ClipReport{}, ToResend: []Resend{}, Packs: in.Align.Packs}
+		Held: []Held{}, StaleSynced: []Stale{}, ClipPlacements: []ClipReport{}, ToResend: []Resend{}, Packs: in.Align.Packs}
+}
+
+// StoppedReport is the report of a run that stopped before it had anything to
+// say: every list is empty and not absent, so the JSON has one shape.
+func StoppedReport(version, session string, err error) Report {
+	r := newReport(Input{Session: session, Version: version})
+	r.Error = err.Error()
+	return *r
 }
 
 // AnamInfo says what the diff was read from.
@@ -102,6 +114,14 @@ type Held struct {
 	What   string `json:"what"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// Stale is an evidence fact on Anam whose synced time has lost its placement.
+type Stale struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	Basis string `json:"basis"`
+	Why   string `json:"why"`
 }
 
 // ClipReport is a clip's placement on a log.

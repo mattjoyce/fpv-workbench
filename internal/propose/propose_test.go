@@ -581,7 +581,7 @@ func TestAPlacementAnamHoldsThatIsNoLongerPlacedIsSentUnplacedWithAReason(t *tes
 	}
 }
 
-func TestAPlacementWhoseLogIsNoLongerThereIsRetiredAsEvidenceMissing(t *testing.T) {
+func TestAPlacementWhoseLogHasNoPartnerNowIsRetiredAsNoPartner(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.record.holds(r.mustPropose())
@@ -794,5 +794,216 @@ func TestADefinitionOfAnotherVersionIsNamedInTheHeaderAndTheReport(t *testing.T)
 	p := r.mustPropose()
 	if p.Report.Definitions[TypeRadio] != 2 || !strings.Contains(string(p.Bytes), "activity.flight.edgetx v2") {
 		t.Fatalf("%v", p.Report.Definitions)
+	}
+}
+
+// livePlacementOf tells the record it holds a placement of another session, built
+// from the ids of files this session's folder does not have, on the same anchor.
+func (r *rig) holdsOtherSessionsPlacement(sessionAt string) string {
+	const id = "placement:fpv-analysis|activity.flight.betaflight|bblog:111111111111/1|fpv-analysis|activity.flight.edgetx|txlog:222222222222|throttle-fit"
+	other := `{"id":"` + id + `","session_at":"` + sessionAt + `","target":{"source":"fpv-analysis","type":"activity.flight.betaflight","id":"bblog:111111111111/1"},` +
+		`"reference":{"source":"fpv-analysis","type":"activity.flight.edgetx","id":"txlog:222222222222"},"method":"throttle-fit","status":"placed","offset_ms":1}`
+	r.record.entries = append(r.record.entries, anam.Entry{Type: TypePlacement, Source: Source, Status: "admitted", Payload: json.RawMessage(other)})
+	return id
+}
+
+func unplacedReasons(t *testing.T, p *Proposal) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, m := range find(t, p, TypePlacement) {
+		if m["status"] == "unplaced" {
+			out[m["id"].(string)], _ = m["reason"].(string)
+		}
+	}
+	return out
+}
+
+func factsOf(p *Proposal, typ string) (out []FactReport) {
+	for _, f := range p.Report.Facts {
+		if f.Type == typ {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func heldFor(p *Proposal, reason string) (out []Held) {
+	for _, h := range p.Report.Held {
+		if h.Reason == reason {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// A file that failed gave no result, and nothing was measured to say its
+// placements no longer stand. They are left as they are (not retired), the file
+// is held with its reason, the run is not ok, and nothing is written. Whether it
+// exits 3 or 1 follows whether a retry may help (review 3.3 B1).
+func TestAFailedFileIsHeldAndItsPlacementsAreNotRetired(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		file  int
+		retry bool
+	}{
+		"a blackbox file that did not decode": {1, false},
+		"a blackbox file, retryable":          {1, true},
+		"a radio log that did not parse":      {0, false},
+		"a clip whose motion is unreadable":   {2, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			first := r.mustPropose()
+			r.record.holds(first)
+			res := r.report.Results[c.file]
+			r.report.Results[c.file] = align.Result{Job: res.Job, File: res.File, SHA256: res.SHA256, Status: align.StatusFailed, Reason: "the decoder failed", RetryMayHelp: c.retry}
+			p, err := r.propose()
+			if !errors.Is(err, ErrIncomplete) || errors.Is(err, ErrRetryable) != c.retry || errors.Is(err, ErrNotAnswering) {
+				t.Fatalf("retry %v: %v", c.retry, err)
+			}
+			if p.Report.OK || p.Report.Error == "" || len(p.Bytes) != 0 {
+				t.Fatalf("ok %v, error %q, %d bytes", p.Report.OK, p.Report.Error, len(p.Bytes))
+			}
+			// Nothing is sent as unplaced, whichever file failed.
+			for _, f := range factsOf(p, TypePlacement) {
+				if f.Outcome != OutcomeUnchanged {
+					t.Errorf("a placement is %s: %+v", f.Outcome, f)
+				}
+			}
+			held := heldFor(p, ReasonFileFailed)
+			if len(held) != 1 || held[0].What != res.File || held[0].Detail != "the decoder failed" {
+				t.Fatalf("%+v", p.Report.Held)
+			}
+			if len(heldFor(p, ReasonEvidenceMissing)) != 0 {
+				t.Fatal("a failed file was called missing")
+			}
+			if len(p.Report.Files) != 1 || !strings.Contains(p.Report.Files[0].Outcome, "not written") {
+				t.Fatalf("%+v", p.Report.Files)
+			}
+		})
+	}
+}
+
+// A failed blackbox file leaves its live placement as it is, says so in the
+// report, and lists the fact whose synced time rests on it.
+func TestAFailedBlackboxFilesPlacementIsListedAsLeftAndItsFactAsStale(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	res := r.report.Results[1]
+	r.report.Results[1] = align.Result{Job: res.Job, File: res.File, SHA256: res.SHA256, Status: align.StatusFailed, Reason: "blackbox_decode failed"}
+	p, _ := r.propose()
+	left := heldFor(p, ReasonNotJudged)
+	if len(left) != 1 || !strings.Contains(left[0].What, "bblog:48f9da638566/1") {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+	if len(p.Report.StaleSynced) != 1 || p.Report.StaleSynced[0].ID != "bblog:48f9da638566/1" || p.Report.StaleSynced[0].Basis != "synced" ||
+		!strings.Contains(p.Report.StaleSynced[0].Why, ReasonFileFailed) {
+		t.Fatalf("%+v", p.Report.StaleSynced)
+	}
+}
+
+// A radio log that failed makes the pairing unknown, so a log with no partner
+// is not retired on that word.
+func TestAFailedRadioLogDoesNotRetireTheLogsItMayHavePaired(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.report.Results[0] = align.Result{Job: align.RadioJob, File: radioPath, SHA256: radioSHA, Status: align.StatusFailed, Reason: "cannot read"}
+	r.report.Results[1].Placements = nil
+	r.report.Results[1].Unplaced = []align.Unplaced{{Log: 1, Reason: "no radio log pairs"}}
+	p, err := r.propose()
+	if !errors.Is(err, ErrIncomplete) {
+		t.Fatal(err)
+	}
+	for _, f := range factsOf(p, TypePlacement) {
+		t.Errorf("a placement is in the report: %+v", f)
+	}
+	if len(heldFor(p, ReasonNotJudged)) != 1 {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+}
+
+// Two sessions on one date share the anchor. A placement of the other session is
+// not this folder's to retire, whatever its anchor says.
+func TestTwoSessionsOnOneDateDoNotRetireEachOthersPlacements(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	other := r.holdsOtherSessionsPlacement("2026-12-11T13:00:00Z")
+	// This session now places nothing, so it retires its own and only its own.
+	r.report.Results[1].Placements = nil
+	r.report.Results[1].Unplaced = []align.Unplaced{{Log: 1, Reason: "no radio log pairs"}}
+	p := r.mustPropose()
+	got := unplacedReasons(t, p)
+	if len(got) != 1 || got["placement:fpv-analysis|activity.flight.betaflight|bblog:48f9da638566/1|fpv-analysis|activity.flight.edgetx|txlog:50970f2cd972|throttle-fit"] != ReasonNoPartner {
+		t.Fatalf("%v", got)
+	}
+	if _, touched := got[other]; touched {
+		t.Fatal("the other session's placement was retired")
+	}
+	for _, h := range p.Report.Held {
+		if strings.Contains(h.What, "111111111111") {
+			t.Fatalf("the other session's placement was reported: %+v", h)
+		}
+	}
+}
+
+// A target that is gone from the folder while its radio log is still there is
+// evidence-missing, and only then.
+func TestATargetReallyGoneFromTheFolderIsRetiredAsEvidenceMissing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	if err := os.Remove(filepath.Join(r.root, filepath.FromSlash(boxPath))); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := session.ReadFolder(r.root, sessionName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.in.Folder = folder
+	r.report.Results = slices.DeleteFunc(r.report.Results, func(res align.Result) bool { return res.Job == align.BlackboxJob })
+	r.report.Results[1].ClipPlacements = nil
+	r.report.Results[1].Clip = &align.ClipSummary{Outcome: "unplaced", Reason: "no-pack-connected"}
+	p := r.mustPropose()
+	got := unplacedReasons(t, p)
+	if len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+	for _, reason := range got {
+		if reason != ReasonEvidenceMissing {
+			t.Fatalf("%v", got)
+		}
+	}
+	if !p.Report.OK {
+		t.Fatalf("a file that is gone is not a failure: %s", p.Report.Error)
+	}
+	// The unplaced clip's recording is stale too, for its own reason.
+	var why []string
+	for _, st := range p.Report.StaleSynced {
+		why = append(why, st.ID+": "+st.Why)
+	}
+	want := []string{"bblog:48f9da638566/1: its placement is retired as evidence-missing", "rec:0ca407426c1e: no-pack-connected"}
+	if !reflect.DeepEqual(why, want) {
+		t.Fatalf("%q", why)
+	}
+}
+
+// A log held by a bar is not proposed again, and the fact Anam holds for it keeps
+// its synced time: the report lists it (review 3.3 S6).
+func TestAFactWhosePlacementIsHeldIsListedAsStale(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.report.Results[1].Placements[0].Correlation = f64(0.5)
+	p := r.mustPropose()
+	if got := unplacedReasons(t, p); len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+	if len(p.Report.StaleSynced) != 1 || p.Report.StaleSynced[0].Type != TypeBlackbox || !strings.Contains(p.Report.StaleSynced[0].Why, ReasonBelowThreshold) {
+		t.Fatalf("%+v", p.Report.StaleSynced)
 	}
 }

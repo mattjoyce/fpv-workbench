@@ -53,10 +53,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	}
 	name = extract.SessionName(name)
 	fail := func(err error) (*Proposal, error) {
-		in := Input{Session: name, Version: opt.Version}
-		r := newReport(in)
-		r.Error = err.Error()
-		return &Proposal{Report: *r}, err
+		return &Proposal{Report: StoppedReport(opt.Version, name, err)}, err
 	}
 	out := opt.Out
 	if out == "" {
@@ -112,9 +109,7 @@ func targetError(err error) error {
 // proposeSession reads the folder and the cache, aligns, and proposes.
 func proposeSession(ctx context.Context, cfg config.Config, name string, rec Record, opt Options) (*Proposal, error) {
 	fail := func(err error) (*Proposal, error) {
-		r := newReport(Input{Session: name, Version: opt.Version})
-		r.Error = err.Error()
-		return &Proposal{Report: *r}, err
+		return &Proposal{Report: StoppedReport(opt.Version, name, err)}, err
 	}
 	folder, _, err := extract.ReadFolder(cfg.DataRoot, name, opt.Deadline)
 	if err != nil {

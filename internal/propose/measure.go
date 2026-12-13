@@ -289,3 +289,22 @@ func modelOf(file string) string {
 // idPrefix is the first twelve hex digits of a sha256, which every id on Anam
 // is built from.
 func idPrefix(sha string) string { return sha[:12] }
+
+// shaPrefix is idPrefix for a digest that may be absent or short, as an evidence
+// file outside the manifests is, and is empty then.
+func shaPrefix(sha string) string {
+	if len(sha) < 12 {
+		return ""
+	}
+	return sha[:12]
+}
+
+// idSHA is the digest prefix an id on Anam is built from: the twelve digits that
+// follow the type and a colon, as in "bblog:48f9da638566/1" or "txlog:50970f2cd972".
+func idSHA(id string) string {
+	_, rest, ok := strings.Cut(id, ":")
+	if !ok || len(rest) < 12 {
+		return ""
+	}
+	return rest[:12]
+}

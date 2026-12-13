@@ -46,6 +46,9 @@ var (
 	// not stand for the whole session. The files that did read are in the report,
 	// and nothing is written (exit 1, or 3 when a retry may help).
 	ErrIncomplete = errors.New("a file failed, so the proposal is not whole")
+	// ErrRetryable is joined to ErrIncomplete when a retry, or extract run again,
+	// may change the result: the failure is the machine's and not the file's (exit 3).
+	ErrRetryable = errors.New("a retry may help")
 	// ErrIO means the machine failed under the target folder: it is not there, or
 	// a write failed (exit 3).
 	ErrIO = errors.New("the target folder could not be used")
@@ -99,7 +102,7 @@ type Proposal struct {
 // with no facts writes nothing, since an empty file crashes the submitter.
 func (p *Proposal) Commit(w *writer.Writer) error {
 	if len(p.Bytes) == 0 {
-		p.Report.Files = nil
+		p.Report.Files = []FileReport{}
 		return nil
 	}
 	out, err := w.Write(p.Rel, p.Bytes)
@@ -140,6 +143,25 @@ type build struct {
 	state map[string]string
 	// radioID is the radio fact id of each radio log, by file.
 	radioID map[string]string
+	// folderSHA holds the id prefix (twelve hex digits) of every evidence file of
+	// this session's folder, which says whether a fact on Anam is this session's.
+	folderSHA map[string]bool
+	// failures are the files whose align or extract result failed, by file; their
+	// facts and placements on Anam are left as they are, and the run is not whole.
+	failures []failure
+	// failedSHA is the id prefix of each failed file.
+	failedSHA map[string]bool
+	// retired are the targets of the placements sent as unplaced, with the reason.
+	retired map[string]string
+	// radioFailed says a radio log could not be read, so the pairing of the blackbox
+	// logs is not known to be whole and no log is judged to have no partner.
+	radioFailed bool
+}
+
+// failure is a file that did not give a result.
+type failure struct {
+	kind, file, reason string
+	retry              bool
 }
 
 // Propose builds the proposal. It reads Anam first, since it needs the live
@@ -147,7 +169,8 @@ type build struct {
 // answer (review 3.3 A3 and Q7, Matt, 2026-12-13).
 func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
-		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{}}
+		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{},
+		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{}}
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
 	p.Report = *b.rep
@@ -176,7 +199,12 @@ func (b *build) run(ctx context.Context) error {
 	}
 	for _, ev := range in.Folder.Evidence() {
 		b.evidence[ev.Path] = ev
+		b.folderSHA[shaPrefix(ev.SHA256)] = true
 	}
+	for _, res := range in.Align.Results {
+		b.folderSHA[shaPrefix(res.SHA256)] = true
+	}
+	delete(b.folderSHA, "")
 	if m, ok := in.Folder.Metadata(); ok {
 		b.meta = m
 	}
@@ -206,10 +234,14 @@ func (b *build) run(ctx context.Context) error {
 	if err := b.retire(); err != nil {
 		return err
 	}
+	b.staleSynced()
 	if err := b.validate(); err != nil {
 		return err
 	}
-	return b.diff(ctx)
+	if err := b.diff(ctx); err != nil {
+		return err
+	}
+	return b.incomplete()
 }
 
 // checkAlign refuses to go on when align itself did not finish: a dependency that
@@ -315,13 +347,13 @@ func (b *build) radio(ctx context.Context) error {
 			continue
 		}
 		if res.Status != align.StatusOK {
-			b.hold("radio log", res.File, "not-read", res.Reason)
+			b.fail("radio log", res, res.Reason, res.RetryMayHelp)
 			continue
 		}
 		ev := b.evidence[res.File]
 		f, err := b.in.Traces.Read(ctx, ev)
 		if err != nil || len(f.Logs) != 1 {
-			b.hold("radio log", res.File, "not-read", fmt.Sprintf("its traces could not be read: %v", err))
+			b.fail("radio log", res, fmt.Sprintf("its traces could not be read: %v", err), true)
 			continue
 		}
 		lg := f.Logs[0]
@@ -351,6 +383,10 @@ func (b *build) blackbox(ctx context.Context) error {
 		if res.Job != align.BlackboxJob {
 			continue
 		}
+		if res.Status != align.StatusOK && !judged(res) {
+			b.fail("blackbox log", res, res.Reason, res.RetryMayHelp)
+			continue
+		}
 		for _, u := range res.Unplaced {
 			b.state[boxID(res.SHA256, u.Log)] = ReasonNoPartner
 			b.hold("blackbox log", fmt.Sprintf("%s log %d", res.File, u.Log), ReasonNoPartner, u.Reason)
@@ -372,6 +408,13 @@ func (b *build) blackbox(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// judged says align reached a verdict on the logs of a file, even when it says
+// that some could not be placed: that is a result, held with its reasons. A file
+// that failed with no verdict on any log gave no result at all.
+func judged(res align.Result) bool {
+	return len(res.Placements)+len(res.Duplicates)+len(res.Unplaced) > 0
 }
 
 func boxID(sha string, log int) string { return fmt.Sprintf("bblog:%s/%d", idPrefix(sha), log) }
@@ -457,8 +500,46 @@ func (b *build) hold(kind, what, reason, detail string) {
 	b.rep.Held = append(b.rep.Held, Held{Kind: kind, What: what, Reason: reason, Detail: detail})
 }
 
+// fail holds a file whose align or extract result failed, with its reason. What
+// Anam holds of that file is left as it is, since nothing was measured to say
+// otherwise, and the run is not whole.
+func (b *build) fail(kind string, res align.Result, reason string, retry bool) {
+	b.hold(kind, res.File, ReasonFileFailed, reason)
+	b.failures = append(b.failures, failure{kind: kind, file: res.File, reason: reason, retry: retry})
+	b.failedSHA[shaPrefix(res.SHA256)] = true
+	delete(b.failedSHA, "")
+	if kind == "radio log" {
+		b.radioFailed = true
+	}
+}
+
+// incomplete is the stop for a run in which a file failed. The report keeps what
+// the other files gave, the file is not written, and the error says whether a
+// retry may help (exit 3) or the file itself is the trouble (exit 1).
+func (b *build) incomplete() error {
+	if len(b.failures) == 0 {
+		return nil
+	}
+	retry := false
+	var names []string
+	for _, f := range b.failures {
+		retry = retry || f.retry
+		names = append(names, f.file)
+	}
+	for i := range b.rep.Files {
+		b.rep.Files[i].Outcome = "not written, the proposal is not whole"
+	}
+	err := fmt.Errorf("%w: %d of the session's files failed (%s), so their facts and placements on Anam are left as they are and nothing is written",
+		ErrIncomplete, len(names), strings.Join(names, ", "))
+	if retry {
+		err = fmt.Errorf("%w: %w", ErrRetryable, err)
+	}
+	return err
+}
+
 // render writes the file: a header of // lines and then one envelope a line,
-// each in canonical form, so that a line's SHA-256 is its predicted hash.
+// each in canonical form, so that a line's hash is the SHA-256 of its payload's
+// canonical form, which is the hash Anam keeps (the envelope's type is not in it).
 func (b *build) render() []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "// source: %s\n// workbench: %s\n// session: session:%s\n", Source, b.in.Version, b.in.Session)
