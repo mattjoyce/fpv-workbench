@@ -38,7 +38,7 @@ const ReportSchema = "workbench.extract/1"
 const (
 	DecodeJob = "blackbox-decode"
 	RadioJob  = "radio-parse"
-	radioVer  = "1"
+	radioVer  = "2"
 	// MotionJob measures a clip's camera motion, a sample for each pair of frames.
 	MotionJob = "camera-motion"
 )

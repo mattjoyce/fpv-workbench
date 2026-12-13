@@ -19,19 +19,29 @@ import (
 
 type spec struct {
 	src, name, unit string
+	decimals        int
 	label           bool
 }
 
 // The sensors and sticks kept. Link quality and power are the link sensors the
 // matcher and the quality indices read; CH1 to CH4 are the sticks in AETR order
 // as microsecond pulse widths, the form the legacy matcher compared with the
-// blackbox rcCommand.
+// blackbox rcCommand. Job version 2 added the signal to noise ratio, the
+// downlink signal and the battery sensors, and the sensor names of the header.
 var specs = []spec{
 	{src: "1RSS(dBm)", name: "rss1", unit: "dBm"},
 	{src: "RQly(%)", name: "rqly", unit: "%"},
 	{src: "TQly(%)", name: "tqly", unit: "%"},
 	{src: "TPWR(mW)", name: "tpwr", unit: "mW"},
 	{src: "FM", name: "fm", label: true},
+	// The link and battery sensors that the radio log fact (rung 3.3) summarises.
+	// One decimal is what the radio writes for the volts and amps, three are kept.
+	{src: "RSNR(dB)", name: "rsnr", unit: "dB"},
+	{src: "TRSS(dBm)", name: "trss", unit: "dBm"},
+	{src: "RxBt(V)", name: "rxbt", unit: "V", decimals: 3},
+	{src: "Curr(A)", name: "curr", unit: "A", decimals: 3},
+	{src: "Capa(mAh)", name: "capa", unit: "mAh"},
+	{src: "TxBat(V)", name: "txbat", unit: "V", decimals: 3},
 	{src: "CH1(us)", name: "stick_roll", unit: "us"},
 	{src: "CH2(us)", name: "stick_pitch", unit: "us"},
 	{src: "CH3(us)", name: "stick_throttle", unit: "us"},
@@ -76,6 +86,9 @@ type parser struct {
 	labels    map[string]int
 	bad       []int
 	skipped   int
+	// sensors are the header's column names with their units cut off, in the
+	// header's order: what the radio logged, as the log fact lists it.
+	sensors []string
 }
 
 func newParser(head []string) (*parser, error) {
@@ -89,6 +102,13 @@ func newParser(head []string) (*parser, error) {
 		return nil, ErrNotRadioLog
 	}
 	p := &parser{width: len(head), date: di, clk: ti, labels: map[string]int{}}
+	for _, h := range head {
+		h = strings.TrimSpace(strings.TrimPrefix(h, bom))
+		if h != "Date" && h != "Time" {
+			name, _, _ := strings.Cut(h, "(")
+			p.sensors = append(p.sensors, name)
+		}
+	}
 	p.cols = []traces.Column{{Name: "time_ms", Unit: "ms", Type: traces.I64}}
 	p.at = []int{-1}
 	for _, s := range specs {
@@ -97,7 +117,7 @@ func newParser(head []string) (*parser, error) {
 			p.missing = append(p.missing, s.src)
 			continue
 		}
-		p.cols = append(p.cols, traces.Column{Name: s.name, Unit: s.unit, Type: traces.I32})
+		p.cols = append(p.cols, traces.Column{Name: s.name, Unit: s.unit, Type: traces.I32, Decimals: s.decimals})
 		p.at = append(p.at, i)
 	}
 	p.bad = make([]int, len(p.cols))
@@ -146,7 +166,7 @@ func (p *parser) add(ci int, cell string) {
 		c.Data = append(c.Data, int64(n))
 		return
 	}
-	v, ok := integer(cell)
+	v, ok := integer(cell, c.Decimals)
 	if !ok {
 		v = traces.Missing
 		p.bad[ci]++
@@ -163,6 +183,7 @@ func (p *parser) log() (traces.Log, error) {
 	log.DurationUs = (t[len(t)-1] - t[0]) * 1000
 	log.Info["start"] = time.UnixMilli(t[0]).UTC().Format("2006-01-02T15:04:05.000")
 	log.Info["end"] = time.UnixMilli(t[len(t)-1]).UTC().Format("2006-01-02T15:04:05.000")
+	log.Info["sensors"] = strings.Join(p.sensors, ",")
 	if i := slices.IndexFunc(p.cols, func(c traces.Column) bool { return c.Name == "fm" }); i >= 0 {
 		modes := slices.Clone(p.cols[i].Strings)
 		slices.Sort(modes)
@@ -201,11 +222,16 @@ func wallClock(date, clock string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func integer(cell string) (int64, bool) {
-	if v, err := strconv.ParseInt(cell, 10, 32); err == nil {
-		return v, v != traces.Missing
+// integer reads a cell as a whole number of the column's unit, a thousandth for
+// three decimals, and rounds what has more digits.
+func integer(cell string, decimals int) (int64, bool) {
+	if decimals == 0 {
+		if v, err := strconv.ParseInt(cell, 10, 32); err == nil {
+			return v, v != traces.Missing
+		}
 	}
 	f, err := strconv.ParseFloat(cell, 64)
+	f *= math.Pow10(decimals)
 	if err != nil || math.IsNaN(f) || math.Abs(f) > math.MaxInt32 {
 		return 0, false
 	}

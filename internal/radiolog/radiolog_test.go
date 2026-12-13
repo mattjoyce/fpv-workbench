@@ -9,11 +9,11 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-const head = "Date,Time,1RSS(dBm),2RSS(dBm),RQly(%),TPWR(mW),TQly(%),FM,Rud,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us)\n"
+const head = "Date,Time,1RSS(dBm),2RSS(dBm),RQly(%),RSNR(dB),TPWR(mW),TRSS(dBm),TQly(%),RxBt(V),Curr(A),Capa(mAh),FM,Rud,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us),TxBat(V)\n"
 
-const body = `2026-01-02,10:00:00.100,-50,0,100,50,99,"AIR*",0,1500,1501,996,1500,2012
-2026-01-02,10:00:00.200,-51,0,98,50,97,"AIR",0,1500,1502,1200,1500,2012
-2026-01-02,10:00:00.300,-52,0,,100,96,"AIR!",0,1500,1503,1400,1500,2012
+const body = `2026-01-02,10:00:00.100,-50,0,100,12,50,-32,99,4.2,0.0,1,"AIR*",0,1500,1501,996,1500,2012,8.0
+2026-01-02,10:00:00.200,-51,0,98,11,50,-33,97,4.15,1.5,3,"AIR",0,1500,1502,1200,1500,2012,8.0
+2026-01-02,10:00:00.300,-52,0,,10,100,-34,96,4.1,16.9,9,"AIR!",0,1500,1503,1400,1500,2012,7.9
 `
 
 func col(t *testing.T, l traces.Log, name string) traces.Column {
