@@ -33,14 +33,10 @@ func NewPlan(n int) (*Plan, error) {
 		return nil, ErrNotPowerOfTwo
 	}
 	p := &Plan{n: n, rev: make([]int, n), root: make([]complex128, n/2)}
-	shift := bits.UintSize - bits.Len(uint(n-1))
-	if n == 1 {
-		shift = bits.UintSize
-	}
-	for i := range p.rev {
-		if n > 1 {
-			p.rev[i] = int(bits.Reverse(uint(i)) >> shift)
-		}
+	// The bit reversal of each index over log2(n) bits, built from the one below it
+	// with the low bit moved to the top.
+	for i := 1; i < n; i++ {
+		p.rev[i] = p.rev[i>>1]>>1 | (i&1)*(n>>1)
 	}
 	for k := range p.root {
 		s, c := math.Sincos(-2 * math.Pi * float64(k) / float64(n))
