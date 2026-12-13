@@ -40,7 +40,7 @@ Report rejected attempts in the proposal. If a previously placed match becomes
 unusable, or a better aligner places the log by another method, propose an
 `unplaced` version of the same identity with a stable reason code
 (`method-not-applicable`, `below-threshold`, `no-partner`, `evidence-missing`,
-`duplicate-of-another-log`, `low-confidence`, `method-not-sent`). The producer sends every identity it
+`duplicate-of-another-log`, `low-confidence`, `method-not-sent`, `not-measured`). The producer sends every identity it
 has sent, placed or unplaced, on every run, and retracts nothing. A rejected
 attempt with no prior usable match needs only the report, and a `first-row`
 placement, which assumes and does not measure, is never sent. (Rung 3.3 Q6, Matt, 2026-12-13.)
