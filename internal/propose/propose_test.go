@@ -1239,3 +1239,25 @@ func TestTheSameLabelGivesTheSameBlackboxLines(t *testing.T) {
 		t.Fatal("the lines differ")
 	}
 }
+
+// Two sessions on one date can hold the same radio log, which says nothing of
+// whose placement a blackbox log's is. The second session, with only the shared
+// radio log, retires nothing of the first (second round, item 2).
+func TestTwoSessionsThatShareARadioLogDoNotRetireEachOthersPlacements(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.record.holds(r.mustPropose())
+	r.in.Session = "2026-12-12-other-field"
+	r.report.Session = r.in.Session
+	r.report.Results = r.report.Results[:1] // the radio log, and no blackbox log or clip
+	p := r.mustPropose()
+	for _, f := range factsOf(p, TypePlacement) {
+		t.Errorf("a placement was sent: %+v", f)
+	}
+	if h := heldFor(p, ReasonNotJudged); len(h) != 0 {
+		t.Errorf("%+v", h)
+	}
+	if len(p.Report.StaleSynced) != 0 {
+		t.Errorf("%+v", p.Report.StaleSynced)
+	}
+}

@@ -187,13 +187,13 @@ type livePlacement struct {
 // method, or one that no longer clears a bar, is answered with a reason code
 // (review 3.3 H3, open question 6, Matt, 2026-12-13).
 //
-// A placement is this session's when its target or its reference is a file of
-// this session's folder, by the digest prefix in the id: two sessions on one date
-// share the anchor, and the anchor alone says nothing of whose placement it is.
-// A placement is retired only when this run judged its target, or when the target
-// is gone from the folder while its radio log is still there. A target whose file
-// failed, or that this run did not judge, is left as it is and reported (review
-// 3.3 B1).
+// A placement is this session's when its target is a file of this session's
+// folder, by the digest prefix in the id, or is gone from it, which the blackbox
+// fact Anam holds for the target says by the path of its file: two sessions on one
+// date share the anchor, and can share a radio log, so neither says whose
+// placement it is. A placement is retired only when this run judged its target, or
+// when the target is gone from the folder. A target whose file failed, or that
+// this run did not judge, is left as it is and reported (review 3.3 B1).
 func (b *build) retire() error {
 	type held struct {
 		id string
@@ -236,11 +236,14 @@ func (b *build) retire() error {
 // mine is false for a placement of another session. For one that is this
 // session's, an empty reason says it is left as it is.
 func (b *build) retirement(old livePlacement) (reason string, mine bool) {
-	inTarget, inRef := b.folderSHA[idSHA(old.Target.ID)], b.folderSHA[idSHA(old.Reference.ID)]
-	switch {
-	case !inTarget && !inRef:
-		return "", false
-	case !inTarget:
+	if !b.folderSHA[idSHA(old.Target.ID)] {
+		// The target is not in the folder. It is gone from this session's folder
+		// only if the fact Anam holds for it says it lay there: a radio log can be
+		// the same file in two sessions, so the reference says nothing of whose
+		// placement this is.
+		if !b.heldInThisFolder(old.Target.ID) {
+			return "", false
+		}
 		return ReasonEvidenceMissing, true
 	}
 	st := b.state[old.Target.ID]
@@ -251,6 +254,21 @@ func (b *build) retirement(old livePlacement) (reason string, mine bool) {
 		return ReasonMethodNA, true
 	}
 	return st, true
+}
+
+// heldInThisFolder says the blackbox fact Anam holds for the id names a file of
+// this session's folder.
+func (b *build) heldInThisFolder(id string) bool {
+	e, ok := b.live[TypeBlackbox+"\x00"+id]
+	if !ok {
+		return false
+	}
+	var p struct {
+		File struct {
+			Path string `json:"path"`
+		} `json:"file"`
+	}
+	return json.Unmarshal(e.Payload, &p) == nil && strings.HasPrefix(p.File.Path, "flights/"+b.in.Session+"/")
 }
 
 // staleSynced lists the evidence facts of this session that Anam holds with a
