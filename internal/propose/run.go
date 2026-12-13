@@ -78,6 +78,30 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrNotAnswering, err))
 	}
+	p, err := proposeSession(ctx, cfg, name, rec, opt)
+	if err != nil {
+		return p, err
+	}
+	if opt.DryRun {
+		for i := range p.Report.Files {
+			p.Report.Files[i].Outcome = "dry-run"
+		}
+		return p, nil
+	}
+	if err := p.Commit(w); err != nil {
+		p.Report.OK, p.Report.Error = false, err.Error()
+		return p, err
+	}
+	return p, nil
+}
+
+// proposeSession reads the folder and the cache, aligns, and proposes.
+func proposeSession(ctx context.Context, cfg config.Config, name string, rec Record, opt Options) (*Proposal, error) {
+	fail := func(err error) (*Proposal, error) {
+		r := newReport(Input{Session: name, Version: opt.Version})
+		r.Error = err.Error()
+		return &Proposal{Report: *r}, err
+	}
 	folder, _, err := extract.ReadFolder(cfg.DataRoot, name, opt.Deadline)
 	if err != nil {
 		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, session.ErrUnreadable) {
@@ -92,20 +116,8 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	defer func() { _ = tr.Close() }()
 	opt.Log.Info("aligning", "session", name)
 	report := align.RunReader(ctx, cfg, name, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline})
-	p, err := Propose(ctx, Input{Session: name, Version: opt.Version, Folder: folder, Align: report, Traces: tr, Record: rec,
+	return Propose(ctx, Input{Session: name, Version: opt.Version, Folder: folder, Align: report, Traces: tr, Record: rec,
 		Probe: FileProber{DataRoot: cfg.DataRoot, FFprobe: cfg.FFprobe, Timeout: cfg.JobTimeout}})
-	if err != nil {
-		return p, err
-	}
-	if opt.DryRun {
-		p.Report.Files = nil
-		return p, nil
-	}
-	if err := p.Commit(w); err != nil {
-		p.Report.OK, p.Report.Error = false, err.Error()
-		return p, err
-	}
-	return p, nil
 }
 
 // liveRecord is Anam as propose reads it: the client's definitions and the

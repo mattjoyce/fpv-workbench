@@ -89,31 +89,7 @@ func blackboxFacts(lg traces.Log, p *Blackbox) error {
 	for i := 0; i+1 < len(t); i++ {
 		dts[i] = float64(t[i+1]-t[i]) / 1e6
 	}
-	vbat, cur := series(lg, "vbat"), series(lg, "current")
-	if len(vbat) == len(t) && len(cur) == len(t) {
-		var below []float64
-		var prods []float64
-		for i := range t {
-			if vbat[i] < 3.3 {
-				below = append(below, dts[i])
-			}
-			// The product is rounded before it is summed, so that arm64 does not
-			// fuse the multiply and the add (review 3.3 B1).
-			prods = append(prods, float64(cur[i]*dts[i]))
-		}
-		lo, _, _ := extent(vbat)
-		_, curMax, _ := extent(cur)
-		b := BoxBattery{
-			VbatStartV: wire.Fixed(vbat[0], 2), VbatEndV: wire.Fixed(vbat[len(vbat)-1], 2), VbatMinV: wire.Fixed(lo, 2),
-			SecondsBelow33: sumOf(below, 1),
-			CurrentMeanA:   wire.Fixed(wire.Mean(cur), 2), CurrentMaxA: wire.Fixed(curMax, 2),
-			MahIntegrated: wire.Fixed(wire.Sum(prods)/3.6, 0),
-		}
-		if e := series(lg, "energy"); len(e) > 0 {
-			b.MahFC = wire.Fixed(e[len(e)-1], 0)
-		}
-		p.Battery = &b
-	}
+	p.Battery = battery(lg, t, dts)
 	if thr := series(lg, "rc_throttle"); len(thr) > 0 {
 		pct := make([]float64, len(thr))
 		for i, v := range thr {
@@ -134,6 +110,36 @@ func blackboxFacts(lg traces.Log, p *Blackbox) error {
 	}
 	p.FlightModes = armedModes(lg)
 	return nil
+}
+
+// battery is the pack as the log saw it, or nil when the log has no voltage or
+// current for every frame.
+func battery(lg traces.Log, t []int64, dts []float64) *BoxBattery {
+	vbat, cur := series(lg, "vbat"), series(lg, "current")
+	if len(vbat) != len(t) || len(cur) != len(t) {
+		return nil
+	}
+	var below, prods []float64
+	for i := range t {
+		if vbat[i] < 3.3 {
+			below = append(below, dts[i])
+		}
+		// The product is rounded before it is summed, so that arm64 does not
+		// fuse the multiply and the add (review 3.3 B1).
+		prods = append(prods, float64(cur[i]*dts[i]))
+	}
+	lo, _, _ := extent(vbat)
+	_, curMax, _ := extent(cur)
+	b := BoxBattery{
+		VbatStartV: wire.Fixed(vbat[0], 2), VbatEndV: wire.Fixed(vbat[len(vbat)-1], 2), VbatMinV: wire.Fixed(lo, 2),
+		SecondsBelow33: sumOf(below, 1),
+		CurrentMeanA:   wire.Fixed(wire.Mean(cur), 2), CurrentMaxA: wire.Fixed(curMax, 2),
+		MahIntegrated: wire.Fixed(wire.Sum(prods)/3.6, 0),
+	}
+	if e := series(lg, "energy"); len(e) > 0 {
+		b.MahFC = wire.Fixed(e[len(e)-1], 0)
+	}
+	return &b
 }
 
 // motion is the largest gyro reading and the largest acceleration, in g.
@@ -211,42 +217,7 @@ func radioFacts(lg traces.Log, p *Radio) error {
 			p.Sensors = append(p.Sensors, name)
 		}
 	}
-	first := func(xs []float64) wire.Num {
-		if len(xs) == 0 {
-			return wire.Num{}
-		}
-		return wire.Exact(xs[0])
-	}
-	last := func(xs []float64) wire.Num {
-		if len(xs) == 0 {
-			return wire.Num{}
-		}
-		return wire.Exact(xs[len(xs)-1])
-	}
-	lo := func(xs []float64) wire.Num { v, _, ok := extent(xs); return exactIf(v, ok) }
-	hi := func(xs []float64) wire.Num { _, v, ok := extent(xs); return exactIf(v, ok) }
-	mean := func(xs []float64) wire.Num {
-		if len(xs) == 0 {
-			return wire.Num{}
-		}
-		return wire.Fixed(wire.Mean(xs), 1)
-	}
-	rss, rq, rxbt := series(lg, "rss1"), series(lg, "rqly"), series(lg, "rxbt")
-	link := RadioLink{
-		RSSI1MinDbm: lo(rss), RSSI1MeanDbm: mean(rss), LinkQualityMinPct: lo(rq), LinkQualityMeanPct: mean(rq),
-		SNRMinDB: lo(series(lg, "rsnr")), TxPowerMaxMw: hi(series(lg, "tpwr")),
-		DownlinkRSSIMinDbm: lo(series(lg, "trss")), DownlinkQualityMinP: lo(series(lg, "tqly")),
-	}
-	if link != (RadioLink{}) {
-		p.Link = &link
-	}
-	bat := RadioBattery{
-		RxBattStartV: first(rxbt), RxBattMinV: lo(rxbt), RxBattEndV: last(rxbt), CurrentMaxA: hi(series(lg, "curr")),
-		CapacityMah: hi(series(lg, "capa")), TxBattV: first(series(lg, "txbat")),
-	}
-	if bat != (RadioBattery{}) {
-		p.Battery = &bat
-	}
+	p.Link, p.Battery = radioLink(lg), radioBattery(lg)
 	if fm, ok := lg.Column("fm"); ok {
 		for _, s := range fm.Strings {
 			if s != "" {
@@ -256,6 +227,50 @@ func radioFacts(lg traces.Log, p *Radio) error {
 		slices.Sort(p.FlightModes)
 	}
 	return nil
+}
+
+func lo(xs []float64) wire.Num { v, _, ok := extent(xs); return exactIf(v, ok) }
+func hi(xs []float64) wire.Num { _, v, ok := extent(xs); return exactIf(v, ok) }
+
+func mean1(xs []float64) wire.Num {
+	if len(xs) == 0 {
+		return wire.Num{}
+	}
+	return wire.Fixed(wire.Mean(xs), 1)
+}
+
+// radioLink summarises the link sensors, as anam_measure.py did: the least and
+// the mean of what the radio heard, and the largest power it sent at.
+func radioLink(lg traces.Log) *RadioLink {
+	rss, rq := series(lg, "rss1"), series(lg, "rqly")
+	link := RadioLink{
+		RSSI1MinDbm: lo(rss), RSSI1MeanDbm: mean1(rss), LinkQualityMinPct: lo(rq), LinkQualityMeanPct: mean1(rq),
+		SNRMinDB: lo(series(lg, "rsnr")), TxPowerMaxMw: hi(series(lg, "tpwr")),
+		DownlinkRSSIMinDbm: lo(series(lg, "trss")), DownlinkQualityMinP: lo(series(lg, "tqly")),
+	}
+	if link == (RadioLink{}) {
+		return nil
+	}
+	return &link
+}
+
+// radioBattery summarises the receiver's battery: where it began and ended, its
+// least and the current and capacity it reached.
+func radioBattery(lg traces.Log) *RadioBattery {
+	rxbt := series(lg, "rxbt")
+	var start, end wire.Num
+	if len(rxbt) > 0 {
+		start, end = wire.Exact(rxbt[0]), wire.Exact(rxbt[len(rxbt)-1])
+	}
+	var tx wire.Num
+	if v := series(lg, "txbat"); len(v) > 0 {
+		tx = wire.Exact(v[0])
+	}
+	bat := RadioBattery{RxBattStartV: start, RxBattMinV: lo(rxbt), RxBattEndV: end, CurrentMaxA: hi(series(lg, "curr")), CapacityMah: hi(series(lg, "capa")), TxBattV: tx}
+	if bat == (RadioBattery{}) {
+		return nil
+	}
+	return &bat
 }
 
 func exactIf(x float64, ok bool) wire.Num {

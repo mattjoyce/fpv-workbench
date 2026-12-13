@@ -67,7 +67,7 @@ func TestRoundIsPythonsAndMathRoundIsNot(t *testing.T) {
 		want  float64
 	}{{2.675, 2, 2.67}, {4.35, 1, 4.3}, {0.125, 2, 0.12}, {0.5, 0, 0}, {2.5, 0, 2}}
 	differ := 0
-	scaleBy := func(n int) float64 { return math.Pow10(n) }
+	scaleBy := math.Pow10
 	for _, c := range cases {
 		if got := Round(c.x, c.scale); got != c.want {
 			t.Errorf("Round(%v, %d) = %v, want %v", c.x, c.scale, got, c.want)

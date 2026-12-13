@@ -35,6 +35,13 @@ go run ./cmd/workbench doctor
 go run ./cmd/workbench status 2026-12-12-peace-park --json
 ```
 
+Rung 3.3 adds `propose`. It writes the session's measured facts, the blackbox, radio log and recording facts and the placements of the blackbox logs, as a facts file in the envelope `anam_submit.py` takes, and reports what each line would do to Anam: new, supersede (with the fields that change) or unchanged, predicted from Anam's own hash rule. It needs Anam, validates every payload against the live definition, and posts nothing. While the questions of the review of rung 3.3 are open, write to a scratch folder with `--out`.
+
+```bash
+go run ./cmd/workbench propose 2026-12-12-peace-park --out /tmp/proposals > report.json
+go run ./cmd/workbench propose 2026-12-12-peace-park --dry-run
+```
+
 ## Local quality gate
 
 Use the patched Go toolchain named in `go.mod`, or a newer patched release. Clone [go-quality](https://github.com/mattjoyce/go-quality) at `~/Projects/go-quality`. In each new workbench clone run `git config core.hooksPath .githooks`. The hook runs the same gate as CI before each push.
