@@ -203,6 +203,35 @@ func Propose(ctx context.Context, in Input) (*Proposal, error) {
 }
 
 func (b *build) run(ctx context.Context) error {
+	if err := b.prepare(ctx); err != nil {
+		return err
+	}
+	if err := b.radio(ctx); err != nil {
+		return err
+	}
+	if err := b.blackbox(ctx); err != nil {
+		return err
+	}
+	if err := b.recordings(ctx); err != nil {
+		return err
+	}
+	if err := b.retire(); err != nil {
+		return err
+	}
+	b.staleSynced()
+	b.carriedReport()
+	if err := b.validate(); err != nil {
+		return err
+	}
+	if err := b.diff(ctx); err != nil {
+		return err
+	}
+	return b.incomplete()
+}
+
+// prepare checks the session's name and the align report, reads the folder, the
+// live definitions and the facts Anam holds, and settles the times.
+func (b *build) prepare(ctx context.Context) error {
 	in := b.in
 	if len(in.Session) < 11 {
 		return fmt.Errorf("%w: %q does not begin with a date", ErrUsage, in.Session)
@@ -246,27 +275,7 @@ func (b *build) run(ctx context.Context) error {
 			b.live[e.Type+"\x00"+p.ID] = e
 		}
 	}
-	if err := b.radio(ctx); err != nil {
-		return err
-	}
-	if err := b.blackbox(ctx); err != nil {
-		return err
-	}
-	if err := b.recordings(ctx); err != nil {
-		return err
-	}
-	if err := b.retire(); err != nil {
-		return err
-	}
-	b.staleSynced()
-	b.carriedReport()
-	if err := b.validate(); err != nil {
-		return err
-	}
-	if err := b.diff(ctx); err != nil {
-		return err
-	}
-	return b.incomplete()
+	return nil
 }
 
 // checkAlign refuses to go on when align itself did not finish: a dependency that
