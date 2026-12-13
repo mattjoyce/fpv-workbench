@@ -202,6 +202,10 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 					wrongBest, wrongName = f.Correlation, fmt.Sprintf("%s with %s", name, path.Base(f.File))
 				}
 				wrongMargin = math.Max(wrongMargin, f.margin())
+				// The margin bar is guarded too: no wrong pair may be within 0.05 of both bars.
+				if f.Correlation > minFitCorr-0.05 && f.margin() > minFitMargin-0.05 {
+					t.Errorf("a wrong pair is within 0.05 of both bars: %s with %s, %.3f over %.3f", name, path.Base(f.File), f.Correlation, f.margin())
+				}
 			}
 		}
 		t.Logf("%d wrong pairs and %d right ones, the logs under %.0f s not tried", wrongN, trueN, minLogS)
@@ -211,7 +215,7 @@ func TestClipParityWithThe1212ByEyeStarts(t *testing.T) {
 			t.Fatalf("too few pairs to say anything: %d wrong, %d right", wrongN, trueN)
 		}
 		// The bar must stay clear of the wrong fits by a margin, and not touch them.
-		if wrongBest > minFitCorr-0.05 || (wrongBest > minFitCorr-0.15 && wrongMargin > minFitMargin-0.05) {
+		if wrongBest > minFitCorr-0.05 {
 			t.Errorf("a wrong pair correlates at %.3f (%s), within 0.05 of the %.2f bar", wrongBest, wrongName, minFitCorr)
 		}
 	})

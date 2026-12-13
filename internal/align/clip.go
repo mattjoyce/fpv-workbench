@@ -88,8 +88,8 @@ type ClipPlacement struct {
 	// OffsetMs is the clip's first frame less the log's first frame, in
 	// milliseconds, as a signed integer: the offset analysis.placement carries. It
 	// is the offset at the start of the clip, at the clip's own clock rate (see
-	// ClipRate), and it is what the picture shows, so it includes the time the
-	// camera and the link take to deliver a picture.
+	// ClipRate), and it is what the picture shows. Anything the camera and the link
+	// delay a picture by is in it, and this method cannot tell it from the fit.
 	OffsetMs int64 `json:"offset_ms"`
 	// UncertaintyMs bounds OffsetMs in whole milliseconds, rounded up, by the
 	// method's own reckoning: the largest of one frame, three standard deviations
@@ -125,7 +125,7 @@ type ClipPlacement struct {
 	RunnerUpCorrelation *float64 `json:"runner_up_correlation,omitempty"`
 	ResidualPx          float64  `json:"residual_px"`
 	// ClipRate is how many seconds of the log pass for each second of the clip's
-	// own clock: 1.001001 for a recorder that stamps NTSC frames as 60 a second, and
+	// own clock: 1.001 for a recorder that stamps NTSC frames as 60 a second, and
 	// 1 for a true clock. It is a model of the clip, chosen for the clip as a whole,
 	// and ClipRateBasis says how.
 	ClipRate      float64 `json:"clip_rate"`
@@ -494,7 +494,7 @@ func (in input) clipPlacement(c clipInput, l clipBox, f clipFit, rate float64, b
 	if rate != RateTrue {
 		p.Notes = append(p.Notes, fmt.Sprintf("the clip's clock runs a thousandth slow against the log's (rate %.6f), as a recorder that stamps NTSC frames as 60 a second does, and the offset is at the clip's start", rate))
 	}
-	p.Notes = append(p.Notes, "the offset is what the picture shows, and the camera and the link delay the picture, so the on-screen display's own clock may differ from it by the delay")
+	p.Notes = append(p.Notes, "the offset is the clip's start against the log's first frame, which is about 160 ms after the arm; a reader that anchors on the OSD timer must take the arm from the log's sync beep")
 	return p
 }
 
