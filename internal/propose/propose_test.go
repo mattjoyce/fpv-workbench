@@ -15,6 +15,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
@@ -163,11 +164,18 @@ const decoderLabel = "blackbox-tools 49e18ca"
 
 func (fakeTraces) DecoderLabel(context.Context) (string, error) { return decoderLabel, nil }
 
-// unlabelled is a decoder that is not built from a checkout.
+// unlabelled is a decoder that git says is not built from a checkout.
 type unlabelled struct{ fakeTraces }
 
 func (unlabelled) DecoderLabel(context.Context) (string, error) {
-	return "", errors.New("it is not in a git checkout")
+	return "", fmt.Errorf("%w: git says it is in another repository", blackbox.ErrNotCheckout)
+}
+
+// gitDown is a machine where git could not be asked.
+type gitDown struct{ fakeTraces }
+
+func (gitDown) DecoderLabel(context.Context) (string, error) {
+	return "", fmt.Errorf("%w: git stopped: context deadline exceeded", blackbox.ErrGitUnavailable)
 }
 
 // fakeProbe is a recording's container. created is its creation_time tag.
@@ -1124,6 +1132,21 @@ func TestAStartInsideTheHeldWindowKeepsTheHeldTime(t *testing.T) {
 	}
 }
 
+// A new window within 20 per cent of the held one, tighter or wider, is the same
+// statement known again (third round, S3).
+func TestANewWindowWithinTheMarginEitherWayKeepsTheHeldTime(t *testing.T) {
+	t.Parallel()
+	for _, unc := range []int64{41, 45, 55, 59} {
+		r := newRig(t)
+		r.record.holds(r.mustPropose())
+		r.report.Results[2].ClipPlacements[0].StartMs += 10
+		r.report.Results[2].ClipPlacements[0].ChainUncertaintyMs = i64(unc)
+		if p := r.mustPropose(); counts(p, TypeRecording) != (Counts{Unchanged: 1}) {
+			t.Errorf("an uncertainty of %d ms against 50: %+v", unc, counts(p, TypeRecording))
+		}
+	}
+}
+
 // Each of the four conditions is needed: the start inside the held window, the
 // held time inside the new window, a new uncertainty no smaller than the held one,
 // and exactly the same log (bblog:X/1 is not bblog:X/10).
@@ -1131,9 +1154,13 @@ func TestTheHeldTimeIsKeptOnlyWhenAllFourConditionsHold(t *testing.T) {
 	t.Parallel()
 	edits := map[string]func(*rig){
 		"the start is outside the held window": func(r *rig) { r.report.Results[2].ClipPlacements[0].StartMs += 80 },
-		"the new window is tighter": func(r *rig) {
+		"the new window is much tighter": func(r *rig) {
 			r.report.Results[2].ClipPlacements[0].StartMs += 10
-			r.report.Results[2].ClipPlacements[0].ChainUncertaintyMs = i64(45)
+			r.report.Results[2].ClipPlacements[0].ChainUncertaintyMs = i64(30)
+		},
+		"the new window is much wider": func(r *rig) {
+			r.report.Results[2].ClipPlacements[0].StartMs += 10
+			r.report.Results[2].ClipPlacements[0].ChainUncertaintyMs = i64(65)
 		},
 		"the held time is outside the new window": func(r *rig) {
 			// Held at 28.333, as a window that is not centred on it.
@@ -1169,24 +1196,39 @@ func TestTheHeldTimeIsKeptOnlyWhenAllFourConditionsHold(t *testing.T) {
 	}
 }
 
-// A clip placed on another log than the one its held time rests on is a new
-// statement, and the held reference is preferred while it still counts.
-func TestTheHeldReferenceIsPreferredWhileItStillClearsTheBars(t *testing.T) {
+// The log the held time rests on is preferred while its uncertainty is within 20
+// per cent of the best placement's, and is given up for a placement that is much
+// better (third round, S3).
+func TestTheHeldReferenceIsPreferredOnlyWhileItIsNearTheBest(t *testing.T) {
 	t.Parallel()
+	for name, c := range map[string]struct {
+		chainOnLog2 int64
+		wantLog     string
+	}{
+		"log 2 is a little better (50 against 45)": {45, "bblog:48f9da638566/1,"},
+		"log 2 is just inside the margin":          {42, "bblog:48f9da638566/1,"},
+		"log 2 is much better (50 against 30)":     {30, "bblog:48f9da638566/2,"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.secondLog()
+			r.record.holds(r.mustPropose()) // rests on log 1, the only placement
+			r.report.Results[2].ClipPlacements = append(r.report.Results[2].ClipPlacements, r.clipOnLog2(c.chainOnLog2))
+			p := r.mustPropose()
+			rec := find(t, p, TypeRecording)[0]
+			if note := rec["timing"].(map[string]any)["note"].(string); !strings.Contains(note, c.wantLog) {
+				t.Fatal(note)
+			}
+		})
+	}
+	// With the held reference no longer clearing the bars, the other one is taken.
 	r := newRig(t)
 	r.secondLog()
-	first := r.mustPropose() // rests on log 1, the only placement
-	r.record.holds(first)
-	// A tighter placement on log 2 appears, and log 1's still clears the bars.
-	r.report.Results[2].ClipPlacements = append(r.report.Results[2].ClipPlacements, r.clipOnLog2(30))
-	p := r.mustPropose()
-	if c := counts(p, TypeRecording); c != (Counts{Unchanged: 1}) {
-		t.Fatalf("%+v", c)
-	}
-	// With the held reference gone from the bars, the other one is taken.
+	r.record.holds(r.mustPropose())
+	r.report.Results[2].ClipPlacements = append(r.report.Results[2].ClipPlacements, r.clipOnLog2(45))
 	r.report.Results[2].ClipPlacements[0].Correlation = 0.2
-	p = r.mustPropose()
-	rec := find(t, p, TypeRecording)[0]
+	rec := find(t, r.mustPropose(), TypeRecording)[0]
 	if note := rec["timing"].(map[string]any)["note"].(string); !strings.Contains(note, "bblog:48f9da638566/2,") {
 		t.Fatal(note)
 	}
@@ -1281,9 +1323,9 @@ func TestTheDeviceTimestampIsTheContainersCreationTimeSpelledOneWay(t *testing.T
 }
 
 // What the workbench cannot measure is carried from the fact Anam holds and
-// listed as carried, so that nothing is removed: the goggles, the device's
-// timestamp when the container has none, and the cell count of a log whose
-// header the cache did not keep (review 3.3 S5).
+// listed as carried, so that nothing is removed: the goggles and the device's
+// timestamp when the container has none (review 3.3 S5). The cell count is not
+// carried: a log with no header values leaves it out and lists it (third round, S4).
 func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -1302,8 +1344,15 @@ func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T
 	if rec["device"] != "item:cobra-x-v4" || rec["device_timestamp"] != "2018-06-05T15:07:04" {
 		t.Fatalf("%v", rec)
 	}
-	if bb["battery"].(map[string]any)["cells"] != float64(2) || bb["decoder"].(map[string]any)["version"] != decoderLabel {
+	if _, has := bb["battery"].(map[string]any)["cells"]; has || bb["decoder"].(map[string]any)["version"] != decoderLabel {
 		t.Fatalf("%v", bb)
+	}
+	listed := false
+	for _, a := range p.Report.Assumptions {
+		listed = listed || strings.Contains(a, "battery.cells is left out of 1 blackbox facts (bblog:48f9da638566/1)")
+	}
+	if !listed {
+		t.Fatalf("%v", p.Report.Assumptions)
 	}
 	got := map[string][]string{}
 	for _, c := range p.Report.Carried {
@@ -1315,7 +1364,6 @@ func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T
 	want := map[string][]string{
 		TypeRecording + " device":           {"rec:0ca407426c1e"},
 		TypeRecording + " device_timestamp": {"rec:0ca407426c1e"},
-		TypeBlackbox + " battery/cells":     {"bblog:48f9da638566/1"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v", got)
@@ -1324,7 +1372,7 @@ func TestWhatCannotBeMeasuredIsCarriedFromTheFactAnamHoldsAndListed(t *testing.T
 	// no longer has: no field of the carried three is among the changes.
 	for _, f := range p.Report.Facts {
 		for _, ch := range f.Changes {
-			if ch.Kind == "removed" && (ch.Path == "/device" || ch.Path == "/device_timestamp" || ch.Path == "/battery/cells" || ch.Path == "/decoder/version") {
+			if ch.Kind == "removed" && (ch.Path == "/device" || ch.Path == "/device_timestamp" || ch.Path == "/decoder/version") {
 				t.Errorf("%s: %+v", f.ID, ch)
 			}
 		}
@@ -1367,78 +1415,83 @@ func TestAPlacementWithNoCorrelationSaysSoPlainly(t *testing.T) {
 	}
 }
 
-// A cell count is stated only when exactly one count puts the starting voltage
-// between the cell limits of the header (second round, item 7).
-func TestTheCellCountIsStatedOnlyWhenOneCountFits(t *testing.T) {
+// The cell count is Betaflight's rule: the least n from one to eight with the
+// starting voltage no more than n times the greatest cell voltage (third round,
+// S4). The header's values are in hundredths of a volt.
+func TestTheCellCountFollowsBetaflightsRule(t *testing.T) {
 	t.Parallel()
-	info := func(ref string) traces.Log {
-		return traces.Log{Info: map[string]string{"vbat_ref": ref, "vbat_cell_voltage": "330,360,440"}}
+	info := func(ref, limits string) traces.Log {
+		return traces.Log{Info: map[string]string{"vbat_ref": ref, "vbat_cell_voltage": limits}}
 	}
-	for ref, want := range map[string]int64{"421": 1, "381": 1, "440": 1, "781": 2, "880": 2, "1250": 3} {
-		if got, ok := cellCount(info(ref)); !ok || got != want {
-			t.Errorf("%s gave %d, %v", ref, got, ok)
+	for name, c := range map[string]struct {
+		ref, limits string
+		want        int64
+	}{
+		"a 1S pack as 12-12 flew":        {"421", "330,360,440", 1},
+		"a flat 1S pack":                 {"381", "330,360,440", 1},
+		"exactly the cell limit":         {"440", "330,360,440", 1},
+		"one hundredth over the limit":   {"441", "330,360,440", 2},
+		"a full 4S pack at 4.40":         {"1680", "330,360,440", 4},
+		"a full 4S pack at 4.30":         {"1680", "330,360,430", 4},
+		"a 6S pack":                      {"2520", "330,360,440", 6},
+		"eight cells at the most":        {"3520", "330,360,440", 8},
+		"a very low voltage is one cell": {"250", "330,360,440", 1},
+	} {
+		if got, ok := cellCount(info(c.ref, c.limits)); !ok || got != c.want {
+			t.Errorf("%s: %d, %v, want %d", name, got, ok, c.want)
 		}
 	}
-	// Two counts fit 1320 (3 at 440 and 4 at 330), and none fits 5000 or 250.
-	for _, ref := range []string{"1320", "5000", "250"} {
-		if got, ok := cellCount(info(ref)); ok {
-			t.Errorf("%s gave %d", ref, got)
-		}
-	}
-	for _, l := range []map[string]string{{}, {"vbat_ref": "421"}, {"vbat_ref": "x", "vbat_cell_voltage": "330,360,440"}, {"vbat_ref": "421", "vbat_cell_voltage": "330,360,0"}} {
-		if _, ok := cellCount(traces.Log{Info: l}); ok {
-			t.Errorf("%v gave a count", l)
+	// More than eight cells could hold, and a header that does not say.
+	for _, l := range []traces.Log{info("3521", "330,360,440"), {Info: map[string]string{}}, {Info: map[string]string{"vbat_ref": "421"}},
+		info("x", "330,360,440"), info("421", "330,360,0"), info("421", "330,360"), info("0", "330,360,440")} {
+		if got, ok := cellCount(l); ok {
+			t.Errorf("%v gave %d", l.Info, got)
 		}
 	}
 }
 
-// A log whose header is ambiguous leaves the count out and says so, unless the
-// count Anam holds is one the header allows.
-func TestAnAmbiguousCellCountIsLeftOutAndListedUnlessAnamsAgrees(t *testing.T) {
+// A log whose header does not give the cell count leaves the field out and lists
+// it, whatever Anam holds: a count is not carried.
+func TestACellCountThatTheHeaderDoesNotGiveIsLeftOutAndListed(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct {
-		held      string
-		wantCells any
-		listed    bool
-	}{
-		"nothing held":                  {"", nil, true},
-		"held agrees with a count":      {`"battery":{"cells":4}`, float64(4), false},
-		"held is not one the data fits": {`"battery":{"cells":1}`, nil, true},
+	for name, edit := range map[string]func(*traces.Log){
+		"no voltages in the cache": func(l *traces.Log) { delete(l.Info, "vbat_ref") },
+		"more than eight cells":    func(l *traces.Log) { l.Info["vbat_ref"] = "4000" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			box := syntheticBox()
-			box.Logs[0].Info["vbat_ref"] = "1320"
+			edit(&box.Logs[0])
 			r.tr[boxPath] = box
-			if c.held != "" {
-				r.record.entries = append(r.record.entries, anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y",
-					Payload: json.RawMessage(`{"id":"bblog:48f9da638566/1",` + c.held + `}`)})
-			}
+			r.record.entries = append(r.record.entries, anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y",
+				Payload: json.RawMessage(`{"id":"bblog:48f9da638566/1","battery":{"cells":1}}`)})
 			p := r.mustPropose()
-			bat, _ := find(t, p, TypeBlackbox)[0]["battery"].(map[string]any)
-			if bat["cells"] != c.wantCells {
+			if bat := find(t, p, TypeBlackbox)[0]["battery"].(map[string]any); bat["cells"] != nil {
 				t.Fatalf("%v", bat)
 			}
 			listed := false
 			for _, a := range p.Report.Assumptions {
 				listed = listed || strings.Contains(a, "battery.cells is left out of 1 blackbox facts")
 			}
-			if listed != c.listed {
+			if !listed {
 				t.Fatalf("%v", p.Report.Assumptions)
+			}
+			for _, c := range p.Report.Carried {
+				if c.Field == "battery/cells" {
+					t.Fatal("a cell count was carried")
+				}
 			}
 		})
 	}
 }
 
-// A decoder with no label leaves decoder.version out, takes nothing from the fact
-// Anam holds, and says so in the report (second round, item 1).
+// A decoder that git says is not from a checkout, with no label named, leaves
+// decoder.version out and says so, when Anam holds none for what the run proposes.
 func TestADecoderWithNoLabelLeavesTheVersionOutAndSaysSo(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.in.Traces = unlabelled{r.tr}
-	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y", Payload: json.RawMessage(
-		`{"id":"bblog:48f9da638566/1","decoder":{"tool":"blackbox_decode","version":"blackbox-tools 49e18ca"}}`)})
 	p := r.mustPropose()
 	dec := find(t, p, TypeBlackbox)[0]["decoder"].(map[string]any)
 	if _, has := dec["version"]; has || dec["tool"] != "blackbox_decode" {
@@ -1447,9 +1500,37 @@ func TestADecoderWithNoLabelLeavesTheVersionOutAndSaysSo(t *testing.T) {
 	if len(p.Report.Assumptions) != 2 || !strings.Contains(p.Report.Assumptions[1], "decoder.version") || !strings.Contains(p.Report.Assumptions[1], "blackbox_decode_label") {
 		t.Fatalf("%v", p.Report.Assumptions)
 	}
-	for _, c := range p.Report.Carried {
-		if c.Field == "decoder/version" {
-			t.Fatal("the version was carried")
+}
+
+// With no label, a run that would take decoder.version from a fact Anam holds it
+// for stops, writes nothing, and asks for blackbox_decode_label (exit 2): the field
+// is not removed for want of a name (third round, S1).
+func TestNoLabelAndAHeldVersionStopsAndAsksForTheLabel(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Traces = unlabelled{r.tr}
+	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeBlackbox, Source: Source, Status: "admitted", ContentHash: "sha256:y", Payload: json.RawMessage(
+		`{"id":"bblog:48f9da638566/1","decoder":{"tool":"blackbox_decode","version":"blackbox-tools 49e18ca"}}`)})
+	p, err := r.propose()
+	if !errors.Is(err, ErrUsage) || len(p.Bytes) != 0 || p.Report.OK || !strings.Contains(err.Error(), "blackbox_decode_label") || !strings.Contains(err.Error(), "bblog:48f9da638566/1") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A git that could not be asked is the machine's: nothing is written, the stop is
+// a dependency that is not answering (exit 3), and the version is not left out
+// of every fact in silence (third round, S1).
+func TestAGitThatCouldNotBeAskedStopsTheRunAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.in.Traces = gitDown{r.tr}
+	p, err := r.propose()
+	if !errors.Is(err, ErrNotAnswering) || !errors.Is(err, blackbox.ErrGitUnavailable) || len(p.Bytes) != 0 || p.Report.OK || p.Report.Error == "" {
+		t.Fatalf("%v", err)
+	}
+	for _, a := range p.Report.Assumptions {
+		if strings.Contains(a, "decoder.version") {
+			t.Fatal("the version was left out in silence")
 		}
 	}
 }

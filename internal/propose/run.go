@@ -43,9 +43,11 @@ type Options struct {
 
 // Run does the whole command: it reads the folder, the cache and Anam, aligns,
 // proposes and writes. It always returns a proposal whose report says what
-// happened, and an error that says which kind of stop it was (ErrNotAnswering,
-// ErrNeedsExtract, ErrInvalid), or nil. Nothing is written unless the proposal
-// is whole: Anam not answering is an error before any file is made.
+// happened, and an error that says which kind of stop it was (ErrUsage,
+// ErrNotAnswering, ErrNeedsExtract, ErrInvalid, ErrIncomplete, ErrIO), or nil. An
+// error writes nothing, except ErrPartial: a blackbox log or a clip that failed
+// with no retry to help leaves the rest of the session written, and the error is
+// still returned. Anam not answering is an error before any file is made.
 func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Proposal, error) {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -122,14 +124,14 @@ func sessionFolderExists(dataRoot, name string, deadline time.Duration) error {
 	return fmt.Errorf("%w: %w", ErrNotAnswering, err)
 }
 
-// checkName judges a session's name before anything is read: it is a folder name
-// that begins with a date.
+// checkName judges a session's name before anything is read. A session name is
+// YYYY-MM-DD, a dash and a name, such as 2026-12-12-peace-park, with no slash.
 func checkName(name string) error {
 	if len(name) < 11 || strings.ContainsAny(name, "/\\") {
-		return fmt.Errorf("%w: %q is not a session folder name that begins with a date", ErrUsage, name)
+		return fmt.Errorf("%w: %q is not a session name, which is a date and a name as in 2026-12-12-peace-park", ErrUsage, name)
 	}
 	if _, err := time.Parse("2006-01-02", name[:10]); err != nil || name[10] != '-' {
-		return fmt.Errorf("%w: %q is not a session folder name that begins with a date", ErrUsage, name)
+		return fmt.Errorf("%w: %q is not a session name, which is a date and a name as in 2026-12-12-peace-park", ErrUsage, name)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ func (b *build) recordings(ctx context.Context) error {
 		case "":
 		case ReasonReferenceNotPlaced:
 			b.state[recID] = reason
-			b.hold("recording", res.File, reason, "every log that places the clip within the bars is held or retired in this run, so the clip has no time that rests on a placed log")
+			b.hold("recording", res.File, reason, "every log that places the clip within the bars is held, retired, failed or not placed in this run, so the clip has no time that rests on a placed log")
 			continue
 		default:
 			b.state[recID] = ReasonBelowThreshold
@@ -102,10 +103,11 @@ func (b *build) heldRecording(id string) (at string, t Timing, ref string, ok bo
 // keepHeldTime leaves the time Anam holds for the recording as it is when the new
 // placement is the same statement known again: it rests on exactly the same log,
 // the new start lies inside the window the held one states, the held time lies
-// inside the new window, and the new uncertainty is no smaller than the held one.
-// The picture's fit comes out a few milliseconds apart on another machine, and a
-// start inside a window that is no wider than the new one is not a different
-// time. A tighter new window is better knowledge, and is sent (review 3.3 S2).
+// inside the new window, and the new uncertainty is within the bar's margin of the
+// held one, either way. The picture's fit comes out a few milliseconds apart on
+// another machine, and a start inside the window, with about the same window, is
+// not a different time. A window that is much tighter is better knowledge and one
+// that is much wider is worse, and either is sent (review 3.3 S2).
 func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID string) {
 	at, held, heldRef, ok := b.heldRecording(rec.ID)
 	if !ok || heldRef != refID || best.ChainUncertaintyMs == nil {
@@ -120,8 +122,10 @@ func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID str
 	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
 		return
 	}
-	unc := time.Duration(*best.ChainUncertaintyMs) * time.Millisecond
-	if start.Before(lo) || start.After(hi) || heldAt.Before(start.Add(-unc)) || heldAt.After(start.Add(unc)) || unc < hi.Sub(lo)/2 {
+	unc, heldUnc := time.Duration(*best.ChainUncertaintyMs)*time.Millisecond, hi.Sub(lo)/2
+	margin := Bars[best.Method].HeldMargin
+	if start.Before(lo) || start.After(hi) || heldAt.Before(start.Add(-unc)) || heldAt.After(start.Add(unc)) ||
+		heldUnc <= 0 || math.Abs(float64(unc-heldUnc)) > margin*float64(heldUnc) {
 		return
 	}
 	rec.At, rec.Timing = at, held
@@ -146,7 +150,7 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPla
 		reason, detail := judgeClip(cp)
 		if reason == "" && !strings.HasPrefix(b.state[refID], "placed:") {
 			blocked = true
-			reason, detail = ReasonReferenceNotPlaced, "the log it is placed on is not placed in this run"
+			reason, detail = ReasonReferenceNotPlaced, "the log it is placed on is not placed in this run (it may be held, retired or failed)"
 			if st := b.state[refID]; st != "" {
 				detail += " (" + st + ")"
 			}
@@ -168,18 +172,19 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPla
 		return align.ClipPlacement{}, ReasonBelowThreshold
 	}
 	slices.SortStableFunc(counting, func(a, c align.ClipPlacement) int {
-		return cmp.Or(
-			cmp.Compare(boolRank(boxID(c.ReferenceSHA256, c.ReferenceLog) == heldRef), boolRank(boxID(a.ReferenceSHA256, a.ReferenceLog) == heldRef)),
-			cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
+		return cmp.Or(cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
 	})
-	return counting[0], ""
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
+	// The log the held time rests on is kept while its uncertainty is within the
+	// margin of the best one's, so that a placement is not given up for a gain that
+	// is no more than the fit's own noise.
+	best := counting[0]
+	for _, cp := range counting[1:] {
+		if boxID(cp.ReferenceSHA256, cp.ReferenceLog) == heldRef &&
+			float64(*cp.ChainUncertaintyMs) <= float64(*best.ChainUncertaintyMs)*(1+Bars[cp.Method].PreferMargin) {
+			return cp, ""
+		}
 	}
-	return 0
+	return best, ""
 }
 
 // fromContainer fills the recording from what ffprobe said of it. The device the

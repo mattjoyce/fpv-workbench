@@ -21,6 +21,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
@@ -45,8 +46,9 @@ var (
 	// builds, or a number has no spelling. The proposal stops (exit 1).
 	ErrInvalid = errors.New("a payload does not satisfy the live definition")
 	// ErrIncomplete means align or extract failed on a file, so the proposal does
-	// not stand for the whole session. The files that did read are in the report,
-	// and nothing is written (exit 1, or 3 when a retry may help).
+	// not stand for the whole session. The files that did read are in the report.
+	// Nothing is written, except when ErrPartial is joined to it (exit 1, or 3 when
+	// a retry may help).
 	ErrIncomplete = errors.New("a file failed, so the proposal is not whole")
 	// ErrPartial is joined to ErrIncomplete when the file that failed is a blackbox
 	// log or a clip, no retry would help, and the rest of the session is proposed
@@ -174,9 +176,10 @@ type build struct {
 	// carryWhy says why each carried field is not measured.
 	carryWhy map[[2]string]string
 	// decoder is the decoder's label, read once for the blackbox facts, and
-	// decoderRead says it was.
+	// decoderRead says it was, and noLabel why there is none.
 	decoder     string
 	decoderRead bool
+	noLabel     error
 	// retired are the targets of the placements sent as unplaced, with the reason.
 	retired map[string]string
 	// radioFailed says a radio log could not be read, so the pairing of the blackbox
@@ -479,34 +482,14 @@ func (b *build) carry(typ, field, id, why string) {
 	b.carryWhy[k] = why
 }
 
-// carryBlackbox settles the cell count of a log whose header did not say it
-// exactly. Anam's held value is carried when the header does not contradict it:
-// the header was not kept, or the held count is one of the counts the voltage
-// allows. Otherwise the field is left out, and the report says so, since a count
-// that is guessed is worse than none.
-func (b *build) carryBlackbox(f *Blackbox, lg traces.Log) {
+// leaveOutCells records that a blackbox fact has no cell count, for the report:
+// the field is left out, and nothing is guessed or carried for it.
+func (b *build) leaveOutCells(f Blackbox, lg traces.Log) {
 	if f.Battery != nil && !f.Battery.Cells.IsZero() {
 		return
 	}
-	candidates, have := cellCandidates(lg)
-	var held struct {
-		Battery struct {
-			Cells *int64 `json:"cells"`
-		} `json:"battery"`
-	}
-	if old, ok := b.live[TypeBlackbox+"\x00"+f.ID]; ok {
-		_ = json.Unmarshal(old.Payload, &held)
-	}
-	if c := held.Battery.Cells; c != nil && (!have || slices.Contains(candidates, *c)) {
-		if f.Battery == nil {
-			f.Battery = &BoxBattery{}
-		}
-		f.Battery.Cells = wire.Int(*c)
-		b.carry(TypeBlackbox, "battery/cells", f.ID, "the log's header does not give the cell count exactly, and the count Anam holds is one the header allows")
-		return
-	}
-	why := "the starting voltage does not say how many cells, since more than one count or none puts it between the cell limits of the header"
-	if !have {
+	why := "the voltage at the start is more than eight cells could hold at the header's greatest cell voltage"
+	if _, ok := lg.Info["vbat_ref"]; !ok {
 		why = "the cache holds no cell voltages of the log's header"
 	}
 	b.noCells[why] = append(b.noCells[why], f.ID)
@@ -521,20 +504,49 @@ func (b *build) noCellsReport() {
 	}
 }
 
-// readDecoderLabel reads the decoder's label once. A decoder with no label leaves
-// the field out, and the report says so. A cancelled context stops the run.
+// readDecoderLabel reads the decoder's label once. A git that could not be asked
+// stops the run before anything is written, and so does a cancelled context: those
+// are the machine's, and a retry may help (exit 3). A decoder that git says is not
+// from a checkout has no label, which leaves decoder.version out, unless Anam
+// holds a version for a fact that this run proposes, which is a stop that asks for
+// blackbox_decode_label (exit 2): see checkLabel.
 func (b *build) readDecoderLabel(ctx context.Context) error {
 	if b.decoderRead {
 		return nil
 	}
 	label, err := b.in.Traces.DecoderLabel(ctx)
-	if err != nil && ctx.Err() != nil {
+	switch {
+	case err == nil:
+	case errors.Is(err, blackbox.ErrNotCheckout):
+		b.noLabel = err
+		b.rep.Assumptions = append(b.rep.Assumptions,
+			fmt.Sprintf("The blackbox facts leave out decoder.version, since %v. Set blackbox_decode_label in the machine config to name the decoder.", err))
+	default:
 		return fmt.Errorf("%w: the decoder's label: %w", ErrNotAnswering, err)
 	}
 	b.decoderRead, b.decoder = true, label
-	if err != nil {
-		b.rep.Assumptions = append(b.rep.Assumptions,
-			fmt.Sprintf("The blackbox facts leave out decoder.version, since the decoder has no label (%v). Set blackbox_decode_label in the machine config to name it.", err))
+	return nil
+}
+
+// checkLabel stops a run that would take decoder.version away from a fact Anam
+// holds it for: the decoder has no label, and a field that is there is not left
+// out for want of a name.
+func (b *build) checkLabel(f Blackbox) error {
+	if b.noLabel == nil {
+		return nil
+	}
+	old, ok := b.live[TypeBlackbox+"\x00"+f.ID]
+	if !ok {
+		return nil
+	}
+	var held struct {
+		Decoder struct {
+			Version string `json:"version"`
+		} `json:"decoder"`
+	}
+	if json.Unmarshal(old.Payload, &held) == nil && held.Decoder.Version != "" {
+		return fmt.Errorf("%w: Anam holds decoder.version %q for %s and this run would remove it, since %v; set blackbox_decode_label in the machine config to name the decoder",
+			ErrUsage, held.Decoder.Version, f.ID, b.noLabel)
 	}
 	return nil
 }
@@ -568,7 +580,10 @@ func (b *build) boxLog(res align.Result, f traces.File, pl align.Placement) erro
 		b.hold("blackbox log", what, "not-measured", err.Error())
 		return nil
 	}
-	b.carryBlackbox(&fact, f.Logs[i])
+	if err := b.checkLabel(fact); err != nil {
+		return err
+	}
+	b.leaveOutCells(fact, f.Logs[i])
 	b.state[id] = "placed:" + pl.Method
 	b.ids[id] = true
 	if err := b.add(TypeBlackbox, id, fact); err != nil {

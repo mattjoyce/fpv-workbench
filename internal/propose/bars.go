@@ -23,6 +23,13 @@ type Bar struct {
 	// RequireUncertainty says that an unknown one is not sent.
 	MaxUncertaintyMs   int64
 	RequireUncertainty bool
+	// HeldMargin is how far, as a fraction, a recording's new uncertainty may be
+	// from the one Anam holds, either way, for the held time to stand. PreferMargin
+	// is how much wider than the best placement's the uncertainty of the log the held
+	// time rests on may be, for that log still to be preferred. Both are zero for a
+	// method that places no clip. Like the ceilings they are set on 12-12 and
+	// provisional.
+	HeldMargin, PreferMargin float64
 }
 
 // Bars is the table, by method. A method that is not in it is never sent, and
@@ -33,7 +40,7 @@ var Bars = map[string]Bar{
 	align.MethodThrottle:    {MinCorrelation: 0.95, MaxResidual: 60},
 	align.MethodPackPowerOn: {MaxResidual: 60, MaxUncertaintyMs: 50, RequireUncertainty: true},
 	align.MethodSticks:      {MinCorrelation: 0.98, MaxResidual: 60},
-	align.MethodGyroMotion:  {MinCorrelation: 0.85, MaxResidual: 0.4, MaxUncertaintyMs: 100, RequireUncertainty: true},
+	align.MethodGyroMotion:  {MinCorrelation: 0.85, MaxResidual: 0.4, MaxUncertaintyMs: 100, RequireUncertainty: true, HeldMargin: 0.2, PreferMargin: 0.2},
 }
 
 // The reason codes of a placement that is not sent, and of an unplaced one.

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/mattjoyce/ashlar"
 	"github.com/mattjoyce/ashlar/schema"
@@ -299,6 +300,9 @@ func (c *Config) set(key, value string) error {
 	case "blackbox_decode":
 		c.BlackboxDecode = value
 	case "blackbox_decode_label":
+		if err := validDecoderLabel(value); err != nil {
+			return fmt.Errorf("blackbox_decode_label: %w", err)
+		}
 		c.BlackboxDecodeLabel = value
 	case "ffmpeg":
 		c.FFmpeg = value
@@ -320,6 +324,20 @@ func (c *Config) set(key, value string) error {
 			return errors.New("worker_restarts must be a nonnegative count")
 		}
 		c.WorkerRestarts = n
+	}
+	return nil
+}
+
+// validDecoderLabel judges the label a blackbox fact names its decoder by: printable
+// text of at most 64 bytes, since it goes into every blackbox fact. Empty is no label.
+func validDecoderLabel(label string) error {
+	if len(label) > 64 {
+		return fmt.Errorf("at most 64 bytes, and this is %d", len(label))
+	}
+	for _, r := range label {
+		if !unicode.IsPrint(r) {
+			return errors.New("printable text only")
+		}
 	}
 	return nil
 }

@@ -119,37 +119,28 @@ func blackboxFacts(lg traces.Log, p *Blackbox, decoderLabel string) error {
 	return nil
 }
 
-// cellCandidates are the cell counts, from one to eight, that put the pack's
-// voltage when the log began between the least and the greatest cell voltage of
-// the log's header: each cell then sits within the range the pack is configured
-// for. The header's values are in hundredths of a volt. have says the header gave
-// both, and it is false for a log the cache holds from before the decode job kept
-// them.
-func cellCandidates(lg traces.Log) (counts []int64, have bool) {
+// cellCount is the number of cells by Betaflight's own rule: the pack's voltage when
+// the log began, `vbatref`, is no more than the cells times the greatest cell
+// voltage the configuration allows, `vbatmaxcellvoltage`, which is the third of the
+// header's `vbatcellvoltage`, and the count is the least such number from one to
+// eight. Both are in hundredths of a volt. ok is false when the header does not
+// give them, as it does not for a log the cache holds from before the decode job
+// kept them, and when the voltage is more than eight cells could hold. This is the
+// workbench's own call, for Matt to overrule.
+func cellCount(lg traces.Log) (n int64, ok bool) {
 	ref, err := strconv.Atoi(lg.Info["vbat_ref"])
 	parts := strings.Split(lg.Info["vbat_cell_voltage"], ",")
 	if err != nil || ref <= 0 || len(parts) != 3 {
-		return nil, false
+		return 0, false
 	}
-	least, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-	most, err2 := strconv.Atoi(strings.TrimSpace(parts[2]))
-	if err1 != nil || err2 != nil || least <= 0 || most < least {
-		return nil, false
+	most, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+	if err != nil || most <= 0 {
+		return 0, false
 	}
 	for n := 1; n <= 8; n++ {
-		if least*n <= ref && ref <= most*n {
-			counts = append(counts, int64(n))
+		if ref <= n*most {
+			return int64(n), true
 		}
-	}
-	return counts, true
-}
-
-// cellCount is the number of cells when the header says it exactly: one count and
-// no other puts the starting voltage between the cell limits. A pack at a voltage
-// two counts would both explain, or none would, has no count stated.
-func cellCount(lg traces.Log) (int64, bool) {
-	if counts, have := cellCandidates(lg); have && len(counts) == 1 {
-		return counts[0], true
 	}
 	return 0, false
 }

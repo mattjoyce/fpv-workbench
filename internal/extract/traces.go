@@ -216,24 +216,30 @@ func (t *Traces) ffmpeg(ctx context.Context) (string, error) {
 }
 
 // DecoderLabel is what a blackbox fact names its decoder by: the label the
-// machine config gives, or "blackbox-tools <short revision>" read once from the
-// git checkout that holds the binary. It is stable across builds and machines,
-// and is not the build stamp the cache key carries.
+// machine config gives, or "blackbox-tools <short revision>" read from the git
+// checkout that holds the binary. It is stable across builds and machines, and is
+// not the build stamp the cache key carries. A decoder that is not from a checkout
+// is blackbox.ErrNotCheckout, which is the answer and is kept. A git that could not
+// be asked, blackbox.ErrGitUnavailable, is not kept: a later call asks again. The
+// lock is not held while git runs.
 func (t *Traces) DecoderLabel(ctx context.Context) (string, error) {
 	if t.cfg.BlackboxDecodeLabel != "" {
 		return t.cfg.BlackboxDecodeLabel, nil
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.labelDone {
-		return t.label, t.labelErr
+	done, label, err := t.labelDone, t.label, t.labelErr
+	t.mu.Unlock()
+	if done {
+		return label, err
 	}
-	label, err := blackbox.Label(ctx, t.cfg.BlackboxDecode)
-	if err != nil && ctx.Err() != nil {
-		return "", err // cancelled, not answered: a later call may still succeed
+	label, err = blackbox.Label(ctx, t.cfg.BlackboxDecode)
+	if err != nil && !errors.Is(err, blackbox.ErrNotCheckout) {
+		return "", err
 	}
+	t.mu.Lock()
 	t.label, t.labelErr, t.labelDone = label, err, true
-	return t.label, t.labelErr
+	t.mu.Unlock()
+	return label, err
 }
 
 // tool resolves the decoder version, once it has answered.

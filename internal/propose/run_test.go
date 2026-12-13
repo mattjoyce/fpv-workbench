@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
@@ -30,7 +31,12 @@ func TestABadNameOrAMissingSessionIsAUsageErrorBeforeAnythingIsRead(t *testing.T
 	data := t.TempDir()
 	cfg := config.Config{DataRoot: data, AnamURL: "http://127.0.0.1:1"}
 	for _, name := range []string{"tomorrow", "2026-13-45-x", "2026-01-02", "../2026-01-02-x", "2026-01-02-site"} {
-		if _, err := Run(t.Context(), cfg, name, Options{Version: "test", DryRun: true}); !errors.Is(err, ErrUsage) {
+		_, err := Run(t.Context(), cfg, name, Options{Version: "test", DryRun: true})
+		if !errors.Is(err, ErrUsage) {
+			t.Errorf("%s: %v", name, err)
+		}
+		// A bad name says what a name looks like.
+		if name != "2026-01-02-site" && !strings.Contains(err.Error(), "2026-12-12-peace-park") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
