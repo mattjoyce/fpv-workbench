@@ -1,0 +1,427 @@
+package propose
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/align"
+	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/wire"
+)
+
+const parity = "2026-12-12-peace-park"
+
+// machineConfig loads the machine config and skips unless the session is in its
+// data root and the tools answer. These tests read the data root, the cache and
+// Anam's own, and write only to a folder of their own: no test writes under the
+// data root, and none posts anything.
+func machineConfig(t *testing.T) config.Config {
+	t.Helper()
+	path := os.Getenv("FPV_WORKBENCH_CONFIG")
+	if path == "" {
+		path = "../../config.yaml"
+	}
+	cfg, err := config.Load(path, nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("no machine config")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan error, 1)
+	go func() { _, err := os.Stat(filepath.Join(cfg.DataRoot, "flights", parity)); ready <- err }()
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Skipf("session unavailable: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Skip("data root not answering")
+	}
+	for _, tool := range []string{cfg.FFprobe, cfg.FFmpeg} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s: %v", tool, err)
+		}
+	}
+	return cfg
+}
+
+// legacy reads the facts anam_measure.py wrote for 12-12, as the oracle.
+func legacy(t *testing.T) []anam.Entry {
+	t.Helper()
+	f, err := os.Open("testdata/analysis-2026-12-12.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var out []anam.Entry
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		s := strings.TrimSpace(sc.Text())
+		if s == "" || strings.HasPrefix(s, "//") {
+			continue
+		}
+		var env struct {
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(s), &env); err != nil {
+			t.Fatal(err)
+		}
+		h, err := wire.Hash(env.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, anam.Entry{Type: env.Type, Source: Source, Status: "admitted", ContentHash: h, Payload: env.Payload})
+	}
+	if len(out) != 47 {
+		t.Fatalf("%d legacy facts, want 47", len(out))
+	}
+	return out
+}
+
+// proposeLive runs the whole pipeline on the real session, against a record that
+// holds the legacy facts, and returns what it would send.
+func proposeLive(t *testing.T, cfg config.Config, meta *session.Metadata) *Proposal {
+	t.Helper()
+	folder, _, err := extract.ReadFolder(cfg.DataRoot, parity, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := extract.OpenTraces(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	report := align.RunReader(t.Context(), cfg, parity, tr, align.Options{Version: "test"})
+	for _, res := range report.Results {
+		if res.Status == align.StatusSkipped {
+			t.Skipf("%s is not extracted in this machine's cache: run `workbench extract %s` first", res.File, parity)
+		}
+	}
+	rec := newRecord(t)
+	rec.entries = legacy(t)
+	p, err := Propose(t.Context(), Input{Session: parity, Version: "test", Folder: folder, Align: report, Traces: tr, Record: rec, Meta: meta,
+		Probe: FileProber{DataRoot: cfg.DataRoot, FFprobe: cfg.FFprobe, Timeout: 5 * time.Minute}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The facts of 12-12, proposed by the workbench and compared with what
+// anam_measure.py wrote, field by field. Every difference must be one of the
+// listed kinds, and the listing is the test: a field that differs and is not
+// here fails.
+//
+// With no session file, and so no judgement, the radio logs are unchanged but
+// for the two notes, and every blackbox log and recording is superseded.
+func TestParityWithTheLegacyFactsOf1212ListsEveryDifferentField(t *testing.T) {
+	cfg := machineConfig(t)
+	p := proposeLive(t, cfg, nil)
+	c := p.Report.Summary
+	if c[TypeRadio] != (Counts{Supersede: 2, Unchanged: 20}) || c[TypeBlackbox] != (Counts{Supersede: 20}) ||
+		c[TypeRecording] != (Counts{Supersede: 5}) || c[TypePlacement] != (Counts{New: 20}) {
+		t.Fatalf("%+v", c)
+	}
+	// The fields that differ, by type, and how many facts each is on.
+	type diff struct{ typ, path, kind string }
+	got := map[diff]int{}
+	var atDeltas []int64
+	var recDeltas []int64
+	for _, f := range p.Report.Facts {
+		for _, ch := range f.Changes {
+			got[diff{f.Type, ch.Path, ch.Kind}]++
+			if ch.Path == "/at" && ch.DeltaMs != nil {
+				if f.Type == TypeBlackbox {
+					atDeltas = append(atDeltas, *ch.DeltaMs)
+				} else {
+					recDeltas = append(recDeltas, *ch.DeltaMs)
+				}
+			}
+		}
+	}
+	want := map[diff]int{
+		// No session file: the two radio notes are not known.
+		{TypeRadio, "/note", "removed"}: 2,
+		// The blackbox facts: the time is spelled to the millisecond and six start
+		// a little later; the window and the note are new; the decoder's label and
+		// the cell count are not measured by the workbench.
+		{TypeBlackbox, "/timing/earliest", "added"}: 20, {TypeBlackbox, "/timing/latest", "added"}: 20, {TypeBlackbox, "/timing/note", "text"}: 20,
+		{TypeBlackbox, "/decoder/version", "removed"}: 20, {TypeBlackbox, "/battery/cells", "removed"}: 20,
+		// The recordings: placed by the picture and not by the OSD timer read by eye,
+		// the device and the notes are judgement and the goggles are not measured.
+		{TypeRecording, "/timing/earliest", "added"}: 5, {TypeRecording, "/timing/latest", "added"}: 5, {TypeRecording, "/timing/note", "text"}: 5,
+		{TypeRecording, "/device", "removed"}: 5, {TypeRecording, "/note", "removed"}: 5,
+	}
+	// Every time is spelled to the millisecond, so every blackbox and recording
+	// time differs as text, and whether it is another instant is the kind.
+	atFacts := map[string]int{}
+	for k, n := range got {
+		if k.path == "/at" {
+			atFacts[k.typ] += n
+			if k.kind != "time" && k.kind != "spelling" {
+				t.Errorf("%+v", k)
+			}
+			continue
+		}
+		if want[k] != n {
+			t.Errorf("%+v on %d facts, expected %d", k, n, want[k])
+		}
+	}
+	if atFacts[TypeBlackbox] != 20 || atFacts[TypeRecording] != 5 || atFacts[TypeRadio] != 0 {
+		t.Errorf("the time differs on %v", atFacts)
+	}
+	for k, n := range want {
+		if got[k] != n {
+			t.Errorf("%+v on %d facts, expected %d", k, got[k], n)
+		}
+	}
+	// The blackbox starts agree with the matcher's to its own 10 ms cut and
+	// no more, and the clips start 0.1 to 0.3 s earlier than the by-eye OSD reading.
+	sort.Slice(atDeltas, func(i, j int) bool { return atDeltas[i] < atDeltas[j] })
+	sort.Slice(recDeltas, func(i, j int) bool { return recDeltas[i] < recDeltas[j] })
+	t.Logf("blackbox start moved by %v ms (the legacy matcher cut to 10 ms); recordings moved by %v ms", atDeltas, recDeltas)
+	for _, d := range atDeltas {
+		if d < -20 || d > 20 {
+			t.Errorf("a blackbox start moved by %d ms", d)
+		}
+	}
+	if len(atDeltas) != 6 {
+		t.Errorf("%d blackbox starts moved, the review counted 6 pack-power-on logs", len(atDeltas))
+	}
+	if len(recDeltas) != 5 {
+		t.Errorf("%d recordings moved", len(recDeltas))
+	}
+	for _, d := range recDeltas {
+		if d > -100 || d < -300 {
+			t.Errorf("a recording moved by %d ms, where 3.2 found 128 to 273 ms earlier", d)
+		}
+	}
+}
+
+// With the judgement the session file would hold, the 22 radio logs are 22 no-ops,
+// which is the proof that the number spelling and the rounding are Python's, and
+// the recordings differ only in what is measured.
+func TestWithTheJudgementTheRadioLogsAreAllNoOps(t *testing.T) {
+	cfg := machineConfig(t)
+	meta := &session.Metadata{Version: 1, RadioUTCOffset: "+11:00", Judgement: map[string]session.Judgement{}}
+	for _, e := range legacy(t) {
+		var p struct {
+			ID, Note string
+		}
+		_ = json.Unmarshal(e.Payload, &p)
+		if p.Note != "" {
+			meta.Judgement[p.ID] = session.Judgement{Note: p.Note}
+		}
+	}
+	if len(meta.Judgement) != 7 {
+		t.Fatalf("%d notes on the legacy facts, the review counted 7", len(meta.Judgement))
+	}
+	p := proposeLive(t, cfg, meta)
+	if c := p.Report.Summary[TypeRadio]; c != (Counts{Unchanged: 22}) {
+		for _, f := range p.Report.Facts {
+			if f.Type == TypeRadio && f.Outcome != OutcomeUnchanged {
+				t.Logf("%s %+v", f.ID, f.Changes)
+			}
+		}
+		t.Fatalf("radio logs: %+v", c)
+	}
+	for _, f := range p.Report.Facts {
+		if f.Type != TypeRecording {
+			continue
+		}
+		for _, ch := range f.Changes {
+			if ch.Path == "/note" {
+				t.Errorf("a recording's note differs: %+v", ch)
+			}
+		}
+	}
+}
+
+// The ceilings of the bars sit well above what 12-12 shows, and nothing of 12-12
+// is held back but the clip with no flight.
+func TestTheBarsAreReadAgainOn1212(t *testing.T) {
+	cfg := machineConfig(t)
+	p := proposeLive(t, cfg, nil)
+	if len(p.Report.Held) != 1 || p.Report.Held[0].Reason != "no-pack-connected" {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+	tr, err := extract.OpenTraces(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr.Close() }()
+	report := align.RunReader(t.Context(), cfg, parity, tr, align.Options{Version: "test"})
+	worst := map[string]struct{ corr, resid, unc float64 }{}
+	for _, res := range report.Results {
+		for _, pl := range res.Placements {
+			w := worst[pl.Method]
+			resid := pl.ResidualUs
+			if pl.Method != align.MethodThrottle {
+				resid = pl.SticksResidualUs
+			}
+			if resid != nil {
+				w.resid = math.Max(w.resid, *resid)
+			}
+			if pl.UncertaintyMs != nil {
+				w.unc = math.Max(w.unc, float64(*pl.UncertaintyMs))
+			}
+			worst[pl.Method] = w
+		}
+		for _, cp := range res.ClipPlacements {
+			w := worst[cp.Method]
+			w.resid = math.Max(w.resid, cp.ResidualPx)
+			if cp.ChainUncertaintyMs != nil {
+				w.unc = math.Max(w.unc, float64(*cp.ChainUncertaintyMs))
+			}
+			worst[cp.Method] = w
+		}
+	}
+	for method, w := range worst {
+		bar := Bars[method]
+		t.Logf("%-16s worst residual %7.3f of %6.1f, worst uncertainty %5.0f of %3d ms", method, w.resid, bar.MaxResidual, w.unc, bar.MaxUncertaintyMs)
+		if bar.MaxResidual > 0 && bar.MaxResidual < 1.2*w.resid {
+			t.Errorf("%s: the residual ceiling %.1f is under 1.2 times the worst 12-12 value %.3f", method, bar.MaxResidual, w.resid)
+		}
+		if bar.MaxUncertaintyMs > 0 && float64(bar.MaxUncertaintyMs) < 1.2*w.unc {
+			t.Errorf("%s: the uncertainty ceiling %d is under 1.2 times the worst 12-12 value %.0f", method, bar.MaxUncertaintyMs, w.unc)
+		}
+	}
+}
+
+// Two runs give byte-identical files, here from a second run of the whole
+// pipeline, which reads the cache, the data root and ffprobe again.
+func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
+	cfg := machineConfig(t)
+	a, b := proposeLive(t, cfg, nil), proposeLive(t, cfg, nil)
+	if len(a.Bytes) == 0 || string(a.Bytes) != string(b.Bytes) {
+		t.Fatal("the two runs differ")
+	}
+	if n := len(lines(a)); n != 67 {
+		t.Fatalf("%d lines: 22 radio, 20 blackbox, 20 placements and 5 recordings make 67", n)
+	}
+	// Every blackbox log of 12-12 is placed by its own radio log's throttle or
+	// by its pack, and none by its first row.
+	for _, m := range find(t, a, TypePlacement) {
+		if m["method"] == align.MethodFirstRow {
+			t.Fatal("a first-row placement was proposed")
+		}
+	}
+}
+
+// liveRecordForTest is the live Anam the machine config names, as the command
+// opens it. It skips without a token or a daemon.
+func liveRecordForTest(t *testing.T, cfg config.Config) Record {
+	t.Helper()
+	if info, err := os.Stat(cfg.TokenFile); err != nil || !info.Mode().IsRegular() {
+		t.Skip("no token file on this machine")
+	}
+	c, err := anam.New(cfg.AnamURL, cfg.TokenFile, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if err := c.Health(t.Context()); err != nil {
+		t.Skip("anam is not reachable: ", err)
+	}
+	rec, err := openRecord(t.Context(), c)
+	if err != nil {
+		t.Skip("anam is not answering as the fpv record: ", err)
+	}
+	return rec
+}
+
+// Anam's content hash of every live fact of the four types is the SHA-256 of the
+// canonical form this package builds, and the 47 facts anam_measure.py wrote for
+// 12-12 are on Anam as the file holds them, so that a fact equal in value is a
+// no-op when it is spelled as Python spells it (review 3.3 Q1, B2).
+func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) {
+	cfg := machineConfig(t)
+	rec := liveRecordForTest(t, cfg)
+	got, err := rec.Facets(t.Context(), Types...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]string{}
+	for _, e := range got.Entries {
+		h, err := wire.Hash(e.Payload)
+		if err != nil || h != e.ContentHash {
+			t.Fatalf("a live %s fact hashes to %s, Anam holds %s: %v", e.Type, h, e.ContentHash, err)
+		}
+		if e.Source != Source {
+			t.Errorf("a live %s fact has source %s, not %s", e.Type, e.Source, Source)
+		}
+		var p struct{ ID string }
+		_ = json.Unmarshal(e.Payload, &p)
+		live[e.Type+"\x00"+p.ID] = e.ContentHash
+	}
+	t.Logf("%d live facts at W %d hash as Anam says", len(got.Entries), got.W)
+	missing, differ := 0, 0
+	for _, e := range legacy(t) {
+		var p struct{ ID string }
+		_ = json.Unmarshal(e.Payload, &p)
+		switch h, ok := live[e.Type+"\x00"+p.ID]; {
+		case !ok:
+			missing++
+		case h != e.ContentHash:
+			differ++
+		}
+	}
+	if missing+differ > 0 {
+		t.Errorf("of the 47 legacy facts %d are not live and %d are live with other bytes: the oracle in testdata is not what Anam holds", missing, differ)
+	}
+}
+
+// A whole run against the live Anam, writing to a folder of its own. It is
+// deterministic, it posts nothing, and what it calls unchanged is what Anam holds.
+func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
+	cfg := machineConfig(t)
+	liveRecordForTest(t, cfg)
+	out := t.TempDir()
+	first, err := Run(t.Context(), cfg, parity, Options{Version: "test", Out: out})
+	if err != nil {
+		t.Fatalf("%v\n%+v", err, first.Report)
+	}
+	if first.Report.Files[0].Outcome != "written" || first.Report.Anam == nil {
+		t.Fatalf("%+v", first.Report.Files)
+	}
+	second, err := Run(t.Context(), cfg, parity, Options{Version: "test", Out: out})
+	if err != nil || second.Report.Files[0].Outcome != "unchanged" || string(second.Bytes) != string(first.Bytes) {
+		t.Fatalf("%v %+v", err, second.Report.Files)
+	}
+	if _, err := os.Stat(filepath.Join(out, "2026-12-12")); err != nil {
+		t.Fatal(err)
+	}
+	var total Counts
+	for typ, c := range first.Report.Summary {
+		total.New += c.New
+		total.Supersede += c.Supersede
+		total.Unchanged += c.Unchanged
+		t.Logf("%-28s new %2d supersede %2d unchanged %2d", typ, c.New, c.Supersede, c.Unchanged)
+	}
+	if n := total.New + total.Supersede + total.Unchanged; n != 67 {
+		t.Fatalf("%d facts, want 67", n)
+	}
+	for _, f := range first.Report.Facts {
+		if f.Outcome == OutcomeUnchanged && f.Held != f.Hash {
+			t.Errorf("%s is called unchanged and its hash is not the one Anam holds", f.ID)
+		}
+	}
+	fmt.Println()
+}

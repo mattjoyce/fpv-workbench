@@ -187,3 +187,14 @@ func TestATargetThatIsNotAFolderIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestATargetRootUnderEvidenceIsRefused(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "flights", "2026-12-12-x", "Evidence", "blackbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(dir); !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+}

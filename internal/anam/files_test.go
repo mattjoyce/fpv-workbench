@@ -75,3 +75,29 @@ func TestHoldingsTokenRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Facets reads the live facets of the types asked, in that order, whole and at
+// one W, and keeps each one's hash and source for the diff.
+func TestFacetsAreTheLiveEntriesOfTheTypesAskedAtOneW(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.add(typeRadio, "x1", "2026-01-01T23:05:00.000000000Z", "admitted", `{"id":"txlog:a"}`)
+	f.add(typeRadio, "x2", "2026-01-01T23:06:00.000000000Z", "superseded", `{"id":"txlog:old"}`)
+	f.add(typeBlackbox, "b1", "2026-01-01T23:05:00.000000000Z", "endorsed", `{"id":"bblog:b/1"}`)
+	f.add(typeRecord, "r1", "2026-01-01T23:05:00.000000000Z", "admitted", `{"id":"rec:c"}`)
+	f.bump = true
+	got, err := NewReader(f.client()).Facets(t.Context(), typeBlackbox, typeRadio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range got.Entries {
+		ids = append(ids, e.Type+" "+string(e.Payload))
+		if e.Source != "fpv-test" || e.ContentHash == "" {
+			t.Errorf("%+v", e)
+		}
+	}
+	if got.W != 100 || len(ids) != 2 || ids[0] != typeBlackbox+` {"id":"bblog:b/1"}` || ids[1] != typeRadio+` {"id":"txlog:a"}` {
+		t.Fatal(got.W, ids)
+	}
+}

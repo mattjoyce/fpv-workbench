@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -57,6 +58,11 @@ type Writer struct{ root string }
 func New(root string) (*Writer, error) {
 	if root == "" {
 		return nil, fmt.Errorf("%w: no target folder", ErrRefused)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(root)), "/") {
+		if strings.EqualFold(part, "evidence") {
+			return nil, fmt.Errorf("%w: the target %s is under evidence, which the workbench never writes", ErrRefused, root)
+		}
 	}
 	info, err := os.Stat(root)
 	if err != nil {
