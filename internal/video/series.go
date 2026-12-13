@@ -74,6 +74,9 @@ func (s Series) File() traces.File {
 		out := make([]int64, len(v))
 		scale := math.Pow10(dec)
 		for i, x := range v {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				continue // a sample that is not a number has no reading, and is zero
+			}
 			out[i] = int64(math.Round(x * scale))
 		}
 		return out

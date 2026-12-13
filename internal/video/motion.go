@@ -152,6 +152,12 @@ func (e *Estimator) shift(prev, cur []complex128) (dx, dy, quality float64) {
 			mx = a
 		}
 	}
+	// A picture with nothing in it, black or any one grey, has no spectrum once its
+	// mean is taken out, and there is no shift to find: 0 over 0 would be NaN, which
+	// no trace file can hold.
+	if mx == 0 {
+		return 0, 0, 0
+	}
 	// A floor under the magnitude keeps the frequencies that hold only noise
 	// from counting as much as the ones that hold the picture.
 	floor := 1e-3 * math.Sqrt(mx)

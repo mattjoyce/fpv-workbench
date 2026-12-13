@@ -1,9 +1,12 @@
 package video
 
 import (
+	"bytes"
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 // waves are many waves of random frequency, direction and phase, fixed by a seed,
@@ -122,5 +125,40 @@ func TestAPictureTooSmallToHoldTwoPatchesGivesNoEstimator(t *testing.T) {
 	}
 	if _, ok := NewEstimator(160, 40); ok {
 		t.Error("a 40 pixel tall picture cannot hold a patch")
+	}
+}
+
+func TestABlackPictureGivesNoShiftAndNeverNaN(t *testing.T) {
+	t.Parallel()
+	const w, h = 160, 106
+	for _, level := range []byte{0, 16} { // black, and one grey: either has nothing left once its mean is out
+		est, _ := NewEstimator(w, h)
+		flat := make([]byte, w*h)
+		for i := range flat {
+			flat[i] = level
+		}
+		est.Push(flat)
+		m, ok := est.Push(flat)
+		if !ok {
+			t.Fatal("no motion")
+		}
+		for _, v := range []float64{m.DX, m.DY, m.Roll, m.Quality, m.Contrast} {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("level %d gave %+v", level, m)
+			}
+		}
+		if m.DX != 0 || m.DY != 0 || m.Roll != 0 || m.Quality != 0 {
+			t.Errorf("level %d: a picture with nothing in it moved: %+v", level, m)
+		}
+	}
+}
+
+func TestASeriesWithANaNSampleStillMakesATraceFile(t *testing.T) {
+	t.Parallel()
+	s := sampleSeries()
+	s.DX[1] = math.NaN()
+	var buf bytes.Buffer
+	if err := traces.Write(&buf, s.File()); err != nil {
+		t.Fatal(err)
 	}
 }
