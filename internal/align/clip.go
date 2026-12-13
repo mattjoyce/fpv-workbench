@@ -221,40 +221,7 @@ func (in input) placeClip(c clipInput, logs []clipBox) (placements []ClipPlaceme
 	// Two models of the clip's clock are tried, the NTSC one first. A fit at each,
 	// for every log long enough, is kept, and the clock that places the clip's logs
 	// better is the clip's.
-	// Every fit is a function of the clip and one log and shares nothing with the
-	// others, so they run side by side, each writing its own slot.
-	rates := []float64{RateNTSC, RateTrue}
-	attempts := make([]attempt, len(rates))
-	for i, rate := range rates {
-		attempts[i] = attempt{rate: rate, fits: make([]tried, len(logs))}
-	}
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for i := range rates {
-		for j := range logs {
-			wg.Add(1)
-			slots <- struct{}{}
-			go func() {
-				defer func() { <-slots; wg.Done() }()
-				attempts[i].fits[j] = tryFit(c.series, logs[j], rates[i])
-			}()
-		}
-	}
-	wg.Wait()
-	for i := range attempts {
-		a := &attempts[i]
-		lo, hi := int64(math.MaxInt64), int64(math.MinInt64)
-		for j, t := range a.fits {
-			if t.placed {
-				a.placed++
-				start := logs[j].pl.StartMs + int64(math.Round(t.fit.offset*1000))
-				lo, hi = min(lo, start), max(hi, start)
-			}
-		}
-		if a.placed > 1 {
-			a.spread = hi - lo
-		}
-	}
+	attempts := fitAll(c.series, logs)
 	chosen, basis := chooseRate(attempts[0], attempts[1], int64(math.Ceil(1000/c.series.FPS())))
 	sum.RateBasis = basis
 	for _, t := range chosen.fits {
@@ -485,4 +452,56 @@ func (in input) clipLogs(out outcome) []clipBox {
 		return cmp.Or(naturalCompare(a.box.file, b.box.file), cmp.Compare(a.box.index, b.box.index))
 	})
 	return logs
+}
+
+// placeClipResult places a clip and writes what became of it into its result. A
+// clip of a camera with no power is a result, and any other clip that is not
+// placed fails the file.
+func (in input) placeClipResult(res *Result, f loaded, logs []clipBox) {
+	res.Status = StatusOK
+	made, sum := in.placeClip(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs)
+	res.ClipPlacements, res.Clip = made, &sum
+	if sum.Outcome != "placed" && sum.Reason != ReasonNoPack {
+		res.Status = StatusFailed
+		res.Reason = "the clip could not be placed: " + sum.Detail
+	}
+}
+
+// fitAll fits a clip to every log at both models of the clip's clock. Every fit
+// is a function of the clip and one log and shares nothing with the others, so
+// they run side by side, each writing its own slot.
+func fitAll(v video.Series, logs []clipBox) []attempt {
+	rates := []float64{RateNTSC, RateTrue}
+	attempts := make([]attempt, len(rates))
+	for i, rate := range rates {
+		attempts[i] = attempt{rate: rate, fits: make([]tried, len(logs))}
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i := range rates {
+		for j := range logs {
+			wg.Add(1)
+			slots <- struct{}{}
+			go func() {
+				defer func() { <-slots; wg.Done() }()
+				attempts[i].fits[j] = tryFit(v, logs[j], rates[i])
+			}()
+		}
+	}
+	wg.Wait()
+	for i := range attempts {
+		a := &attempts[i]
+		lo, hi := int64(math.MaxInt64), int64(math.MinInt64)
+		for j, t := range a.fits {
+			if t.placed {
+				a.placed++
+				start := logs[j].pl.StartMs + int64(math.Round(t.fit.offset*1000))
+				lo, hi = min(lo, start), max(hi, start)
+			}
+		}
+		if a.placed > 1 {
+			a.spread = hi - lo
+		}
+	}
+	return attempts
 }

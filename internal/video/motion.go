@@ -53,7 +53,11 @@ func NewEstimator(w, h int) (*Estimator, bool) {
 	if w < 128 || h < patch+h*17/100 {
 		return nil, false
 	}
-	e := &Estimator{w: w, h: h, plan: dsp.NewPlan2D(block, block), window: hann(patch), cross: make([]complex128, block*block)}
+	plan, err := dsp.NewPlan2D(block, block)
+	if err != nil {
+		return nil, false
+	}
+	e := &Estimator{w: w, h: h, plan: plan, window: hann(patch), cross: make([]complex128, block*block)}
 	// The patches sit above the middle of the picture and either side of the
 	// crosshair, clear of the readouts along the edges.
 	cx := w / 2

@@ -232,6 +232,20 @@ type coarsePeak struct {
 // compared one by one with the three axes of the gyro.
 func channels(v video.Series) [3][]float64 { return [3][]float64{v.DX, v.DY, v.Roll} }
 
+// cells is the angle turned about each axis in each of m frame-long cells of the
+// log, starting at its first frame, with the mean taken out.
+func (g gyro) cells(m int, fps float64) [3][]float64 {
+	var gi [3][]float64
+	for a := range gi {
+		gi[a] = make([]float64, m)
+		for j := range gi[a] {
+			gi[a][j] = g.angle(a, float64(j+1)/fps) - g.angle(a, float64(j)/fps)
+		}
+		demean(gi[a])
+	}
+	return gi
+}
+
 // coarseSearch scores every whole-frame shift that gives an overlap of at least
 // need seconds. The score of a shift is the sum of the squares of the
 // correlations between each of the three picture motions and each of the three
@@ -244,23 +258,14 @@ func coarseSearch(v video.Series, g gyro, rate, needS float64) []coarsePeak {
 	if m < 8 {
 		return nil
 	}
-	// The gyro's angle turned in each frame-long cell of the log, starting at its
-	// first frame.
-	var gi [3][]float64
-	for a := range gi {
-		gi[a] = make([]float64, m)
-		for j := range gi[a] {
-			gi[a][j] = g.angle(a, float64(j+1)/fps) - g.angle(a, float64(j)/fps)
-		}
-		demean(gi[a])
-	}
+	gi := g.cells(m, fps)
 	vd := onRealTime(v, rate)
 	for c := range vd {
 		demean(vd[c])
 	}
 	n := len(vd[0])
 	size := dsp.NextPow2(n + m)
-	plan := dsp.NewPlan(size)
+	plan := dsp.PlanFor(size)
 	spec := func(x []float64) []complex128 {
 		buf := make([]complex128, size)
 		for i, f := range x {
@@ -307,8 +312,12 @@ func coarseSearch(v video.Series, g gyro, rate, needS float64) []coarsePeak {
 			}
 		}
 	}
-	// The best few peaks, each at least the separation from those before it.
-	sep := int(coarseSeparationS * fps)
+	return bestPeaks(scores, lo, int(coarseSeparationS*fps))
+}
+
+// bestPeaks takes the best few scores, each at least sep from those before it,
+// as shifts: score i is the shift lo+i. It clears scores as it goes.
+func bestPeaks(scores []float64, lo, sep int) []coarsePeak {
 	var peaks []coarsePeak
 	for len(peaks) < coarsePeaks {
 		bi := -1
@@ -496,25 +505,7 @@ func evalRate(v video.Series, g gyro, offset, rate float64, keep bool) fineFit {
 
 // evalSpan is evalRate over the samples k0 to k1 of the clip alone.
 func evalSpan(v video.Series, g gyro, offset, rate float64, k0, k1 int, keep bool) fineFit {
-	fps := v.FPS()
-	cur := cursor{g: g}
-	var xs [][nreg]float64
-	var ks []int
-	for k := k0; k < k1; k++ {
-		ta := rate*float64(v.Time[k])/1e6 + offset
-		tb := ta + rate/fps
-		if ta < 0 || tb > g.duration() {
-			continue
-		}
-		var x [nreg]float64
-		for a := 0; a < 3; a++ {
-			x[a] = cur.angle(a, tb) - cur.angle(a, ta)
-		}
-		x[3] = float64(1 - 2*(k&1))
-		x[4] = 1
-		xs = append(xs, x)
-		ks = append(ks, k)
-	}
+	xs, ks := regressors(v, g, offset, rate, k0, k1)
 	m := len(xs)
 	if m < 8 {
 		return fineFit{}
@@ -535,35 +526,7 @@ func evalSpan(v video.Series, g gyro, offset, rate float64, k0, k1 int, keep boo
 	if !ok {
 		return fineFit{}
 	}
-	// Drop the worst fitting samples, by the sum over the three motions of the
-	// squared residual in units of that motion's own spread.
-	cost := make([]float64, m)
-	for c := range ys {
-		if first.variance[c] == 0 {
-			continue
-		}
-		for i := range cost {
-			e := first.resid[c][i]
-			cost[i] += e * e / first.variance[c]
-		}
-	}
-	// The cut is the cost below which the best (1-trimFrac) of the samples lie.
-	nKeep := max(8, int(float64(m)*(1-trimFrac)))
-	cut := kthSmallest(slices.Clone(cost), nKeep-1)
-	kept := make([]int, 0, nKeep)
-	for i, c := range cost {
-		if c < cut && len(kept) < nKeep {
-			kept = append(kept, i)
-		}
-	}
-	// Samples exactly at the cut fill what is left, in order, so a tie never makes
-	// the set bigger than asked.
-	for i, c := range cost {
-		if c == cut && len(kept) < nKeep {
-			kept = append(kept, i)
-		}
-	}
-	slices.Sort(kept)
+	kept := bestFitting(first, len(xs))
 	second, ok := lsFit(xs, ys, kept)
 	if !ok {
 		return fineFit{}
@@ -599,6 +562,40 @@ func evalSpan(v video.Series, g gyro, offset, rate float64, k0, k1 int, keep boo
 	return out
 }
 
+// bestFitting keeps the best fitting (1-trimFrac) of m samples, by the sum over
+// the three motions of the squared residual in units of that motion's own
+// spread, as indexes in order.
+func bestFitting(first lsResult, m int) []int {
+	cost := make([]float64, m)
+	for c := range first.resid {
+		if first.variance[c] == 0 {
+			continue
+		}
+		for i := range cost {
+			e := first.resid[c][i]
+			cost[i] += e * e / first.variance[c]
+		}
+	}
+	// The cut is the cost below which the best of the samples lie.
+	nKeep := max(8, int(float64(m)*(1-trimFrac)))
+	cut := kthSmallest(slices.Clone(cost), nKeep-1)
+	kept := make([]int, 0, nKeep)
+	for i, c := range cost {
+		if c < cut && len(kept) < nKeep {
+			kept = append(kept, i)
+		}
+	}
+	// Samples exactly at the cut fill what is left, in order, so a tie never makes
+	// the set bigger than asked.
+	for i, c := range cost {
+		if c == cut && len(kept) < nKeep {
+			kept = append(kept, i)
+		}
+	}
+	slices.Sort(kept)
+	return kept
+}
+
 // kthSmallest is the k-th smallest of x, counting from zero, by quickselect. It
 // reorders x.
 func kthSmallest(x []float64, k int) float64 {
@@ -629,6 +626,31 @@ func kthSmallest(x []float64, k int) float64 {
 		}
 	}
 	return x[k]
+}
+
+// regressors are what each sample k0 to k1 of the clip over the log is fitted to,
+// at an offset and clock rate: the angle the gyro turned over the stretch of time
+// the frame pair covers, about each axis, the alternating sign and a constant. ks
+// are the samples that were over the log.
+func regressors(v video.Series, g gyro, offset, rate float64, k0, k1 int) (xs [][nreg]float64, ks []int) {
+	fps := v.FPS()
+	cur := cursor{g: g}
+	for k := k0; k < k1; k++ {
+		ta := rate*float64(v.Time[k])/1e6 + offset
+		tb := ta + rate/fps
+		if ta < 0 || tb > g.duration() {
+			continue
+		}
+		var x [nreg]float64
+		for a := 0; a < 3; a++ {
+			x[a] = cur.angle(a, tb) - cur.angle(a, ta)
+		}
+		x[3] = float64(1 - 2*(k&1))
+		x[4] = 1
+		xs = append(xs, x)
+		ks = append(ks, k)
+	}
+	return xs, ks
 }
 
 // lsResult is a least squares fit of the three motions to the regressors over a

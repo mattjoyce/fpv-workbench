@@ -150,7 +150,7 @@ type target struct {
 func plan(folder session.Folder, withoutVideo bool) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
-		if kind, ok := Kind(ev); ok && !(withoutVideo && kind == traces.KindVideo) {
+		if kind, ok := Kind(ev); ok && (!withoutVideo || kind != traces.KindVideo) {
 			out = append(out, target{ev, kind})
 		}
 	}

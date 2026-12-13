@@ -466,13 +466,7 @@ func (r *Report) assemble(in input, files []loaded) {
 		case f.kind == traces.KindRadio:
 			res.Status = StatusOK
 		case f.kind == traces.KindVideo:
-			res.Status = StatusOK
-			made, sum := in.placeClip(clipInput{file: f.ev.Path, sha: f.ev.SHA256, series: *f.series}, logs)
-			res.ClipPlacements, res.Clip = made, &sum
-			if sum.Outcome != "placed" && sum.Reason != ReasonNoPack {
-				res.Status = StatusFailed
-				res.Reason = "the clip could not be placed: " + sum.Detail
-			}
+			in.placeClipResult(&res, f, logs)
 		default:
 			res.Status = StatusOK
 			for _, b := range f.boxes {

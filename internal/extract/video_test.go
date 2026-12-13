@@ -149,7 +149,7 @@ func hangingFFmpeg(t *testing.T, marker string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "ffmpeg")
 	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'ffmpeg version 0.0-test'; exit 0; fi\nsleep 300 &\necho $! > %q\nwait\n", marker)
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil { //nolint:gosec // A test script has to be executable.
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return p

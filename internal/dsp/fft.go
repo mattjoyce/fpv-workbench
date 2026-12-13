@@ -4,6 +4,7 @@
 package dsp
 
 import (
+	"errors"
 	"math"
 	"math/bits"
 )
@@ -16,11 +17,20 @@ type Plan struct {
 	root []complex128 // root[k] = exp(-2 pi i k / n), k < n/2
 }
 
-// NewPlan makes a plan for length n, which must be a power of two. It panics
-// otherwise: that is a mistake in the caller, and no input can cause it.
-func NewPlan(n int) *Plan {
+// ErrNotPowerOfTwo means a transform length is not a power of two.
+var ErrNotPowerOfTwo = errors.New("dsp: transform length must be a power of two")
+
+// PlanFor makes a plan for the smallest power of two that is at least n, which
+// cannot fail.
+func PlanFor(n int) *Plan {
+	p, _ := NewPlan(NextPow2(n)) // a power of two by construction
+	return p
+}
+
+// NewPlan makes a plan for length n, which must be a power of two.
+func NewPlan(n int) (*Plan, error) {
 	if n < 1 || n&(n-1) != 0 {
-		panic("dsp: transform length must be a power of two")
+		return nil, ErrNotPowerOfTwo
 	}
 	p := &Plan{n: n, rev: make([]int, n), root: make([]complex128, n/2)}
 	shift := bits.UintSize - bits.Len(uint(n-1))
@@ -36,7 +46,7 @@ func NewPlan(n int) *Plan {
 		s, c := math.Sincos(-2 * math.Pi * float64(k) / float64(n))
 		p.root[k] = complex(c, s)
 	}
-	return p
+	return p, nil
 }
 
 // Len is the length the plan transforms.
@@ -82,8 +92,16 @@ type Plan2D struct {
 
 // NewPlan2D makes a plan for images of the given size. A Plan2D keeps a scratch
 // column, so one plan must not be used by two goroutines at once.
-func NewPlan2D(rows, cols int) *Plan2D {
-	return &Plan2D{rows: rows, cols: cols, pr: NewPlan(cols), pc: NewPlan(rows), col: make([]complex128, rows)}
+func NewPlan2D(rows, cols int) (*Plan2D, error) {
+	pr, err := NewPlan(cols)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := NewPlan(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &Plan2D{rows: rows, cols: cols, pr: pr, pc: pc, col: make([]complex128, rows)}, nil
 }
 
 // Transform replaces img, of rows*cols values, with its 2D transform or inverse.

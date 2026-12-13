@@ -1,6 +1,7 @@
 package dsp
 
 import (
+	"errors"
 	"math"
 	"math/cmplx"
 	"math/rand/v2"
@@ -33,7 +34,11 @@ func TestTransformMatchesTheDefinition(t *testing.T) {
 		x := randomSignal(n, uint64(n))
 		want := naiveDFT(x)
 		got := append([]complex128(nil), x...)
-		NewPlan(n).Transform(got, false)
+		p, err := NewPlan(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Transform(got, false)
 		for i := range want {
 			if cmplx.Abs(got[i]-want[i]) > 1e-9 {
 				t.Fatalf("n=%d bin %d: %v, want %v", n, i, got[i], want[i])
@@ -46,7 +51,7 @@ func TestInverseUndoesTheTransform(t *testing.T) {
 	t.Parallel()
 	x := randomSignal(1024, 7)
 	y := append([]complex128(nil), x...)
-	p := NewPlan(1024)
+	p := PlanFor(1024)
 	p.Transform(y, false)
 	p.Transform(y, true)
 	for i := range x {
@@ -61,7 +66,10 @@ func TestTheTwoDimensionalTransformIsInvertibleAndSeparable(t *testing.T) {
 	const rows, cols = 8, 16
 	x := randomSignal(rows*cols, 3)
 	y := append([]complex128(nil), x...)
-	p := NewPlan2D(rows, cols)
+	p, err := NewPlan2D(rows, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
 	p.Transform(y, false)
 	// A transform of rows then columns has its zero frequency at the sum.
 	var sum complex128
@@ -90,10 +98,13 @@ func TestNextPow2(t *testing.T) {
 
 func TestAPlanRefusesALengthThatIsNotAPowerOfTwo(t *testing.T) {
 	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Error("NewPlan(12) did not panic")
-		}
-	}()
-	NewPlan(12)
+	if _, err := NewPlan(12); !errors.Is(err, ErrNotPowerOfTwo) {
+		t.Errorf("NewPlan(12): %v", err)
+	}
+	if _, err := NewPlan2D(8, 12); !errors.Is(err, ErrNotPowerOfTwo) {
+		t.Errorf("NewPlan2D(8, 12): %v", err)
+	}
+	if got := PlanFor(12).Len(); got != 16 {
+		t.Errorf("PlanFor(12) has length %d", got)
+	}
 }
