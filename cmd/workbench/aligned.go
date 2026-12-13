@@ -8,6 +8,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/status"
 )
 
@@ -24,11 +25,18 @@ type cachedAligner struct {
 }
 
 func (a cachedAligner) Aligned(ctx context.Context, name string, decoder status.Decoder) (map[string]status.Mark, error) {
-	opt := align.Options{Version: a.version, ReadOnly: true, DecoderVersion: decoder}
+	opt := align.Options{Version: a.version}
 	if deadline, ok := ctx.Deadline(); ok {
 		opt.Deadline = max(time.Until(deadline), time.Millisecond)
 	}
-	report := align.Run(ctx, a.cfg, name, opt)
+	// The cache is opened to read, and align is given the reader alone: it has
+	// no store to write to. A cache that is not there is an empty one.
+	tr, err := extract.OpenTracesReader(a.cfg, decoder)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", status.ErrDependency, err)
+	}
+	defer func() { _ = tr.Close() }()
+	report := align.RunReader(ctx, a.cfg, name, tr, opt)
 	if report.Error != "" {
 		// A run that stopped says why. Exit 3 is a dependency: the data root,
 		// the cache or the decoder.

@@ -2,7 +2,7 @@
 // traces extract left in the cache and the session folder, so it runs with Anam
 // down, and it is not a heavy job: the one tool it starts is blackbox_decode
 // --help, which prints the decoder's version that names a blackbox log's cache
-// entry and returns at once, and it never takes the heavy slot. A ReadOnly run, which status makes, opens the cache without claiming it, and with a DecoderVersion to hand starts no tool at all.
+// entry and returns at once, and it never takes the heavy slot. RunReader, which status uses, reads through a trace reader that cannot write, and with the decoder's version handed in starts no tool at all.
 package align
 
 import (
@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -173,20 +172,32 @@ type Options struct {
 	Log *slog.Logger
 	// Deadline bounds the data root probe and the folder read. Zero is 30 seconds.
 	Deadline time.Duration
-	// ReadOnly reads the cache as jobs.OpenReader does, so the run makes no
-	// directory, writes no marker and claims nothing: it is how status looks.
-	// A cache that is not there holds nothing, and every log is skipped as not
-	// extracted. A run that is not ReadOnly opens the cache as extract does.
-	ReadOnly bool
-	// DecoderVersion, when set, gives the decoder's version in place of starting
-	// blackbox_decode --help to ask, so a caller that has asked already starts
-	// no tool here. It applies to a ReadOnly run.
-	DecoderVersion func(ctx context.Context) (string, error)
 }
 
-// Run aligns the blackbox logs of a session. It always returns a report. A
-// problem that stops the whole run is in Error and in the exit code.
+// Run aligns the blackbox logs of a session, reading the traces through the
+// cache as extract opens it. It always returns a report. A problem that stops
+// the whole run is in Error and in the exit code.
 func Run(ctx context.Context, cfg config.Config, name string, opt Options) Report {
+	return run(ctx, cfg, name, opt, func() (TraceReader, func() error, error) {
+		tr, err := extract.OpenTraces(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tr, tr.Close, nil
+	})
+}
+
+// RunReader is Run for a caller that only looks, as status does. It takes
+// nothing but a trace reader, which can read and cannot write, so it cannot
+// claim, make or change a cache however it is called. The caller opens and
+// closes the reader.
+func RunReader(ctx context.Context, cfg config.Config, name string, tr TraceReader, opt Options) Report {
+	return run(ctx, cfg, name, opt, func() (TraceReader, func() error, error) {
+		return tr, func() error { return nil }, nil
+	})
+}
+
+func run(ctx context.Context, cfg config.Config, name string, opt Options, open func() (TraceReader, func() error, error)) Report {
 	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Results: []Result{},
 		Search: Search{SpanS: searchSpan, StepMs: int(searchStep * 1000)}, Radio: []RadioLog{}, Packs: Packs{List: []Pack{}}}
 	if opt.Log == nil {
@@ -200,7 +211,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		r.Error, r.code = err.Error(), code
 		return r
 	}
-	tr, closeTraces, err := openTraces(cfg, opt)
+	tr, closeTraces, err := open()
 	if err != nil {
 		r.Error, r.code = err.Error(), 3
 		return r
@@ -234,40 +245,6 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	return r
 }
 
-// openTraces opens the cache for the run, and the function that closes it.
-func openTraces(cfg config.Config, opt Options) (cachedTraces, func() error, error) {
-	if !opt.ReadOnly {
-		tr, err := extract.OpenTraces(cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		return tr, tr.Close, nil
-	}
-	tr, err := extract.OpenTracesReader(cfg, opt.DecoderVersion)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// Nothing was ever extracted on this machine.
-		return emptyCache{}, func() error { return nil }, nil
-	case err != nil:
-		return nil, nil, err
-	}
-	return tr, tr.Close, nil
-}
-
-// emptyCache is a cache with nothing in it: every log is not extracted.
-type emptyCache struct{}
-
-// Read finds nothing.
-func (emptyCache) Read(context.Context, session.Evidence) (traces.File, error) {
-	return traces.File{}, extract.ErrNotExtracted
-}
-
-// Digest is the one the manifest declares, if any; nothing is read, since no log
-// is looked up.
-func (emptyCache) Digest(_ context.Context, ev session.Evidence) (string, error) {
-	return ev.SHA256, nil
-}
-
 // loaded is one evidence file as align read it, or why it could not.
 type loaded struct {
 	ev     session.Evidence
@@ -290,15 +267,16 @@ const (
 	exitDependency = 3
 )
 
-// cachedTraces is what align reads traces through: extract.Traces.
-type cachedTraces interface {
+// TraceReader is what align reads traces through: *extract.Traces. It can read
+// what extract left in the cache and nothing else.
+type TraceReader interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
 	Digest(ctx context.Context, ev session.Evidence) (string, error)
 }
 
 type loader struct {
 	ctx context.Context
-	tr  cachedTraces
+	tr  TraceReader
 	log *slog.Logger
 	// down is the first time the data root did not answer. A read that hangs
 	// is abandoned, not stopped, so after one, every file that would need the
@@ -332,8 +310,13 @@ func (l *loader) read(out loaded) loaded {
 	case err == nil:
 	case errors.Is(err, extract.ErrNotExtracted):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true, exitMissedStep
+		if err != extract.ErrNotExtracted { // it says which entry is unusable and why
+			out.reason = err.Error() + "; run `workbench extract` on the session first"
+		}
 		return out
-	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering):
+	// A cache the disk will not read says nothing of the file, so the file, and
+	// every log a radio log it would pair with, is not known.
+	case errors.Is(err, extract.ErrNoDecoder), errors.Is(err, config.ErrNotAnswering), errors.Is(err, extract.ErrCache):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, err.Error(), true, exitDependency
 		l.notAnswering(err)
 		return out

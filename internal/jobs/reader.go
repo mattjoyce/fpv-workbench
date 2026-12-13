@@ -68,9 +68,9 @@ func (r *Reader) Verify(k resolver.Key) (Manifest, error) {
 	return m, nil
 }
 
-// OpenOutput opens the output of an ok result to read, as Store.OpenOutput does.
-// It does not check the output against its manifest; Verify does.
-func (r *Reader) OpenOutput(k resolver.Key) (*os.File, error) { return r.s.OpenOutput(k) }
+// ReadVerified returns the output of an ok result, checked against its manifest
+// as Store.ReadVerified does.
+func (r *Reader) ReadVerified(k resolver.Key) ([]byte, error) { return r.s.ReadVerified(k) }
 
 // Wedged says why the heavy slot is refusing work, as Store.Wedged does.
 func (r *Reader) Wedged() (string, error) { return r.s.Wedged() }
