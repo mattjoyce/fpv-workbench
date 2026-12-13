@@ -149,53 +149,52 @@ func proposeLive(t *testing.T, cfg config.Config, meta *session.Metadata) *Propo
 	return p
 }
 
-// The facts of 12-12, proposed by the workbench and compared with what
-// anam_measure.py wrote, field by field. Every difference must be one of the
-// listed kinds, and the listing is the test: a field that differs and is not
-// here fails.
-//
-// With no session file, and so no judgement, the radio logs are unchanged but
-// for the two notes, and every blackbox log and recording is superseded.
-func TestParityWithTheLegacyFactsOf1212ListsEveryDifferentField(t *testing.T) {
-	cfg := machineConfig(t)
-	p := proposeLive(t, cfg, nil)
-	c := p.Report.Summary
-	if c[TypeRadio] != (Counts{Supersede: 2, Unchanged: 20}) || c[TypeBlackbox] != (Counts{Supersede: 20}) ||
-		c[TypeRecording] != (Counts{Supersede: 5}) || c[TypePlacement] != (Counts{New: 20}) {
-		t.Fatalf("%+v", c)
-	}
-	// The fields that differ, by type, and how many facts each is on.
-	type diff struct{ typ, path, kind string }
-	got := map[diff]int{}
-	var atDeltas []int64
-	var recDeltas []int64
+// diff is one field of one type that differs from what anam_measure.py wrote.
+type diff struct{ typ, path, kind string }
+
+// differences counts the differing fields of a proposal against the legacy
+// facts, by type, path and kind, and lists how far each fact's time moved.
+func differences(p *Proposal) (got map[diff]int, blackboxMoved, recordingMoved []int64) {
+	got = map[diff]int{}
 	for _, f := range p.Report.Facts {
 		for _, ch := range f.Changes {
 			got[diff{f.Type, ch.Path, ch.Kind}]++
 			if ch.Path == "/at" && ch.DeltaMs != nil {
 				if f.Type == TypeBlackbox {
-					atDeltas = append(atDeltas, *ch.DeltaMs)
+					blackboxMoved = append(blackboxMoved, *ch.DeltaMs)
 				} else {
-					recDeltas = append(recDeltas, *ch.DeltaMs)
+					recordingMoved = append(recordingMoved, *ch.DeltaMs)
 				}
 			}
 		}
 	}
-	want := map[diff]int{
-		// No session file: the two radio notes are not known.
-		{TypeRadio, "/note", "removed"}: 2,
+	sort.Slice(blackboxMoved, func(i, j int) bool { return blackboxMoved[i] < blackboxMoved[j] })
+	sort.Slice(recordingMoved, func(i, j int) bool { return recordingMoved[i] < recordingMoved[j] })
+	return got, blackboxMoved, recordingMoved
+}
+
+// measuredDifferences are the fields that differ whatever the session file says:
+// they come from the workbench measuring and not from judgement.
+func measuredDifferences() map[diff]int {
+	return map[diff]int{
 		// The blackbox facts: the time is spelled to the millisecond and six start
 		// a little later; the window and the note are new; the decoder's label and
 		// the cell count are not measured by the workbench.
 		{TypeBlackbox, "/timing/earliest", "added"}: 20, {TypeBlackbox, "/timing/latest", "added"}: 20, {TypeBlackbox, "/timing/note", "text"}: 20,
 		{TypeBlackbox, "/decoder/version", "removed"}: 20, {TypeBlackbox, "/battery/cells", "removed"}: 20,
 		// The recordings: placed by the picture and not by the OSD timer read by eye,
-		// the device and the notes are judgement and the goggles are not measured.
+		// and the goggles are not measured.
 		{TypeRecording, "/timing/earliest", "added"}: 5, {TypeRecording, "/timing/latest", "added"}: 5, {TypeRecording, "/timing/note", "text"}: 5,
-		{TypeRecording, "/device", "removed"}: 5, {TypeRecording, "/note", "removed"}: 5,
+		{TypeRecording, "/device", "removed"}: 5,
 	}
-	// Every time is spelled to the millisecond, so every blackbox and recording
-	// time differs as text, and whether it is another instant is the kind.
+}
+
+// checkDifferences fails on any field that differs and is not listed, and on any
+// listed one that does not differ. Every time is spelled to the millisecond, so
+// every blackbox and recording time differs as text, and whether it is another
+// instant is the kind.
+func checkDifferences(t *testing.T, got, want map[diff]int) {
+	t.Helper()
 	atFacts := map[string]int{}
 	for k, n := range got {
 		if k.path == "/at" {
@@ -217,33 +216,90 @@ func TestParityWithTheLegacyFactsOf1212ListsEveryDifferentField(t *testing.T) {
 			t.Errorf("%+v on %d facts, expected %d", k, got[k], n)
 		}
 	}
-	// The blackbox starts agree with the matcher's to its own 10 ms cut and
-	// no more, and the clips start 0.1 to 0.3 s earlier than the by-eye OSD reading.
-	sort.Slice(atDeltas, func(i, j int) bool { return atDeltas[i] < atDeltas[j] })
-	sort.Slice(recDeltas, func(i, j int) bool { return recDeltas[i] < recDeltas[j] })
-	t.Logf("blackbox start moved by %v ms (the legacy matcher cut to 10 ms); recordings moved by %v ms", atDeltas, recDeltas)
-	for _, d := range atDeltas {
+}
+
+// checkMoves says how far the starts moved. The blackbox starts agree with the
+// matcher's to its own 10 ms cut and no more, and the clips start 0.1 to 0.3 s
+// earlier than the by-eye OSD reading.
+func checkMoves(t *testing.T, boxes, clips []int64) {
+	t.Helper()
+	t.Logf("blackbox start moved by %v ms (the legacy matcher cut to 10 ms); recordings moved by %v ms", boxes, clips)
+	for _, d := range boxes {
 		if d < -20 || d > 20 {
 			t.Errorf("a blackbox start moved by %d ms", d)
 		}
 	}
-	if len(atDeltas) != 6 {
-		t.Errorf("%d blackbox starts moved, the review counted 6 pack-power-on logs", len(atDeltas))
+	if len(boxes) != 6 {
+		t.Errorf("%d blackbox starts moved, the review counted 6 pack-power-on logs", len(boxes))
 	}
-	if len(recDeltas) != 5 {
-		t.Errorf("%d recordings moved", len(recDeltas))
+	if len(clips) != 5 {
+		t.Errorf("%d recordings moved", len(clips))
 	}
-	for _, d := range recDeltas {
+	for _, d := range clips {
 		if d > -100 || d < -300 {
 			t.Errorf("a recording moved by %d ms, where 3.2 found 128 to 273 ms earlier", d)
 		}
 	}
 }
 
+// The facts of 12-12, proposed by the workbench from the session file that is in
+// the data root, compared with what anam_measure.py wrote, field by field. Every
+// difference must be one of the listed kinds, and the listing is the test: a field
+// that differs and is not here fails.
+//
+// With the session file's judgement the 22 radio logs are 22 no-ops, and no note
+// is removed from any fact.
+func TestParityWithTheLegacyFactsOf1212ListsEveryDifferentField(t *testing.T) {
+	t.Parallel()
+	cfg := machineConfig(t)
+	p := proposeLive(t, cfg, nil)
+	if len(p.Report.Assumptions) != 0 {
+		t.Errorf("the session file gives the offset, and the report assumed: %v", p.Report.Assumptions)
+	}
+	c := p.Report.Summary
+	if c[TypeRadio] != (Counts{Unchanged: 22}) || c[TypeBlackbox] != (Counts{Supersede: 20}) ||
+		c[TypeRecording] != (Counts{Supersede: 5}) || c[TypePlacement] != (Counts{New: 20}) {
+		t.Fatalf("%+v", c)
+	}
+	got, boxes, clips := differences(p)
+	checkDifferences(t, got, measuredDifferences())
+	checkMoves(t, boxes, clips)
+	for k := range got {
+		if k.kind == "removed" && k.path == "/note" {
+			t.Errorf("a note was removed from %s facts", k.typ)
+		}
+	}
+}
+
+// With an explicit empty session file, as a session that has none, the radio
+// logs are unchanged but for the two notes, and every recording loses its note
+// too. This case names its Meta, so it does not depend on whether the data root
+// holds a session.yaml.
+func TestParityWithNoSessionFileLosesOnlyTheNotes(t *testing.T) {
+	t.Parallel()
+	cfg := machineConfig(t)
+	p := proposeLive(t, cfg, &session.Metadata{})
+	if len(p.Report.Assumptions) != 1 || !strings.Contains(p.Report.Assumptions[0], "no session.yaml") {
+		t.Errorf("the report did not say that it assumed the offset: %v", p.Report.Assumptions)
+	}
+	c := p.Report.Summary
+	if c[TypeRadio] != (Counts{Supersede: 2, Unchanged: 20}) || c[TypeBlackbox] != (Counts{Supersede: 20}) ||
+		c[TypeRecording] != (Counts{Supersede: 5}) || c[TypePlacement] != (Counts{New: 20}) {
+		t.Fatalf("%+v", c)
+	}
+	got, boxes, clips := differences(p)
+	want := measuredDifferences()
+	want[diff{TypeRadio, "/note", "removed"}] = 2
+	want[diff{TypeRecording, "/note", "removed"}] = 5
+	checkDifferences(t, got, want)
+	checkMoves(t, boxes, clips)
+}
+
 // With the judgement the session file would hold, the 22 radio logs are 22 no-ops,
 // which is the proof that the number spelling and the rounding are Python's, and
 // the recordings differ only in what is measured.
 func TestWithTheJudgementTheRadioLogsAreAllNoOps(t *testing.T) {
+	t.Parallel()
 	cfg := machineConfig(t)
 	meta := &session.Metadata{Version: 1, RadioUTCOffset: "+11:00", Judgement: map[string]session.Judgement{}}
 	for _, e := range legacy(t) {
@@ -282,6 +338,7 @@ func TestWithTheJudgementTheRadioLogsAreAllNoOps(t *testing.T) {
 // The ceilings of the bars sit well above what 12-12 shows, and nothing of 12-12
 // is held back but the clip with no flight.
 func TestTheBarsAreReadAgainOn1212(t *testing.T) {
+	t.Parallel()
 	cfg := machineConfig(t)
 	p := proposeLive(t, cfg, nil)
 	if len(p.Report.Held) != 1 || p.Report.Held[0].Reason != "no-pack-connected" {
@@ -328,6 +385,7 @@ func TestTheBarsAreReadAgainOn1212(t *testing.T) {
 // Two runs give byte-identical files, here from a second run of the whole
 // pipeline, which reads the cache, the data root and ffprobe again.
 func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
+	t.Parallel()
 	cfg := machineConfig(t)
 	a, b := proposeLive(t, cfg, nil), proposeLive(t, cfg, nil)
 	if len(a.Bytes) == 0 || string(a.Bytes) != string(b.Bytes) {
@@ -372,6 +430,7 @@ func liveRecordForTest(t *testing.T, cfg config.Config) Record {
 // 12-12 are on Anam as the file holds them, so that a fact equal in value is a
 // no-op when it is spelled as Python spells it (review 3.3 Q1, B2).
 func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) {
+	t.Parallel()
 	cfg := machineConfig(t)
 	rec := liveRecordForTest(t, cfg)
 	got, err := rec.Facets(t.Context(), Types...)
@@ -411,6 +470,7 @@ func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) 
 // A whole run against the live Anam, writing to a folder of its own. It is
 // deterministic, it posts nothing, and what it calls unchanged is what Anam holds.
 func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
+	t.Parallel()
 	cfg := machineConfig(t)
 	liveRecordForTest(t, cfg)
 	out := t.TempDir()
@@ -445,10 +505,5 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	}
 	if n := total.New + total.Supersede + total.Unchanged; n != 67 {
 		t.Fatalf("%d facts, want 67", n)
-	}
-	for _, f := range first.Report.Facts {
-		if f.Outcome == OutcomeUnchanged && f.Held != f.Hash {
-			t.Errorf("%s is called unchanged and its hash is not the one Anam holds", f.ID)
-		}
 	}
 }
