@@ -3,9 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/propose"
 )
 
 func TestProposeNeedsASession(t *testing.T) {
@@ -94,14 +100,57 @@ func TestProposeRefusesATargetUnderEvidence(t *testing.T) {
 	if err := os.Mkdir(evidence, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := filepath.Join(dir, "config.yaml")
-	body := "data_root: " + dir + "\nanam_url: http://127.0.0.1:1\ncache_dir: " + filepath.Join(dir, "cache") + "\nlisten_address: 127.0.0.1:1\n"
+	body := "data_root: " + data + "\nanam_url: http://127.0.0.1:1\ncache_dir: " + filepath.Join(dir, "cache") + "\nlisten_address: 127.0.0.1:1\n"
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
 	err := run([]string{"propose", "2026-01-02-site", "--config", cfg, "--out", evidence}, &out, &errOut)
-	if err == nil || exitCode(err) == 0 {
-		t.Fatal("a target under evidence was accepted")
+	if code := exitCode(err); code != 2 || !strings.Contains(err.Error(), "under evidence") {
+		t.Fatalf("a target under evidence exited %d: %v", code, err)
+	}
+}
+
+// A target folder that is not there is the machine's failure and exits 3, a
+// payload that is not a fact is the data's and exits 1, and 2 is left for the
+// command line and the config (review 3.3 S4).
+func TestProposeExitsByWhatStoppedIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(data, "flights"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.yaml")
+	body := "data_root: " + data + "\nanam_url: http://127.0.0.1:1\ncache_dir: " + filepath.Join(dir, "cache") + "\nlisten_address: 127.0.0.1:1\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	err := run([]string{"propose", "2026-01-02-site", "--config", cfg, "--out", filepath.Join(dir, "none")}, &out, &errOut)
+	if code := exitCode(err); code != 3 || !strings.Contains(out.String(), `"ok": false`) {
+		t.Fatalf("a missing target exited %d: %v\n%s", code, err, out.String())
+	}
+	for name, c := range map[string]struct {
+		err  error
+		want int
+	}{
+		"a number with no spelling": {fmt.Errorf("%w: wire: an absent number was written", propose.ErrInvalid), 1},
+		"a file that failed":        {fmt.Errorf("%w: btfl_003.bbl", propose.ErrIncomplete), 1},
+		"a write that failed":       {fmt.Errorf("%w: disk full", propose.ErrIO), 3},
+		"a hung data root":          {fmt.Errorf("stat: %w", config.ErrNotAnswering), 3},
+		"a retryable file":          {fmt.Errorf("%w: %w", propose.ErrNotAnswering, propose.ErrIncomplete), 3},
+		"a step the caller missed":  {propose.ErrNeedsExtract, 2},
+		"a bad option":              {propose.ErrUsage, 2},
+		"something unnamed":         {errors.New("surprise"), 1},
+	} {
+		if got := exitCode(proposeExit(c.err)); got != c.want {
+			t.Errorf("%s exited %d, want %d", name, got, c.want)
+		}
 	}
 }

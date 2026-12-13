@@ -65,8 +65,8 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 	var w *writer.Writer
 	if !opt.DryRun {
 		var err error
-		if w, err = writer.New(out); err != nil {
-			return fail(err)
+		if w, err = writer.New(out, opt.Deadline); err != nil {
+			return fail(targetError(err))
 		}
 	}
 	client, err := anam.New(cfg.AnamURL, cfg.TokenFile, 0)
@@ -89,10 +89,24 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) (*Pro
 		return p, nil
 	}
 	if err := p.Commit(w); err != nil {
+		err = fmt.Errorf("%w: %w", ErrIO, err)
 		p.Report.OK, p.Report.Error = false, err.Error()
 		return p, err
 	}
 	return p, nil
+}
+
+// targetError says which kind of stop a target folder that could not be used is:
+// one the caller named wrongly, one that did not answer, or one the machine
+// could not read.
+func targetError(err error) error {
+	switch {
+	case errors.Is(err, writer.ErrRefused):
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	case errors.Is(err, config.ErrNotAnswering):
+		return fmt.Errorf("%w: %w", ErrNotAnswering, err)
+	}
+	return fmt.Errorf("%w: %w", ErrIO, err)
 }
 
 // proposeSession reads the folder and the cache, aligns, and proposes.

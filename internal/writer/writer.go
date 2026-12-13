@@ -23,6 +23,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/config"
 )
 
 // Outcome says what a Write did.
@@ -53,25 +56,88 @@ var folder = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 type Writer struct{ root string }
 
 // New returns a writer for the root, which must be an existing directory. The
-// root itself may be reached through a symlink, as a temp folder on a Mac is;
-// nothing below it may be.
-func New(root string) (*Writer, error) {
+// root is made absolute and every symlink on it is followed, to the deepest
+// folder that exists, before the check for a folder called evidence: so `.` from
+// inside an evidence folder, and a link that points into one, are refused as the
+// folder they name. The root itself may be reached through a symlink, as a temp
+// folder on a Mac is; nothing below it may be.
+//
+// The reads of the root run under the deadline, as the data root's do, since a
+// hung mount blocks a stat that no context reaches. A deadline of zero or less is
+// 30 seconds. A root that does not answer is config.ErrNotAnswering.
+func New(root string, deadline time.Duration) (*Writer, error) {
 	if root == "" {
 		return nil, fmt.Errorf("%w: no target folder", ErrRefused)
 	}
-	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(root)), "/") {
-		if strings.EqualFold(part, "evidence") {
-			return nil, fmt.Errorf("%w: the target %s is under evidence, which the workbench never writes", ErrRefused, root)
-		}
+	if deadline <= 0 {
+		deadline = 30 * time.Second
 	}
-	info, err := os.Stat(root)
+	type target struct {
+		path string
+		info os.FileInfo
+	}
+	got, err := config.Within("target folder "+root, deadline, func() (target, error) {
+		abs, err := resolve(root)
+		if err != nil {
+			return target{}, err
+		}
+		info, err := os.Stat(abs)
+		return target{abs, info}, err
+	})
 	if err != nil {
+		if errors.Is(err, config.ErrNotAnswering) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("target folder: %w", err)
 	}
-	if !info.IsDir() {
+	for _, p := range []string{filepath.Clean(root), got.path} {
+		if underEvidence(p) {
+			return nil, fmt.Errorf("%w: the target %s is under evidence, which the workbench never writes (it is %s)", ErrRefused, root, got.path)
+		}
+	}
+	if !got.info.IsDir() {
 		return nil, fmt.Errorf("%w: the target %s is not a folder", ErrRefused, root)
 	}
-	return &Writer{root: root}, nil
+	return &Writer{root: got.path}, nil
+}
+
+func underEvidence(p string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+		if strings.EqualFold(part, "evidence") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolve makes the path absolute and follows every symlink on it. A part that
+// does not exist yet is kept as written, after the deepest ancestor that does
+// exist has been resolved, so a target that is not there is judged by where it
+// would be.
+func resolve(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	var tail []string
+	for cur := abs; ; {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return real, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // Allowed checks a path relative to the root against the allow-list. It is the

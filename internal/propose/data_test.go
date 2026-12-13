@@ -424,7 +424,7 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	// Writing the same proposal again leaves the file alone. A whole second run,
 	// reading everything again, gives the same bytes: TestTwoRunsOf1212 and the
 	// command's own rerun, which the card records.
-	w, err := writer.New(out)
+	w, err := writer.New(out, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

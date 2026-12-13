@@ -2,6 +2,7 @@ package writer
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ const rel = "2026-12-12/workbench-2026-12-12-peace-park-fpv-analysis.jsonl"
 func TestAnAllowedPathIsWrittenWholeAndLeavesNoTempFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	w, err := New(root)
+	w, err := New(root, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestAnAllowedPathIsWrittenWholeAndLeavesNoTempFile(t *testing.T) {
 func TestUnchangedBytesAreNotWrittenAgain(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	w, _ := New(root)
+	w, _ := New(root, 0)
 	if _, err := w.Write(rel, []byte("x\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestUnchangedBytesAreNotWrittenAgain(t *testing.T) {
 
 func TestPathsOutsideTheAllowListAreRefused(t *testing.T) {
 	t.Parallel()
-	w, _ := New(t.TempDir())
+	w, _ := New(t.TempDir(), 0)
 	for _, bad := range []string{
 		"", "/abs/x.jsonl", "../2026-12-12/workbench-2026-12-12-a-b.jsonl",
 		"2026-12-12/../2026-12-12/workbench-2026-12-12-a-b.jsonl",
@@ -85,7 +86,7 @@ func TestPathsOutsideTheAllowListAreRefused(t *testing.T) {
 func TestAnEmptyFileOrPartialLineIsRefused(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	w, _ := New(root)
+	w, _ := New(root, 0)
 	for _, bad := range [][]byte{nil, {}, []byte("\n"), []byte("  \n\n"), []byte("no newline")} {
 		if _, err := w.Write(rel, bad); !errors.Is(err, ErrRefused) {
 			t.Errorf("%q: %v", bad, err)
@@ -102,7 +103,7 @@ func TestASymlinkOnTheWayIsRefused(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(root, "2026-12-12")); err != nil {
 		t.Skip(err)
 	}
-	w, _ := New(root)
+	w, _ := New(root, 0)
 	if _, err := w.Write(rel, []byte("x\n")); !errors.Is(err, ErrRefused) {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestASymlinkOnTheWayIsRefused(t *testing.T) {
 	if err := os.Symlink(filepath.Join(elsewhere, "victim"), filepath.Join(root2, rel)); err != nil {
 		t.Skip(err)
 	}
-	w2, _ := New(root2)
+	w2, _ := New(root2, 0)
 	if _, err := w2.Write(rel, []byte("x\n")); !errors.Is(err, ErrRefused) {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestTheRootMayBeReachedThroughASymlink(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip(err)
 	}
-	w, err := New(link)
+	w, err := New(link, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestOnlyThisTargetsStaleTempFilesAreSwept(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w, _ := New(root)
+	w, _ := New(root, 0)
 	if _, err := w.Write(rel, []byte("x\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -177,13 +178,13 @@ func TestATargetThatIsNotAFolderIsRefused(t *testing.T) {
 	if err := os.WriteFile(f, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(f); !errors.Is(err, ErrRefused) {
+	if _, err := New(f, 0); !errors.Is(err, ErrRefused) {
 		t.Fatal(err)
 	}
-	if _, err := New(""); !errors.Is(err, ErrRefused) {
+	if _, err := New("", 0); !errors.Is(err, ErrRefused) {
 		t.Fatal(err)
 	}
-	if _, err := New(filepath.Join(t.TempDir(), "none")); err == nil || strings.Contains(err.Error(), "refused") {
+	if _, err := New(filepath.Join(t.TempDir(), "none"), 0); err == nil || strings.Contains(err.Error(), "refused") {
 		t.Fatal(err)
 	}
 }
@@ -194,7 +195,65 @@ func TestATargetRootUnderEvidenceIsRefused(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(dir); !errors.Is(err, ErrRefused) {
+	if _, err := New(dir, 0); !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+}
+
+// A relative target is judged by the folder it names. `.` from inside an
+// evidence folder is that folder, and a link that points into one is too (review
+// 3.3 S1). The first test changes the working folder, so it is not parallel.
+func TestADotInsideAnEvidenceFolderIsRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flights", "2026-12-12-x", "evidence", "blackbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, rel := range []string{".", "", "./", "../blackbox"} {
+		if _, err := New(rel, 0); !errors.Is(err, ErrRefused) {
+			t.Errorf("%q: %v", rel, err)
+		}
+	}
+	// A folder that is not there is no target, whatever it would be under.
+	if _, err := New("not-yet", 0); err == nil {
+		t.Error("a target that is not there was accepted")
+	}
+}
+
+func TestALinkThatPointsIntoEvidenceIsRefused(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	evidence := filepath.Join(base, "flights", "2026-12-12-x", "evidence")
+	if err := os.MkdirAll(filepath.Join(evidence, "video"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "out")
+	if err := os.Symlink(filepath.Join(evidence, "video"), link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := New(link, 0); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a link into evidence: %v", err)
+	}
+	// A link above evidence, with a folder below it, is the same folder.
+	up := filepath.Join(base, "up")
+	if err := os.Symlink(filepath.Join(base, "flights", "2026-12-12-x"), up); err != nil {
+		t.Skip(err)
+	}
+	if _, err := New(filepath.Join(up, "evidence", "video"), 0); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a path through a link: %v", err)
+	}
+	// And a plain folder that is not under evidence still works.
+	if _, err := New(filepath.Join(base, "flights"), 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A target that is not there is an environment failure and not a refusal, and
+// the writer says which folder it looked for.
+func TestAMissingTargetIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	_, err := New(filepath.Join(t.TempDir(), "none"), 0)
+	if err == nil || errors.Is(err, ErrRefused) || !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
 }

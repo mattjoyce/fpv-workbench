@@ -38,9 +38,20 @@ var (
 	// ErrNotAnswering means the data root, the decoder or Anam did not answer
 	// (exit 3). Nothing is written.
 	ErrNotAnswering = errors.New("a dependency is not answering")
-	// ErrInvalid means a payload does not satisfy the live definition of its type,
-	// or an id is not what its identity template builds. The proposal stops (exit 1).
+	// ErrInvalid means the data does not make a fact: a payload does not satisfy
+	// the live definition of its type, an id is not what its identity template
+	// builds, or a number has no spelling. The proposal stops (exit 1).
 	ErrInvalid = errors.New("a payload does not satisfy the live definition")
+	// ErrIncomplete means align or extract failed on a file, so the proposal does
+	// not stand for the whole session. The files that did read are in the report,
+	// and nothing is written (exit 1, or 3 when a retry may help).
+	ErrIncomplete = errors.New("a file failed, so the proposal is not whole")
+	// ErrIO means the machine failed under the target folder: it is not there, or
+	// a write failed (exit 3).
+	ErrIO = errors.New("the target folder could not be used")
+	// ErrUsage means the caller asked for something the workbench refuses, such as
+	// a target folder under evidence (exit 2).
+	ErrUsage = errors.New("the command was used wrongly")
 )
 
 // Traces reads the traces extract left for an evidence file: *extract.Traces.
@@ -155,10 +166,10 @@ func Propose(ctx context.Context, in Input) (*Proposal, error) {
 func (b *build) run(ctx context.Context) error {
 	in := b.in
 	if len(in.Session) < 11 {
-		return fmt.Errorf("%q does not begin with a date", in.Session)
+		return fmt.Errorf("%w: %q does not begin with a date", ErrUsage, in.Session)
 	}
 	if _, err := time.Parse("2006-01-02", in.Session[:10]); err != nil {
-		return fmt.Errorf("%q does not begin with a date", in.Session)
+		return fmt.Errorf("%w: %q does not begin with a date", ErrUsage, in.Session)
 	}
 	if err := b.checkAlign(); err != nil {
 		return err
@@ -210,7 +221,10 @@ func (b *build) checkAlign() error {
 		if r.ExitCode() == 3 {
 			return fmt.Errorf("%w: align: %s", ErrNotAnswering, r.Error)
 		}
-		return fmt.Errorf("align: %s", r.Error)
+		if r.ExitCode() == 2 {
+			return fmt.Errorf("%w: align: %s", ErrUsage, r.Error)
+		}
+		return fmt.Errorf("%w: align: %s", ErrInvalid, r.Error)
 	}
 	for _, res := range r.Results {
 		switch {
@@ -257,7 +271,7 @@ func (b *build) times() error {
 	}
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
-		return fmt.Errorf("zone %s: %w", zone, err)
+		return fmt.Errorf("%w: zone %s: %w", ErrInvalid, zone, err)
 	}
 	b.zone = loc
 	b.rep.Zone = zone
@@ -281,11 +295,11 @@ func (b *build) times() error {
 func (b *build) add(typ, id string, payload any) error {
 	raw, err := marshal(payload)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", typ, id, err)
+		return fmt.Errorf("%w: %s %s: %w", ErrInvalid, typ, id, err)
 	}
 	h, err := wire.Hash(raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %s %s: %w", ErrInvalid, typ, id, err)
 	}
 	b.lines = append(b.lines, line{typ: typ, id: id, payload: raw, hash: h})
 	return nil
@@ -378,7 +392,7 @@ func (b *build) boxLog(res align.Result, f traces.File, pl align.Placement) erro
 	}
 	i := slices.IndexFunc(f.Logs, func(l traces.Log) bool { return l.Index == pl.Log })
 	if i < 0 {
-		return fmt.Errorf("%s: the traces hold no log %d", res.File, pl.Log)
+		return fmt.Errorf("%w: %s: the traces hold no log %d", ErrInvalid, res.File, pl.Log)
 	}
 	placement := b.placement(id, TypeBlackbox, radioID, TypeRadio, pl)
 	fact := Blackbox{ID: id, File: FileRef{Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(b.evidence[res.File].Size)},

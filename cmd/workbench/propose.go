@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 
@@ -51,15 +50,22 @@ func proposeCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if werr := writeReport(stdout, p.Report); werr != nil {
 		return werr
 	}
+	return proposeExit(err)
+}
+
+// proposeExit is the exit code of a stop, by what stopped it: 3 for the machine
+// (Anam, the data root, the decoder, the target folder, a write), 2 for a wrong
+// option or config, and 1 for the data, such as a payload that fails its
+// definition, a number with no spelling, or a file that failed. A step the caller
+// missed is 2, as it is for align.
+func proposeExit(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, config.ErrNotAnswering):
+	case errors.Is(err, propose.ErrNotAnswering), errors.Is(err, propose.ErrIO), errors.Is(err, config.ErrNotAnswering):
 		return exitError{exitDependency, err}
-	case errors.Is(err, propose.ErrNeedsExtract):
+	case errors.Is(err, propose.ErrNeedsExtract), errors.Is(err, propose.ErrUsage):
 		return exitError{exitUsage, err}
-	case errors.Is(err, propose.ErrInvalid):
-		return exitError{1, err}
 	}
-	return exitError{exitCode(err), fmt.Errorf("propose: %w", err)}
+	return exitError{1, err}
 }

@@ -606,7 +606,7 @@ func TestAnamNotAnsweringWritesNothingAndSaysSo(t *testing.T) {
 		t.Fatalf("%v %d", err, len(p.Bytes))
 	}
 	out := t.TempDir()
-	w, _ := writer.New(out)
+	w, _ := writer.New(out, 0)
 	if err := p.Commit(w); err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func TestACommittedProposalIsWrittenOnceAndLeftAloneAfterwards(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	out := t.TempDir()
-	w, err := writer.New(out)
+	w, err := writer.New(out, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +778,7 @@ func TestAProposalWithNoFactsWritesNoFile(t *testing.T) {
 	r.report.Results = nil
 	p := r.mustPropose()
 	out := t.TempDir()
-	w, _ := writer.New(out)
+	w, _ := writer.New(out, 0)
 	if err := p.Commit(w); err != nil || len(p.Bytes) != 0 {
 		t.Fatal(err)
 	}

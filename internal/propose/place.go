@@ -133,7 +133,7 @@ func (b *build) retire() error {
 		}
 		var old livePlacement
 		if err := json.Unmarshal(e.Payload, &old); err != nil {
-			return fmt.Errorf("a live %s fact is not a payload this version reads: %w", TypePlacement, err)
+			return fmt.Errorf("%w: a live %s fact is not a payload this version reads: %w", ErrInvalid, TypePlacement, err)
 		}
 		if old.SessionAt != b.sessionAt || old.Target.Type != TypeBlackbox || b.placed[old.ID] {
 			continue
