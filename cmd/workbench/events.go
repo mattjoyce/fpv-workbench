@@ -42,8 +42,7 @@ func eventsCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	}
 	cfg, err := config.Load(*path, nil)
 	if err != nil {
-		report := events.Report{Schema: events.ReportSchema, Version: resolveVersion(), Session: extract.SessionName(session), Error: err.Error(),
-			Events: []events.Event{}}
+		report := events.StoppedReport(resolveVersion(), extract.SessionName(session), err)
 		return errors.Join(writeReport(stdout, report), exitError{exitCode(err), err})
 	}
 	report := events.Run(ctx, cfg, session, events.Options{Version: resolveVersion(), Log: slog.New(slog.NewTextHandler(stderr, nil))})

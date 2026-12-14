@@ -172,6 +172,14 @@ func newReport(version, session string, p Params) Report {
 		Mappings: []Mapping{}, Suggestions: []Suggestion{}, Events: []Event{}, Arms: []ArmReport{}, Skipped: []Skipped{}}
 }
 
+// StoppedReport is the report of a run that stopped before it began, such as one
+// whose config would not load: a whole document with no events and the reason.
+func StoppedReport(version, session string, err error) Report {
+	r := newReport(version, session, DefaultParams())
+	r.Error = err.Error()
+	return r
+}
+
 // stop records why a run ended without a whole report.
 func (r *Report) stop(code int, err error) {
 	r.OK, r.Error, r.code = false, err.Error(), code
