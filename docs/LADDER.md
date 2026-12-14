@@ -30,6 +30,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 3.1 | `3.1-align-blackbox-to-radio` | Blackbox on the radio clock to 10 ms; packs |
 | 3.2 | `3.2-align-video-to-blackbox` | Clips placed by gyro and camera motion, OSD as a check |
 | 3.3 | `3.3-propose-placements` | `propose`: the second submission, as fpv facts files |
+| 3.4 | `3.4-submit-12-12` | 12-12 sent to Anam after Matt's clip check; clip placements as `analysis.placement` v2 |
 | 4.1 | `4.1-events` | Crashes, knocks, pulls, turtles, blocked arms |
 | 4.2 | `4.2-propose-events-and-explain` | Events and flights proposed; `explain` |
 | 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
