@@ -1,0 +1,125 @@
+package events
+
+import (
+	"cmp"
+	"math"
+	"slices"
+
+	"github.com/mattjoyce/fpv-workbench/internal/align"
+)
+
+// How a clip time was reached.
+const (
+	// BasisLog means the clip was placed on the event's own log by the fit of
+	// 3.2, so the clip time is the event's time in the log less the clip's offset
+	// on it, and the radio never comes into it.
+	BasisLog = "fitted-on-log"
+	// BasisRadioClock means the clip was not fitted to the event's log (a log under
+	// 20 s is not fitted to any clip), so the clip time is the event's instant on
+	// the radio clock less the clip's start on it, which goes through the clip's
+	// best placement and the log's own.
+	BasisRadioClock = "radio-clock"
+)
+
+// ClipRef is the clip an event falls in and where.
+type ClipRef struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+	// TimeS is the second of the clip's own clock the event is at, to the
+	// millisecond.
+	TimeS float64 `json:"time_s"`
+	Basis string  `json:"basis"`
+	// UncertaintyMs bounds the clip time by the placement's own reckoning, absent
+	// when the placement does not give one.
+	UncertaintyMs *int64 `json:"uncertainty_ms,omitempty"`
+}
+
+// clip is one placed clip, as Locate reads it.
+type clip struct {
+	file, sha  string
+	durationS  float64
+	startMs    int64
+	rate       float64
+	chainMs    *int64
+	placements []align.ClipPlacement
+}
+
+// Clips are the placed clips of a session. The zero value holds none.
+type Clips struct{ list []clip }
+
+// NewClips reads the clip results of an align report. durationS gives each clip's
+// length by its file, and a clip with no length is left out: an instant cannot be
+// said to be in a clip that has no end.
+func NewClips(results []align.Result, durationS map[string]float64) Clips {
+	var c Clips
+	for _, r := range results {
+		if r.Job != align.VideoJob || r.Clip == nil || r.Clip.Outcome != "placed" || durationS[r.File] <= 0 {
+			continue
+		}
+		cl := clip{file: r.File, sha: r.SHA256, durationS: durationS[r.File], startMs: r.Clip.StartMs, rate: r.Clip.Rate, placements: r.ClipPlacements}
+		if cl.rate <= 0 {
+			cl.rate = align.RateTrue
+		}
+		// The least chain uncertainty is the placement the summary's start is from.
+		for _, p := range r.ClipPlacements {
+			if p.ChainUncertaintyMs != nil && (cl.chainMs == nil || *p.ChainUncertaintyMs < *cl.chainMs) {
+				v := *p.ChainUncertaintyMs
+				cl.chainMs = &v
+			}
+		}
+		c.list = append(c.list, cl)
+	}
+	slices.SortStableFunc(c.list, func(a, b clip) int { return cmp.Compare(a.startMs, b.startMs) })
+	return c
+}
+
+// At is where an event is: in a blackbox log at a time since the log's first
+// frame, or only at an instant on the radio clock (a radio event, or an event in
+// a log that was not placed has no instant and so is left without a clip unless
+// its log is one a clip was fitted to).
+type At struct {
+	// File and Log name the blackbox log, empty for a radio event. OffsetS is the
+	// time since the log's first frame.
+	File    string
+	Log     int
+	OffsetS float64
+	// InstantMs is the instant on the radio clock, and HasInstant whether there is
+	// one.
+	InstantMs  int64
+	HasInstant bool
+}
+
+// Locate finds the clip an event is in. A clip fitted to the event's own log is
+// preferred to one reached through the radio clock, since the fit is direct. Of
+// the rest, the clip that started first wins, and none is a nil result.
+func (c Clips) Locate(at At) *ClipRef {
+	var viaClock *ClipRef
+	for _, cl := range c.list {
+		if at.File != "" {
+			for _, p := range cl.placements {
+				if p.ReferenceFile != at.File || p.ReferenceLog != at.Log {
+					continue
+				}
+				rate := p.ClipRate
+				if rate <= 0 {
+					rate = cl.rate
+				}
+				t := (at.OffsetS - float64(p.OffsetMs)/1000) / rate
+				if t >= 0 && t <= cl.durationS {
+					u := p.UncertaintyMs
+					return &ClipRef{File: cl.file, SHA256: cl.sha, TimeS: ms(t), Basis: BasisLog, UncertaintyMs: &u}
+				}
+			}
+		}
+		if viaClock == nil && at.HasInstant {
+			t := float64(at.InstantMs-cl.startMs) / 1000 / cl.rate
+			if t >= 0 && t <= cl.durationS {
+				viaClock = &ClipRef{File: cl.file, SHA256: cl.sha, TimeS: ms(t), Basis: BasisRadioClock, UncertaintyMs: cl.chainMs}
+			}
+		}
+	}
+	return viaClock
+}
+
+// ms rounds seconds to the millisecond.
+func ms(s float64) float64 { return math.Round(s*1000) / 1000 }
