@@ -127,6 +127,12 @@ func assemble(ctx context.Context, r *Report, rep align.Report, tr Reader, evide
 			w.blackbox(res)
 		case align.RadioJob:
 			w.radio(res)
+		case align.VideoJob:
+			// A clip that failed leaves events with no clip and no reason, so it is said.
+			// A clip that was not placed is an answer and not a failure.
+			if res.Status != align.StatusOK {
+				w.skip(exitData, res.File, 0, res.Reason, res.RetryMayHelp)
+			}
 		}
 	}
 	r.finish(checked)

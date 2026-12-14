@@ -16,7 +16,7 @@ Rung 4.1, `workbench events <session>`. Written 2026-12-14 by sonnet, before any
 - Where an event is, and which clip it is in. The script found the clip by comparing an instant with a clip's start and duration, after the instant had been derived through the log's placement. Split: an event has a place in its log (offset) and an instant on the radio clock. A separate step maps it to a clip, using the clip placement on the event's own log where there is one (the better evidence, no chain through the radio) and the clip's start on the radio clock where there is not (a log under 20 s is not fitted to any clip, and several of 12-12's crashes are in such logs).
 - Reading the CSV and detecting. The script decoded its own CSV. The workbench has the decoded traces in the cache. Detection reads only cached traces and never starts a tool.
 
-**State.** The workbench holds no state of its own. Inputs: the cached traces (rebuildable from the evidence), the align report (a function of the traces), the live Anam definition (read, not kept). Output: a report on stdout, which is derived. Nothing is written into the data root. The card says "in the cache", but the cache's job queue exists for heavy work that needs the one slot and a supervised process, and events are a pure function of cached values that runs in seconds, as `align` is, so it is not cached; the choice is listed in the report to the DA. The report is the one derived output, and a redirect keeps it.
+**State.** The workbench holds no state of its own. The inputs are the cached traces (rebuildable from the evidence), the align report (a function of the traces), the live Anam definition (read, not kept). The output is a report on stdout, which is derived. Nothing is written into the data root. The card says "in the cache", but the cache's job queue exists for heavy work that needs the one slot and a supervised process, and events are a pure function of cached values that runs in seconds, as `align` is, so it is not cached; the choice is listed in the report to the DA. The report is the one derived output, and a redirect keeps it.
 
 **Simple or only easy.** Easy would be a `switch` that returns an Anam kind from the detector. Simple is one table whose rows are `class, kind, severity, why`, with kind empty for a class Anam cannot hold.
 
@@ -45,8 +45,8 @@ Rung 4.1, `workbench events <session>`. Written 2026-12-14 by sonnet, before any
 Built: `internal/events` (table, params, detector, radio events, clip mapping, report, run), `workbench events <session>`, a copy of the live definition in testdata, tests.
 
 Weighed and left, with why.
-- Writing the events into the cache through the job queue: no. A pure function of cached values, and the slot is for tools.
-- One event per jolt, as the script wrote: no. Anam holds one per incident, and the counts on the card (19 knocks) are incidents.
-- Emitting `arm` and `disarm` as events: no. They have kinds but were not sent on 12-12, and they are the arm's own summary, so they are a separate list in the report (`arms`), which keeps the start and end attitude, the mode and the length.
-- The disarm reason from the `.event` file: not read. The traces do not keep it, and keeping it means a new decode version and a decode of every log on the NAS again. Left as a note to the DA.
-- Reading the CSV: no. Only cached traces.
+- Writing the events into the cache through the job queue. Not done. A pure function of cached values, and the slot is for tools.
+- One event per jolt, as the script wrote. Not done. Anam holds one per incident, and the counts on the card (19 knocks) are incidents.
+- Emitting `arm` and `disarm` as events. Not done. They have kinds but were not sent on 12-12, and they are the arm's own summary, so they are a separate list in the report (`arms`), which keeps the start and end attitude, the mode and the length.
+- The disarm reason from the `.event` file. Not read. The traces do not keep it, and keeping it means a new decode version and a decode of every log on the NAS again. Left as a note to the DA.
+- Reading the CSV. Not done. Only cached traces.

@@ -94,16 +94,6 @@ func Classes() []Class {
 	return out
 }
 
-// lookup gives the row of a class.
-func lookup(c Class) (mapping, bool) {
-	for _, m := range table {
-		if m.class == c {
-			return m, true
-		}
-	}
-	return mapping{}, false
-}
-
 // Checked is the table as it stood against a definition: every class with the
 // kind and severity it has, and the definition version they were checked
 // against. A Checked is the only way to a kind, so no event can carry one the
