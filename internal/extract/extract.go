@@ -63,7 +63,9 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 // tool that reads it. Traces.Read builds its key the same way. A reader that
 // holds its own store, as serve does, names an entry by kind with it and not
 // by job.
-func TraceKey(kind, digest, toolVersion string) resolver.Key { return cacheKey(kind, digest, toolVersion) }
+func TraceKey(kind, digest, toolVersion string) resolver.Key {
+	return cacheKey(kind, digest, toolVersion)
+}
 
 func decodeVersion() string { return fmt.Sprintf("4-m%d", blackbox.ModeTableRevision) }
 
