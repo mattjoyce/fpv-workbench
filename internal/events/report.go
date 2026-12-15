@@ -42,6 +42,9 @@ type Values struct {
 	// From and To are the flight modes of a change.
 	From string `json:"from,omitempty"`
 	To   string `json:"to,omitempty"`
+	// LastJoltS is the offset of the last jolt of the incident, in seconds, so that a
+	// caller can say where the incident ends as well as where it begins.
+	LastJoltS *float64 `json:"last_jolt_s,omitempty"`
 	// ArmS is how long the arm was, for a turtle.
 	ArmS *float64 `json:"arm_s,omitempty"`
 }

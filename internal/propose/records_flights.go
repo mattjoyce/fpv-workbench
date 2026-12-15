@@ -143,7 +143,8 @@ func (b *recBuild) nameFlights(sets []map[string]bool, live []heldFlight) {
 			b.rr.Flights.Matched++
 			continue
 		}
-		rp.id = fmt.Sprintf("flight:%s-pack-%d", b.in.Session[:10], rp.pack.Number)
+		// The name carries the session, since two sessions of one day each have a pack 1.
+		rp.id = fmt.Sprintf("flight:%s-pack-%d", b.in.Session, rp.pack.Number)
 		if _, taken := b.live[TypeFlight+"\x00"+rp.id]; taken {
 			rp.why = fmt.Sprintf("%s is on Anam for a flight that shares no arm with this pack", rp.id)
 			b.hold(TypeFlight, rp.id, ReasonFlightIDTaken, rp.why, nil)
@@ -258,32 +259,51 @@ func (b *recBuild) addFlight(rp *recPack) error {
 	if j, ok := b.meta.Judgement[rp.id]; ok {
 		fact.Judgement = &j
 	}
-	rearm := func(live fields) {
-		// An arm Anam already holds keeps the role and the inference a person gave it.
-		var held []FlightArm
-		_ = json.Unmarshal(live["arms"], &held)
-		for i, a := range fl.Arms {
-			for _, h := range held {
-				if h.LogID == a.LogID {
-					fl.Arms[i].Role, fl.Arms[i].Inferred = cmpOr(h.Role, a.Role), h.Inferred
-				}
-			}
-		}
-		f.set("arms", fl.Arms)
+	rearm := func(live fields) { b.carryFlightParts(rp.id, &fl, live, f) }
+	words := func(j session.Judgement) map[string]string {
+		return map[string]string{"summary": j.Summary, "outcome": j.Outcome, "note": j.Note}
 	}
-	overlay := func(j session.Judgement, o fields) {
-		for k, v := range map[string]string{"summary": j.Summary, "outcome": j.Outcome, "note": j.Note} {
-			if v != "" {
-				o.set(k, v)
-			}
-		}
-	}
-	if err := b.settle(fact, f, flightMeasured, flightJudged, []string{"recordings"}, rearm, overlay); err != nil {
+	if err := b.settle(fact, f, nil, fieldLists{flightMeasured, flightJudged, nil}, rearm, words); err != nil {
 		return err
 	}
 	b.facts[rp.id] = fact
 	b.order = append(b.order, fact)
 	return nil
+}
+
+// carryFlightParts lets a flight Anam holds keep what a person gave its arms and
+// what this run did not measure of them: an arm keeps its role and inference, and
+// an arm or a recording that Anam holds and this run did not find stays, one by one,
+// as an event's links do, since a log or a clip that was not read this time is not
+// one that left.
+func (b *recBuild) carryFlightParts(id string, fl *Flight, live, f fields) {
+	var held []FlightArm
+	_ = json.Unmarshal(live["arms"], &held)
+	for i, a := range fl.Arms {
+		for _, h := range held {
+			if h.LogID == a.LogID {
+				fl.Arms[i].Role, fl.Arms[i].Inferred = cmpOr(h.Role, a.Role), h.Inferred
+			}
+		}
+	}
+	for _, h := range held {
+		if !slices.ContainsFunc(fl.Arms, func(a FlightArm) bool { return a.LogID == h.LogID }) {
+			fl.Arms = append(fl.Arms, h)
+			b.carry(TypeFlight, "arms", id)
+		}
+	}
+	var recs []FlightRecording
+	_ = json.Unmarshal(live["recordings"], &recs)
+	for _, r := range recs {
+		if !slices.ContainsFunc(fl.Recordings, func(x FlightRecording) bool { return x.RecordingID == r.RecordingID }) {
+			fl.Recordings = append(fl.Recordings, r)
+			b.carry(TypeFlight, "recordings", id)
+		}
+	}
+	f.set("arms", fl.Arms)
+	if len(fl.Recordings) > 0 {
+		f.set("recordings", fl.Recordings)
+	}
 }
 
 func cmpOr(a, b string) string {

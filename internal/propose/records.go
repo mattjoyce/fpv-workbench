@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 	_ "time/tzdata" // the zone must not depend on the machine
 
@@ -26,6 +27,9 @@ const (
 	ReasonIDClash       = "id-clash"
 	ReasonFlightIDTaken = "flight-id-taken"
 	ReasonPacksDisagree = "packs-disagree"
+	// ReasonKindDiffers holds a detected event that stands where Anam holds an event
+	// of another kind.
+	ReasonKindDiffers = "kind-differs"
 )
 
 // The default note of an event the workbench found and nobody has looked at.
@@ -69,8 +73,10 @@ type recFact struct {
 	// Judgement is the session file's word for the id, when it has one.
 	Judgement *session.Judgement
 	// Kept is what Anam holds that the detector would have said otherwise.
-	Kept   *Kept
-	Fields fields
+	Kept *Kept
+	// Applied are the fields whose text the session file changed.
+	Applied []string
+	Fields  fields
 }
 
 // recHeld is something found and not proposed.
@@ -99,6 +105,11 @@ type recBuild struct {
 	packs  []*recPack
 
 	lines []line
+	// heldDets are the events the detector found and did not propose, with where they
+	// are, so that an event Anam holds at one is held and not "not found".
+	heldDets []heldDet
+	// heldLive is what became of the events Anam holds that a held event stands at.
+	heldLive map[string]recHeld
 	// facts are the lines' reasoning by id, and order the ids in the order of the file.
 	facts map[string]*recFact
 	order []*recFact
@@ -148,6 +159,9 @@ func WithRecords(ctx context.Context, in Input, p *Proposal, err error) (*Propos
 		p.rec = b
 	}
 	if rerr != nil && !errors.Is(rerr, ErrPartial) {
+		if b != nil {
+			p.Report.Records = b.rr
+		}
 		p.Bytes, p.Records = nil, nil
 		for i := range p.Report.Files {
 			p.Report.Files[i].Outcome = "not written, the records proposal is not whole"
@@ -174,9 +188,9 @@ func WithRecords(ctx context.Context, in Input, p *Proposal, err error) (*Propos
 // report. A nil build comes back with an error that stopped it before it began.
 func buildRecords(ctx context.Context, in Input, rep *Report) (*recBuild, error) {
 	b := &recBuild{in: in, rep: rep, defs: map[string]*definition{}, live: map[string]anam.Entry{}, known: map[string]bool{},
-		folder: map[string]bool{}, arms: map[armKey]events.ArmReport{}, places: map[armKey]align.Placement{}, facts: map[string]*recFact{},
+		folder: map[string]bool{}, heldLive: map[string]recHeld{}, arms: map[armKey]events.ArmReport{}, places: map[armKey]align.Placement{}, facts: map[string]*recFact{},
 		rr: &RecordsReport{Source: SourceRecords, Method: events.Method, Thresholds: events.DefaultParams(), MatchToleranceS: MatchToleranceS,
-			Matches: []Match{}, Kept: []Kept{}, NotFound: []NotFound{}, NeedsOK: []string{}, UnusedJudgement: []string{}, Suggestions: []events.Suggestion{}}}
+			Matches: []Match{}, Kept: []Kept{}, NotFound: []NotFound{}, NeedsOK: []string{}, Conflicts: []Conflict{}, HeldOnAnam: []HeldOnAnam{}, UnusedJudgement: []string{}, Suggestions: []events.Suggestion{}}}
 	if err := b.prepare(ctx); err != nil {
 		return b, err
 	}
@@ -337,6 +351,10 @@ func (b *recBuild) hold(typ, id, reason, detail string, e *events.Event) {
 	b.rep.Held = append(b.rep.Held, Held{Kind: kind, What: id, Reason: reason, Detail: detail})
 }
 
+// fieldLists says which fields of a type are measured, which are judged and which
+// are links that are kept from Anam when this run could not make them.
+type fieldLists struct{ measured, judged, links []string }
+
 // settle puts a fact together from what was measured, what a person wrote and,
 // for a fact Anam holds, what Anam holds. The measured fields are the evidence's
 // and are written as measured. The judged fields of a fact that is on Anam stand
@@ -344,9 +362,11 @@ func (b *recBuild) hold(typ, id, reason, detail string, e *events.Event) {
 // event, or reclassed it, or written what they saw, and the detector has seen
 // only the accelerometer. A field neither list names stays too, and a link that
 // this run could not make (no clip was found) is kept from Anam. The session
-// file's judgement then speaks last. rearm is called when the fact is on Anam,
-// to put right measured parts that hold judged members of their own.
-func (b *recBuild) settle(f *recFact, measured fields, mlist, jlist, links []string, rearm func(live fields), overlay func(session.Judgement, fields)) error {
+// file's words then apply, where they do not undo what a person wrote on Anam
+// (applyJudgement). rearm is called when the fact is on Anam, to put right
+// measured parts that hold judged members of their own. defaults are the
+// detector's words for the judged fields.
+func (b *recBuild) settle(f *recFact, measured, defaults fields, l fieldLists, rearm func(live fields), words func(session.Judgement) map[string]string) error {
 	final := fields{}
 	maps.Copy(final, measured)
 	if f.Live != nil {
@@ -357,14 +377,14 @@ func (b *recBuild) settle(f *recFact, measured fields, mlist, jlist, links []str
 		rearm(live)
 		maps.Copy(final, measured)
 		var carried []string
-		for _, k := range jlist {
+		for _, k := range l.judged {
 			if v, ok := live[k]; ok {
 				final[k] = v
 			} else {
 				delete(final, k)
 			}
 		}
-		for _, k := range links {
+		for _, k := range l.links {
 			if _, has := final[k]; !has {
 				if v, ok := live[k]; ok {
 					final[k] = v
@@ -373,7 +393,7 @@ func (b *recBuild) settle(f *recFact, measured fields, mlist, jlist, links []str
 			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(live)) {
-			if !slices.Contains(mlist, k) && !slices.Contains(jlist, k) {
+			if !slices.Contains(l.measured, k) && !slices.Contains(l.judged, k) {
 				final[k] = live[k]
 				carried = append(carried, k)
 			}
@@ -383,17 +403,59 @@ func (b *recBuild) settle(f *recFact, measured fields, mlist, jlist, links []str
 		}
 	}
 	if f.Judgement != nil {
-		overlay(*f.Judgement, final)
+		b.applyJudgement(f, final, defaults, words(*f.Judgement))
 	}
 	f.Fields = final
 	return nil
+}
+
+// jtext is the text of a JSON string, and empty for anything else.
+func jtext(raw json.RawMessage) string {
+	var s string
+	_ = json.Unmarshal(raw, &s)
+	return s
+}
+
+// machineWritten says a judged text is the workbench's own, or its predecessor's:
+// the detector's default for the field, or the note the 12-12 script put on what it
+// classed. Nobody has written it, so the session file's words may replace it.
+func machineWritten(field, text, def string) bool {
+	if text == def {
+		return true
+	}
+	return field == "note" && (strings.HasPrefix(text, "Classed from the accelerometer") || text == "Not yet checked on video.")
+}
+
+// applyJudgement lays the session file's words on a fact. They fill what is empty
+// and replace what the workbench wrote, and the fact is then listed as needing
+// Matt's word before it is sent (review Q4). They never replace what a person
+// wrote on Anam: that is a conflict, which is reported, and what Anam holds stands,
+// since the report cannot tell whether the session file's text or Anam's is the
+// newer. Whoever submits settles it, by correcting the session file or Anam.
+func (b *recBuild) applyJudgement(f *recFact, final, defaults fields, words map[string]string) {
+	for _, k := range slices.Sorted(maps.Keys(words)) {
+		v := words[k]
+		raw, has := final[k]
+		switch {
+		case v == "" || has && jtext(raw) == v:
+			continue
+		case f.Live != nil && has && !machineWritten(k, jtext(raw), jtext(defaults[k])):
+			b.rr.Conflicts = append(b.rr.Conflicts, Conflict{Type: f.Type, ID: f.ID, Field: k, Anam: jtext(raw), Session: v})
+			continue
+		}
+		final.set(k, v)
+		f.Applied = append(f.Applied, k)
+	}
 }
 
 // carry records, as the analysis proposal does, a field that the workbench did
 // not measure and took from the fact Anam holds.
 func (b *recBuild) carry(typ, field, id string) {
 	why := "the workbench found no clip for it in this run, so the link Anam holds stands"
-	if !slices.Contains(eventLinks, field) && field != "recordings" {
+	switch {
+	case field == "arms" || field == "recordings":
+		why = "Anam holds some that this run did not find, and a log or a clip not read this time has not left, so they stand"
+	case !slices.Contains(eventLinks, field):
 		why = "the workbench does not know this field, so the fact Anam holds keeps it"
 	}
 	for i, c := range b.rep.Carried {

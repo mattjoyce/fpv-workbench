@@ -86,6 +86,7 @@ func (b *recBuild) candidates() []*evCand {
 		}
 		if reason, detail := b.eventHeld(e, k, c.logID); reason != "" {
 			b.hold(TypeEvent, what, reason, detail, &e)
+			b.heldDets = append(b.heldDets, heldDet{det: detectedAt{logID: c.logID, kind: e.Kind, offsetS: e.OffsetS, lastS: lastJolt(e)}, held: recHeld{Type: TypeEvent, ID: what, Reason: reason, Detail: detail, Detected: &e}})
 			continue
 		}
 		var ok bool
@@ -96,13 +97,28 @@ func (b *recBuild) candidates() []*evCand {
 		}
 		if !ok {
 			b.hold(TypeEvent, what, ReasonNoFlight, "no flight is proposed for the pack the event is in", &e)
+			b.heldDets = append(b.heldDets, heldDet{det: detectedAt{logID: c.logID, kind: e.Kind, offsetS: e.OffsetS, lastS: lastJolt(e)}, held: recHeld{Type: TypeEvent, ID: what, Reason: ReasonNoFlight, Detail: "no flight is proposed for the pack the event is in", Detected: &e}})
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, stamp(e.AtMs, b.offset))
-		c.det = detectedAt{logID: c.logID, kind: e.Kind, offsetS: e.OffsetS, at: at, placed: true}
+		c.det = detectedAt{logID: c.logID, kind: e.Kind, offsetS: e.OffsetS, lastS: lastJolt(e), at: at, placed: true}
 		cands = append(cands, c)
 	}
 	return cands
+}
+
+// heldDet is an event the detector found and held back, and where it is.
+type heldDet struct {
+	det  detectedAt
+	held recHeld
+}
+
+// lastJolt is where an incident ends: its last jolt, or its only one.
+func lastJolt(e events.Event) float64 {
+	if e.Values.LastJoltS != nil {
+		return *e.Values.LastJoltS
+	}
+	return e.OffsetS
 }
 
 // eventHeld says why an event cannot be proposed, whatever flight it is in: its
@@ -146,6 +162,16 @@ func (b *recBuild) nameEvents(cands []*evCand) {
 		e := c.ev
 		fact := &recFact{Type: TypeEvent, Detected: &e, Pack: &c.flight.pack}
 		if p, ok := pairs[i]; ok {
+			if !p.sameKind {
+				// The same place and not the same thing: a leading jolt that is now a pull,
+				// say. Giving it the id would make one fact of two events, and minting
+				// beside it would make two of one, so it is held for a person.
+				id := liveEvs[p.live].id
+				b.hold(TypeEvent, id, ReasonKindDiffers, fmt.Sprintf("the detector now finds a %s (kind %s) where Anam holds an event of kind %s, so it is not proposed under that id or another", e.Class, e.Kind, liveEvs[p.live].kind), &e)
+				b.heldLive[id] = recHeld{Type: TypeEvent, ID: id, Reason: ReasonKindDiffers, Detail: "the detector finds a " + string(e.Class) + " at its place, not an event of its kind", Detected: &e}
+				b.rr.HeldOnAnam = append(b.rr.HeldOnAnam, HeldOnAnam{ID: id, Reason: ReasonKindDiffers, Detail: b.heldLive[id].Detail})
+				continue
+			}
 			fact.ID, fact.Live = liveEvs[p.live].id, &entries[p.live]
 			d := math.Round(p.distance*1000) / 1000
 			fact.Match = &Match{Type: TypeEvent, ID: fact.ID, Basis: p.basis, DistanceS: &d, Detected: string(e.Class)}
@@ -177,14 +203,42 @@ func (b *recBuild) nameEvents(cands []*evCand) {
 		b.rr.Events.Proposed++
 	}
 	b.rr.Events.Held = b.rr.Events.Proposable - b.rr.Events.Proposed
+	b.reportUnmatched(liveEvs, entries, taken)
+}
+
+func (b *recBuild) reportUnmatched(liveEvs []liveAt, entries []anam.Entry, taken map[int]bool) {
+	b.holdLive(liveEvs, taken)
 	for j, l := range liveEvs {
-		if !taken[j] {
+		if !taken[j] && b.heldLive[l.id].ID == "" {
 			var p struct {
 				Title string `json:"title"`
 			}
 			_ = json.Unmarshal(entries[j].Payload, &p)
 			b.rr.NotFound = append(b.rr.NotFound, NotFound{ID: l.id, Kind: l.kind, Title: p.Title})
 		}
+	}
+}
+
+// holdLive says which of the events Anam holds, that nothing proposed took, stand
+// where the detector found an event and held it back: they are held, and not
+// events the detector no longer finds.
+func (b *recBuild) holdLive(liveEvs []liveAt, taken map[int]bool) {
+	var rest []liveAt
+	for j, l := range liveEvs {
+		if !taken[j] && b.heldLive[l.id].ID == "" {
+			rest = append(rest, l)
+		}
+	}
+	dets := make([]detectedAt, len(b.heldDets))
+	for i, h := range b.heldDets {
+		dets[i] = h.det
+	}
+	for i, p := range matchEvents(dets, rest, MatchToleranceS) {
+		l := rest[p.live]
+		h := b.heldDets[i].held
+		h.ID = l.id
+		b.heldLive[l.id] = h
+		b.rr.HeldOnAnam = append(b.rr.HeldOnAnam, HeldOnAnam{ID: l.id, Reason: h.Reason, Detail: h.Detail})
 	}
 }
 
@@ -259,14 +313,10 @@ func (b *recBuild) addEvent(f *recFact, flightID, log string) error {
 			defaults[k] = v
 		}
 	}
-	overlay := func(j session.Judgement, o fields) {
-		for k, v := range map[string]string{"title": j.Title, "detail": j.Summary, "note": j.Note} {
-			if v != "" {
-				o.set(k, v)
-			}
-		}
+	words := func(j session.Judgement) map[string]string {
+		return map[string]string{"title": j.Title, "detail": j.Summary, "note": j.Note}
 	}
-	if err := b.settle(f, m, eventMeasured, eventJudged, eventLinks, func(fields) {}, overlay); err != nil {
+	if err := b.settle(f, m, defaults, fieldLists{eventMeasured, eventJudged, eventLinks}, func(fields) {}, words); err != nil {
 		return err
 	}
 	if f.Live != nil {

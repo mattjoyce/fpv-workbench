@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
@@ -101,6 +105,10 @@ func (b *recBuild) diff() error {
 	return nil
 }
 
+func (f *recFact) needsOK() bool {
+	return slices.Contains(f.Applied, "title") || slices.Contains(f.Applied, "detail") || slices.Contains(f.Applied, "summary")
+}
+
 // summarise puts what was kept from Anam, the judgement that named nothing and the
 // carried fields in the report.
 func (b *recBuild) summarise() {
@@ -110,10 +118,11 @@ func (b *recBuild) summarise() {
 		}
 	}
 	for _, f := range b.order {
-		if j := f.Judgement; j != nil && (j.Summary != "" || j.Title != "" && f.Type == TypeEvent) {
+		if f.needsOK() {
 			b.rr.NeedsOK = append(b.rr.NeedsOK, f.ID)
 		}
 	}
+	slices.SortFunc(b.rr.HeldOnAnam, func(x, y HeldOnAnam) int { return strings.Compare(x.ID, y.ID) })
 	slices.SortFunc(b.rr.NotFound, func(x, y NotFound) int { return strings.Compare(x.ID, y.ID) })
 	for _, k := range slices.Sorted(maps.Keys(b.meta.Judgement)) {
 		if (strings.HasPrefix(k, "event:") || strings.HasPrefix(k, "flight:")) && b.facts[k] == nil {
@@ -123,6 +132,27 @@ func (b *recBuild) summarise() {
 	slices.SortFunc(b.rep.Carried, func(x, y Carried) int {
 		return cmp.Or(strings.Compare(x.Type, y.Type), strings.Compare(x.Field, y.Field))
 	})
+}
+
+// markStale reports a records file of an earlier run that this run did not write
+// (it had no lines, or the write failed or never began). The analysis file is
+// written before the records file, so a run that stops between them leaves the
+// analysis facts on disk and an older records file beside them; the report says so,
+// and the file is left, since the writer only ever writes a proposal and a folder
+// the caller reads is not one the workbench tidies.
+func markStale(out, session string, p *Proposal, wrote bool, deadline time.Duration) {
+	if wrote || len(session) < 11 {
+		return
+	}
+	rel := path.Join(session[:10], "workbench-"+session+"-"+SourceRecords+".jsonl")
+	full := filepath.Join(out, filepath.FromSlash(rel))
+	if _, err := config.Within("stat "+rel, deadline, func() (os.FileInfo, error) { return os.Stat(full) }); err != nil {
+		return
+	}
+	if p.Report.Records == nil {
+		p.Report.Records = &RecordsReport{Source: SourceRecords}
+	}
+	p.Report.Records.StaleFile = rel
 }
 
 // render writes the file as the analysis file is written: a header of // lines
@@ -135,10 +165,46 @@ func (b *recBuild) render() []byte {
 		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))
 	}
 	fmt.Fprintf(&out, "// definitions: %s\n", strings.Join(defs, ", "))
+	// Lines that the submitter reads before it sends anything. needs-ok names a fact
+	// whose text is somebody's word that Matt has not agreed to; the file is refused
+	// unless it is given a flag that says he did. held names what Anam holds for a line
+	// that supersedes, so that a supersession made against another version is refused
+	// (a lost update).
+	for _, f := range b.order {
+		if f.needsOK() {
+			fmt.Fprintf(&out, "// %s %s %s\n", HeaderNeedsOK, f.Type, f.ID)
+		}
+	}
+	fmt.Fprintf(&out, "// approval-count: %d\n", len(b.rr.NeedsOK))
+	out.WriteString(heldHeaders(b.rep.Facts, RecordTypes))
 	for _, l := range b.lines {
 		fmt.Fprintf(&out, "{\"payload\":%s,\"type\":%q}\n", l.payload, l.typ)
 	}
 	return out.Bytes()
+}
+
+// The header lines the submitter reads, after "// definitions:". Their formats:
+//
+//	// needs-ok: <type> <id>
+//	// held: <type> <id> <content hash on Anam>
+const (
+	HeaderNeedsOK = "needs-ok:"
+	HeaderHeld    = "held:"
+)
+
+// heldHeaders records the expected hash for analysis supersessions and every
+// records line. A dash means the identity must still be absent.
+func heldHeaders(facts []FactReport, types []string) string {
+	var out strings.Builder
+	for _, f := range facts {
+		if slices.Contains(types, f.Type) && (f.Outcome == OutcomeSupersede || slices.Contains(RecordTypes, f.Type)) {
+			if f.Outcome == OutcomeNew {
+				f.Held = "-"
+			}
+			fmt.Fprintf(&out, "// %s %s %s %s\n", HeaderHeld, f.Type, f.ID, f.Held)
+		}
+	}
+	return out.String()
 }
 
 // incomplete is the stop for inputs the detector could not read: the events of a

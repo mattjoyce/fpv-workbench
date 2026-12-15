@@ -64,7 +64,8 @@ func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
 func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 	peak := inc.Jolts[inc.Peak]
 	thr, width := peak.Throttle, peak.WidthMs
-	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr}
+	last := ms(inc.Jolts[len(inc.Jolts)-1].OffsetS)
+	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr, LastJoltS: &last}
 	for _, j := range inc.Jolts {
 		v.JoltG = append(v.JoltG, round(j.G, 1))
 	}

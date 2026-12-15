@@ -31,11 +31,23 @@ type RecordsReport struct {
 	// NotFound lists the events Anam holds for this session that the detector does
 	// not find now. They are left as they are: a retraction is Matt's to make.
 	NotFound []NotFound `json:"not_found"`
-	// NeedsOK lists the facts whose title or summary is the session file's. Review
-	// Q4 lets measured facts and events marked inferred go to Anam as they surface,
-	// and asks for Matt's word first on a judged title or summary in his name, so
-	// the caller who submits asks about these before it does (Matt, 2026-12-13).
+	// NeedsOK lists the facts where the session file's words change what would
+	// be on Anam: a title or summary, new or replacing a default.
+	// Review Q4 lets measured facts and events marked inferred go to Anam as they
+	// surface, and asks for Matt's word first on a judged title or summary in his
+	// name. The records file names each of them in a `// needs-ok:` header line, and
+	// the submitter refuses the file without a flag that says Matt agreed.
 	NeedsOK []string `json:"needs_ok"`
+	// Conflicts are the session file's words that differ from what a person wrote on
+	// Anam. Anam's stand and the session file's are not applied.
+	Conflicts []Conflict `json:"conflicts"`
+	// HeldOnAnam are the events Anam holds that the detector finds and holds back
+	// for want of a placement, or a log on the record. They are not "not found".
+	HeldOnAnam []HeldOnAnam `json:"held_on_anam"`
+	// StaleFile is the path of a records file left from an earlier run, when this run
+	// writes no records file (it had no lines, or the write failed). It is left as it
+	// is, since the writer never removes a file.
+	StaleFile string `json:"stale_file,omitempty"`
 	// UnusedJudgement lists the ids in the session file's judgement section that
 	// begin `event:` or `flight:` and name no fact of this proposal, so a typo or an
 	// id that moved is seen and not silently ignored.
@@ -98,6 +110,23 @@ type Differ struct {
 	Field    string `json:"field"`
 	Held     string `json:"held"`
 	Detector string `json:"detector"`
+}
+
+// Conflict is a judged text where the session file and Anam say different things,
+// and Anam's was written by a person.
+type Conflict struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Field   string `json:"field"`
+	Anam    string `json:"anam"`
+	Session string `json:"session"`
+}
+
+// HeldOnAnam is an event Anam holds that the detector found and did not propose.
+type HeldOnAnam struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 // NotFound is an event on Anam that has no detected event now.

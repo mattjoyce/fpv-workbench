@@ -42,6 +42,8 @@ type ExplainReport struct {
 	OK    bool      `json:"ok"`
 	Error string    `json:"error,omitempty"`
 	Anam  *AnamInfo `json:"anam,omitempty"`
+	// Stopped says why the proposal did not stand, when it did not.
+	Stopped string `json:"stopped,omitempty"`
 	// Status is "proposed" for a fact that is a line of the file, "held" for one the
 	// workbench found and did not propose (Reason says why), and "left" for an event
 	// that Anam holds and the detector no longer finds.
@@ -97,7 +99,10 @@ var (
 // on what Anam holds. It reads what propose reads and writes nothing, and it
 // returns a report that says what happened and an error that says which kind of
 // stop it was (ErrUsage, ErrNotAnswering and the others of Run), or nil. A fact it
-// finds nowhere is ErrInvalid, the data's exit.
+// finds nowhere is ErrNotFound, the data's exit. When the records proposal stopped
+// for a reason of the data (a payload that fails its definition, say), explain
+// still says what it can of the id, and the report's Stopped says why the
+// proposal did not stand.
 //
 // The session is the caller's, or is read from Anam: an event's flight's session,
 // or a placement's target's folder; for an id that is not on Anam yet, the one
@@ -146,11 +151,16 @@ func Explain(ctx context.Context, cfg config.Config, id, sessionName string, opt
 		return stop(err)
 	}
 	p, err := proposeSession(ctx, cfg, sessionName, rec, opt)
-	if err != nil && !errors.Is(err, ErrPartial) {
+	if p == nil || p.rec == nil {
+		if err == nil {
+			err = fmt.Errorf("%w: the records proposal was not made", ErrInvalid)
+		}
 		return stop(err)
 	}
-	if p.rec == nil {
-		return stop(fmt.Errorf("%w: the records proposal was not made", ErrInvalid))
+	if err != nil && !errors.Is(err, ErrPartial) {
+		// The proposal stopped, but what it found before it stopped is still the
+		// evidence behind the id.
+		rep.Stopped = err.Error()
 	}
 	rep.Anam = p.Report.Anam
 	if err := p.rec.explain(p, id, rep); err != nil {
@@ -265,6 +275,13 @@ func (b *recBuild) explain(p *Proposal, id string, rep *ExplainReport) error {
 				return nil
 			}
 		}
+		if h, ok := b.heldLive[id]; ok {
+			rep.Status, rep.Reason = "held", h.Reason
+			rep.OnAnam = b.liveRaw(TypeEvent, id)
+			rep.Detected = h.Detected
+			rep.Why = append(rep.Why, "Anam holds this event and the detector found an event at its place and held it back, so the proposal leaves it as it is: "+h.Detail)
+			return nil
+		}
 		for _, n := range b.rr.NotFound {
 			if n.ID == id {
 				rep.Status = "left"
@@ -319,7 +336,7 @@ func (b *recBuild) explainEvent(f *recFact, rep *ExplainReport) {
 	}
 	switch {
 	case f.Match != nil:
-		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the one Anam already holds: the same log and a detected event %.3f s away (%s, within %.1f s). An id names no class and no clock, so a better alignment or a better classifier does not move it.", *f.Match.DistanceS, f.Match.Basis, MatchToleranceS))
+		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the one Anam already holds: the detected event is %.3f s from it, by %s (the tolerance is %.1f s). An id names no class and no clock, so a better alignment or a better classifier does not move it.", *f.Match.DistanceS, f.Match.Basis, MatchToleranceS))
 		rep.Why = append(rep.Why, "The measured fields (time, log, offset, clip, values, flight) are the evidence's now. The judged fields (kind, severity, title, detail, note, evidence, inferred) are what Anam holds, so what a person wrote or confirmed stands.")
 	default:
 		rep.Why = append(rep.Why, "Its id is new: it names the log's twelve digits and the event's offset in the log's own clock, which nothing the workbench improves can change. It goes to Anam marked inferred, with a note that nobody has checked it on video (review Q4).")

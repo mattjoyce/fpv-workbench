@@ -24,9 +24,12 @@ var RecordTypes = []string{TypeFlight, TypeEvent}
 // MatchToleranceS is how far apart, in seconds of a log's own clock (or of the
 // radio clock for an event that has no log on Anam), a detected event and an
 // event on Anam may be for the detector to be taken as seeing the same thing.
-// The offsets on Anam are rounded to a tenth of a second and a better placement
-// moves an instant by milliseconds, so half a second is wide for either and
-// narrow beside the 2 s a jolt is grouped by.
+// On a log the live offset is compared with the incident's whole span, from its
+// first jolt less the tolerance to its last jolt plus it. The risk is regrouping:
+// the detector joins jolts within 2 s, so a change of its rules, or of a jolt that
+// becomes a pull, moves where an incident begins by more than any placement
+// moves it (a better placement moves an instant by milliseconds, and the offsets
+// on Anam are rounded to a tenth of a second).
 const MatchToleranceS = 0.5
 
 // The fields of an event, by who writes them. A measured field is the evidence's

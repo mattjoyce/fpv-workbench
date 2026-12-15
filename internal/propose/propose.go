@@ -714,6 +714,7 @@ func (b *build) render() []byte {
 		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))
 	}
 	fmt.Fprintf(&out, "// definitions: %s\n", strings.Join(defs, ", "))
+	out.WriteString(heldHeaders(b.rep.Facts, Types))
 	for _, l := range b.lines {
 		fmt.Fprintf(&out, "{\"payload\":%s,\"type\":%q}\n", l.payload, l.typ)
 	}

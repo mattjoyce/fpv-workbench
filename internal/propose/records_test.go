@@ -29,7 +29,7 @@ var (
 	boxHex     = boxSHA[:12]
 	clipHex    = clipSHA[:12]
 	blockedHex = blockedSHA[:12]
-	flightID   = "flight:2026-12-12-pack-1"
+	flightID   = "flight:" + sessionName + "-pack-1"
 	knockID    = "event:2026-12-12-" + boxHex + "-20000"
 	crashID    = "event:2026-12-12-" + boxHex + "-57000"
 	turtleID   = "event:2026-12-12-" + boxHex + "-2-0"
@@ -150,7 +150,7 @@ func TestARerunAgainstItsOwnSubmissionChangesNothing(t *testing.T) {
 	first, _ := r.must()
 	r.holdsRecords(first)
 	again, rep := r.must()
-	if string(first.bytes) != string(again.bytes) {
+	if withoutHeld(first.bytes) != withoutHeld(again.bytes) {
 		t.Fatal("a rerun is not the same bytes")
 	}
 	for typ, want := range map[string]Counts{TypeFlight: {Unchanged: 1}, TypeEvent: {Unchanged: 4}} {
@@ -249,21 +249,21 @@ func TestTheHandEditedEventKeepsItsIdAndItsJudgedFieldsAndIsNotASecondFact(t *te
 
 // What a person set on an event Anam holds stands even where the detector says
 // otherwise. A correction of a kind is Matt's, and is his to supersede with.
-func TestAJudgedKindOnAnamStandsAgainstTheDetectorAndIsReported(t *testing.T) {
+func TestAJudgedSeverityAndTitleOnAnamStandAgainstTheDetectorAndAreReported(t *testing.T) {
 	t.Parallel()
 	r := newRecRig(t)
 	const id = "event:2026-12-12-pack-1-knock-053754"
-	r.holdsRaw(TypeEvent, liveKnock(id, "tumble", "major", "tumbled and flew on"))
+	r.holdsRaw(TypeEvent, liveKnock(id, "crash", "major", "tumbled and flew on"))
 	b, rep := r.must()
 	e := payloads(t, b)[id]
-	if e["kind"] != "tumble" || e["severity"] != "major" || e["title"] != "tumbled and flew on" {
+	if e["kind"] != "crash" || e["severity"] != "major" || e["title"] != "tumbled and flew on" {
 		t.Errorf("%v", e)
 	}
 	i := slices.IndexFunc(rep.Records.Kept, func(k Kept) bool { return k.ID == id })
 	if i < 0 {
 		t.Fatalf("nothing kept: %+v", rep.Records.Kept)
 	}
-	want := []Differ{{"kind", "tumble", "crash"}, {"severity", "major", "minor"}, {"title", "tumbled and flew on", "knock, flew on"}}
+	want := []Differ{{"severity", "major", "minor"}, {"title", "tumbled and flew on", "knock, flew on"}}
 	if !reflect.DeepEqual(rep.Records.Kept[i].Differ, want) {
 		t.Errorf("%+v", rep.Records.Kept[i].Differ)
 	}
@@ -277,7 +277,7 @@ func TestTheSessionFilesJudgementIsTheTitleDetailAndNoteAndSpeaksLast(t *testing
 	r.holdsRaw(TypeEvent, liveKnock(legacy, "crash", "minor", "knock, flew on"))
 	r.in.Meta = &session.Metadata{Version: 1, Judgement: map[string]session.Judgement{
 		crashID:                           {Title: "hit the gate", Summary: "Clipped the gate frame at speed.", Note: "Seen on video."},
-		legacy:                            {Note: "Matt: a knock, kept."},
+		legacy:                            {Note: "An older note from the session file."},
 		flightID:                          {Summary: "Two arms.", Outcome: "crashed", Note: "Pack one."},
 		"event:2026-12-12-0000000000aa-0": {Title: "a typo"},
 	}}
@@ -286,8 +286,13 @@ func TestTheSessionFilesJudgementIsTheTitleDetailAndNoteAndSpeaksLast(t *testing
 	if c := got[crashID]; c["title"] != "hit the gate" || c["detail"] != "Clipped the gate frame at speed." || c["note"] != "Seen on video." {
 		t.Errorf("%v", c)
 	}
-	if got[legacy]["note"] != "Matt: a knock, kept." || got[legacy]["title"] != "knock, flew on" {
+	// What a person wrote on Anam is not undone by the session file: the hand-edited
+	// event keeps the note that says how it was reclassed, and the clash is reported.
+	if got[legacy]["note"] != handEditedNote || got[legacy]["title"] != "knock, flew on" {
 		t.Errorf("%v", got[legacy])
+	}
+	if want := []Conflict{{Type: TypeEvent, ID: legacy, Field: "note", Anam: handEditedNote, Session: "An older note from the session file."}}; !reflect.DeepEqual(rep.Records.Conflicts, want) {
+		t.Errorf("%+v", rep.Records.Conflicts)
 	}
 	if f := got[flightID]; f["summary"] != "Two arms." || f["outcome"] != "crashed" || f["note"] != "Pack one." {
 		t.Errorf("%v", f)
@@ -631,5 +636,143 @@ func TestACancelledRunProposesNothing(t *testing.T) {
 	b, err := buildRecords(ctx, r.in, &rep)
 	if !errors.Is(err, ErrNotAnswering) || len(b.lines) != 0 {
 		t.Errorf("%v %d", err, len(b.lines))
+	}
+}
+
+// A new flight is named for its session, since two sessions of one day each have a
+// pack 1; one Anam holds keeps its name through the arms it shares.
+func TestTwoSessionsOfOneDayGetFlightsOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	a, b := newRecRig(t), newRecRig(t)
+	b.in.Session = "2026-12-12-yeo-park"
+	ba, _ := a.must()
+	bb, _ := b.must()
+	if payloads(t, ba)["flight:2026-12-12-test-field-pack-1"] == nil || payloads(t, bb)["flight:2026-12-12-yeo-park-pack-1"] == nil {
+		t.Errorf("%v %v", keysOf(payloads(t, ba)), keysOf(payloads(t, bb)))
+	}
+	// The other session's flight on Anam, with other arms, is not this one's.
+	a.holdsRaw(TypeFlight, `{"arms":[{"log_id":"bblog:ffffffffffff/1"}],"at":"2026-12-12T05:00:00.000+11:00","id":"flight:2026-12-12-yeo-park-pack-1","pack":1,"session_id":"session:2026-12-12-yeo-park","timing":{"basis":"synced"}}`)
+	got, _ := a.must()
+	if payloads(t, got)["flight:2026-12-12-test-field-pack-1"] == nil {
+		t.Error("another session's flight stopped this one")
+	}
+}
+
+// A kind that differs where an event stands is held, and is Anam's still.
+func TestAnEventOfAnotherKindAtTheSamePlaceIsHeldAndNotMintedBeside(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const id = "event:2026-12-12-pack-1-knock-053754"
+	r.holdsRaw(TypeEvent, liveKnock(id, "tumble", "major", "tumbled and flew on"))
+	b, rep := r.must()
+	got := payloads(t, b)
+	if got[id] != nil || got[knockID] != nil {
+		t.Errorf("an event of another kind took or duplicated the id: %v", keysOf(got))
+	}
+	if !slices.ContainsFunc(rep.Held, func(h Held) bool { return h.Reason == ReasonKindDiffers && h.What == id }) ||
+		!slices.ContainsFunc(rep.Records.HeldOnAnam, func(h HeldOnAnam) bool { return h.ID == id }) || len(rep.Records.NotFound) != 0 {
+		t.Errorf("%+v %+v", rep.Held, rep.Records)
+	}
+}
+
+// The detector joins jolts within 2 s, so a regrouping moves where an incident
+// begins by more than the tolerance while the jolt Anam named is inside it: the
+// offset is matched against the whole span, and no duplicate is minted.
+func TestARegroupedIncidentKeepsTheIdOfAJoltInsideItsSpan(t *testing.T) {
+	t.Parallel()
+	d := det("bblog:a/1", "crash", 20.0)
+	d.lastS = 21.4 // jolts at 20.0 and 21.4, now one incident
+	live := []liveAt{held("second", "bblog:a/1", "crash", 21.4), held("first", "bblog:a/1", "crash", 20.0)}
+	got := matchEvents([]detectedAt{d}, live, MatchToleranceS)
+	if got[0].live != 1 || got[0].distance != 0 {
+		t.Errorf("%+v", got)
+	}
+	// A live offset just past the span is matched within the tolerance, and one beyond is not.
+	if _, ok := matchEvents([]detectedAt{d}, []liveAt{held("x", "bblog:a/1", "crash", 21.85)}, MatchToleranceS)[0]; !ok {
+		t.Error("a jolt 0.45 s after the span is not matched")
+	}
+	if _, ok := matchEvents([]detectedAt{d}, []liveAt{held("x", "bblog:a/1", "crash", 21.95)}, MatchToleranceS)[0]; ok {
+		t.Error("a jolt 0.55 s after the span is matched")
+	}
+}
+
+// Anam holds an event on a log whose placement is held now: it is held, and not an
+// event the detector no longer finds.
+func TestAnEventAnamHoldsOnAHeldLogIsHeldAndNotNotFound(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.log1.Method = align.MethodFirstRow
+	const id = "event:2026-12-12-pack-1-knock-053754"
+	r.holdsRaw(TypeEvent, liveKnock(id, "crash", "minor", "knock, flew on"))
+	_, rep := r.must()
+	if len(rep.Records.NotFound) != 0 || !slices.ContainsFunc(rep.Records.HeldOnAnam, func(h HeldOnAnam) bool { return h.ID == id && h.Reason == ReasonLogHeld }) {
+		t.Errorf("%+v", rep.Records)
+	}
+}
+
+// A flight that Anam holds keeps an arm and a recording this run did not find.
+func TestAFlightKeepsTheArmsAndRecordingsAnamHoldsThatThisRunDidNotFind(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.holdsRaw(TypeFlight, fmt.Sprintf(`{"arms":[{"log_id":"bblog:%s/1"},{"log_id":"bblog:eeeeeeeeeeee/1","role":"flight"}],"at":"2026-12-12T05:00:00.000+11:00","id":"flight:old","pack":1,`+
+		`"recordings":[{"recording_id":"rec:%s","log_id":"bblog:%s/1"},{"recording_id":"rec:dddddddddddd","log_id":"bblog:eeeeeeeeeeee/1"}],"session_id":"session:%s","timing":{"basis":"synced"}}`, boxHex, clipHex, boxHex, sessionName))
+	b, rep := r.must()
+	f := payloads(t, b)["flight:old"]
+	arms, _ := f["arms"].([]any)
+	recs, _ := f["recordings"].([]any)
+	if len(arms) != 3 || len(recs) != 2 {
+		t.Errorf("%v %v", f["arms"], f["recordings"])
+	}
+	if !slices.ContainsFunc(rep.Carried, func(c Carried) bool { return c.Type == TypeFlight && c.Field == "arms" }) {
+		t.Errorf("%+v", rep.Carried)
+	}
+}
+
+// The header lines of the file: a line for each fact the session file's words change,
+// and for each supersession the hash Anam holds.
+func TestTheHeaderNamesWhatNeedsMattsWordAndWhatEachSupersessionWasMadeAgainst(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	first, _ := r.must()
+	r.holdsRecords(first)
+	r.log1.StartMs += 8
+	r.in.Meta = &session.Metadata{Version: 1, Judgement: map[string]session.Judgement{crashID: {Title: "hit the gate"}}}
+	b, rep := r.must()
+	text := string(b.bytes)
+	wantHeld := "// held: " + TypeEvent + " " + knockID + " " + factOf(rep, knockID).Held + "\n"
+	if !strings.Contains(text, "// needs-ok: "+TypeEvent+" "+crashID+"\n") || !strings.Contains(text, wantHeld) || !strings.HasPrefix(factOf(rep, knockID).Held, "sha256:") {
+		t.Errorf("%s", text)
+	}
+	if n := strings.Count(text, "// held: "); n != len(b.lines) {
+		t.Errorf("%d held lines", n)
+	}
+	r.holdsRecords(b)
+	again, next := r.must()
+	if len(next.Records.NeedsOK) != 0 || strings.Contains(string(again.bytes), "// needs-ok:") {
+		t.Fatal("already admitted judgement still requires approval")
+	}
+}
+
+// A stale records file of an earlier run is said, and left.
+func TestAStaleRecordsFileIsReportedWhenThisRunWritesNone(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	rel := "2026-12-12/workbench-" + sessionName + "-fpv-records.jsonl"
+	if err := os.MkdirAll(filepath.Join(out, "2026-12-12"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(rel)), []byte("// old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &Proposal{}
+	markStale(out, sessionName, p, false, time.Second)
+	if p.Report.Records == nil || p.Report.Records.StaleFile != rel {
+		t.Errorf("%+v", p.Report.Records)
+	}
+	q := &Proposal{}
+	markStale(out, sessionName, q, true, time.Second)
+	markStale(t.TempDir(), sessionName, q, false, time.Second)
+	if q.Report.Records != nil {
+		t.Errorf("%+v", q.Report.Records)
 	}
 }

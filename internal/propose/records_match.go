@@ -19,9 +19,11 @@ import (
 type detectedAt struct {
 	logID   string  // "bblog:<12 hex>/<n>" or "txlog:<12 hex>"
 	kind    string  // Anam's kind, from the class table
-	offsetS float64 // seconds into the log, or into the radio log
-	at      time.Time
-	placed  bool
+	offsetS float64 // seconds into the log, or into the radio log, of the first jolt
+	// lastS is the offset of the incident's last jolt, equal to offsetS for one jolt.
+	lastS  float64
+	at     time.Time
+	placed bool
 }
 
 // liveAt is what the matcher needs to know of an event Anam holds.
@@ -42,8 +44,10 @@ type pair struct {
 	live     int
 	distance float64
 	basis    string
-	// sameKind says the two agree on the kind.
+	// sameKind says the two agree on the kind. near is how far the live offset is from
+	// the detected incident's first jolt.
 	sameKind bool
+	near     float64
 }
 
 // The ways a pair is measured.
@@ -53,7 +57,12 @@ const (
 )
 
 // distance is how far apart a detected and a live event are, in seconds, and
-// false when they cannot be the same event.
+// false when they cannot be the same event. On a log the live offset is compared
+// with the whole span of the incident, from its first jolt to its last: the
+// detector groups jolts within 2 s, and a regrouping moves where an incident
+// begins by more than the tolerance while the jolt Anam named is still in it. A
+// live offset inside the span is at distance zero; near is how far it is from the
+// first jolt, which decides between two spans that both hold it.
 func distance(d detectedAt, l liveAt) (dist float64, basis string, ok bool) {
 	switch {
 	case l.logID == "":
@@ -65,7 +74,7 @@ func distance(d detectedAt, l liveAt) (dist float64, basis string, ok bool) {
 	case d.logID != l.logID:
 		return 0, "", false
 	case l.hasOffset:
-		return math.Abs(d.offsetS - l.offsetS), basisOffset, true
+		return math.Max(0, math.Max(d.offsetS-l.offsetS, l.offsetS-math.Max(d.lastS, d.offsetS))), basisOffset, true
 	case d.placed && l.hasAt:
 		return math.Abs(d.at.Sub(l.at).Seconds()), basisInstant, true
 	}
@@ -89,7 +98,7 @@ func matchEvents(det []detectedAt, live []liveAt, tolS float64) map[int]pair {
 			if !ok || dist > tolS {
 				continue
 			}
-			cands = append(cands, cand{i, j, pair{live: j, distance: dist, basis: basis, sameKind: d.kind == l.kind}})
+			cands = append(cands, cand{i, j, pair{live: j, distance: dist, basis: basis, sameKind: d.kind == l.kind, near: math.Abs(d.offsetS - l.offsetS)}})
 		}
 	}
 	out := map[int]pair{}
@@ -102,7 +111,7 @@ func matchEvents(det []detectedAt, live []liveAt, tolS float64) map[int]pair {
 			}
 		}
 		slices.SortFunc(todo, func(a, b cand) int {
-			return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(a.i, b.i), cmp.Compare(live[a.j].id, live[b.j].id))
+			return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(a.near, b.near), cmp.Compare(a.i, b.i), cmp.Compare(live[a.j].id, live[b.j].id))
 		})
 		for _, c := range todo {
 			if _, done := out[c.i]; done || taken[c.j] {

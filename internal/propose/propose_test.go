@@ -604,7 +604,9 @@ func TestAPlacementAnamHoldsThatIsNoLongerPlacedIsSentUnplacedWithAReason(t *tes
 			t.Errorf("%s: %+v", typ, c)
 		}
 	}
-	if string(third.Bytes) != string(second.Bytes) {
+	// The `// held:` lines say what Anam held when the file was made, so only the
+	// lines of facts are compared.
+	if withoutHeld(third.Bytes) != withoutHeld(second.Bytes) {
 		t.Fatal("the bytes moved")
 	}
 }
@@ -1566,4 +1568,11 @@ func TestTwoSessionsThatShareARadioLogDoNotRetireEachOthersPlacements(t *testing
 	if len(p.Report.StaleSynced) != 0 {
 		t.Errorf("%+v", p.Report.StaleSynced)
 	}
+}
+
+func withoutHeld(data []byte) string {
+	lines := strings.Split(string(data), "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(s string) bool {
+		return strings.HasPrefix(s, "// held:")
+	}), "\n")
 }
