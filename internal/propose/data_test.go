@@ -509,7 +509,8 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var total Counts
-	for typ, c := range first.Report.Summary {
+	for _, typ := range Types { // the analysis file's; the records file is TestLiveRecordsOf1212
+		c := first.Report.Summary[typ]
 		total.New += c.New
 		total.Supersede += c.Supersede
 		total.Unchanged += c.Unchanged
