@@ -109,6 +109,12 @@ func (b *recBuild) summarise() {
 			b.rr.Kept = append(b.rr.Kept, *f.Kept)
 		}
 	}
+	for _, f := range b.order {
+		if j := f.Judgement; j != nil && (j.Summary != "" || j.Title != "" && f.Type == TypeEvent) {
+			b.rr.NeedsOK = append(b.rr.NeedsOK, f.ID)
+		}
+	}
+	slices.SortFunc(b.rr.NotFound, func(x, y NotFound) int { return strings.Compare(x.ID, y.ID) })
 	for _, k := range slices.Sorted(maps.Keys(b.meta.Judgement)) {
 		if (strings.HasPrefix(k, "event:") || strings.HasPrefix(k, "flight:")) && b.facts[k] == nil {
 			b.rr.UnusedJudgement = append(b.rr.UnusedJudgement, k)

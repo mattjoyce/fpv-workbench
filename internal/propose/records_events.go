@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
@@ -221,7 +222,7 @@ func eventValues(e events.Event) map[string]wire.Num {
 // for the fields a person may judge.
 func (b *recBuild) measureEvent(id, flightID, log string, e events.Event) FlightEvent {
 	ev := FlightEvent{ID: id, FlightID: flightID, At: stamp(e.AtMs, b.offset), LogID: log, OffsetS: wire.Fixed(e.OffsetS, 1),
-		Kind: e.Kind, Severity: e.Severity, Title: e.Title, Detail: e.Detail, Values: eventValues(e)}
+		Kind: e.Kind, Severity: e.Severity, Title: cmpOr(e.Title, strings.ReplaceAll(e.Kind, "-", " ")), Detail: e.Detail, Values: eventValues(e)}
 	if e.Source.Type == "blackbox" {
 		ev.Timing = Timing{Basis: "inherited"}
 		ev.Evidence = []string{"blackbox"}

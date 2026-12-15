@@ -10,6 +10,8 @@ type RecordsReport struct {
 	// Source is the Anam source of the file, and File its path below the target
 	// root, empty when nothing was proposed.
 	Source string `json:"source"`
+	// W is the watermark of the read of Anam that the records were matched against.
+	W uint64 `json:"anam_w"`
 	// Method and Thresholds are the detector's, as in `workbench events`.
 	Method          string        `json:"method"`
 	Thresholds      events.Params `json:"thresholds"`
@@ -29,6 +31,11 @@ type RecordsReport struct {
 	// NotFound lists the events Anam holds for this session that the detector does
 	// not find now. They are left as they are: a retraction is Matt's to make.
 	NotFound []NotFound `json:"not_found"`
+	// NeedsOK lists the facts whose title or summary is the session file's. Review
+	// Q4 lets measured facts and events marked inferred go to Anam as they surface,
+	// and asks for Matt's word first on a judged title or summary in his name, so
+	// the caller who submits asks about these before it does (Matt, 2026-12-13).
+	NeedsOK []string `json:"needs_ok"`
 	// UnusedJudgement lists the ids in the session file's judgement section that
 	// begin `event:` or `flight:` and name no fact of this proposal, so a typo or an
 	// id that moved is seen and not silently ignored.

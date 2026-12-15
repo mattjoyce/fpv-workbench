@@ -16,7 +16,9 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/events"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 	"github.com/mattjoyce/fpv-workbench/internal/writer"
 )
@@ -293,6 +295,14 @@ func TestTheSessionFilesJudgementIsTheTitleDetailAndNoteAndSpeaksLast(t *testing
 	if !reflect.DeepEqual(rep.Records.UnusedJudgement, []string{"event:2026-12-12-0000000000aa-0"}) {
 		t.Errorf("%v", rep.Records.UnusedJudgement)
 	}
+	// A title or a summary is a judgement in somebody's name: it is listed so that the
+	// caller asks Matt before it submits (review Q4). A note alone is not.
+	if want := []string{flightID, crashID}; !reflect.DeepEqual(rep.Records.NeedsOK, want) {
+		t.Errorf("needs ok %v, want %v", rep.Records.NeedsOK, want)
+	}
+	if rep.Records.W != 453 {
+		t.Errorf("W %d", rep.Records.W)
+	}
 	// Without the judgement a new event's title is the detector's default.
 	plain, _ := newRecRig(t).must()
 	if payloads(t, plain)[crashID]["title"] != "crash, ended upside down" {
@@ -543,5 +553,83 @@ func TestTheJudgedAndMeasuredFieldsOfAnEventAreTheWholeOfItsSchema(t *testing.T)
 				t.Errorf("%s: %s is not in the definition", typ, name)
 			}
 		}
+	}
+}
+
+func TestAnEventWithNoTitleOfItsOwnIsNamedForItsKind(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	b, _ := r.must()
+	e := b.facts[crashID].Detected
+	blank := *e
+	blank.Title, blank.Kind = "", "failed-takeoff"
+	if got := b.measureEvent("event:2026-12-12-aa-1", flightID, "bblog:aa/1", blank).Title; got != "failed takeoff" {
+		t.Errorf("%q", got)
+	}
+}
+
+// failing is a cache that cannot read one file.
+type failing struct {
+	fakeTraces
+	path string
+	err  error
+}
+
+func (f failing) Read(ctx context.Context, ev session.Evidence) (traces.File, error) {
+	if ev.Path == f.path {
+		return traces.File{}, f.err
+	}
+	return f.fakeTraces.Read(ctx, ev)
+}
+
+// A file the detector cannot read leaves its events missing, so the proposal is
+// not whole: a failure no retry would fix still writes the rest and is not ok
+// (exit 1), and one a retry may fix writes nothing (exit 3), as the analysis
+// proposal does for a file that failed.
+func TestAFileTheDetectorCannotReadMakesTheProposalPartialOrStopsIt(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.in.Traces = failing{r.in.Traces.(fakeTraces), blockedPath, errors.New("the traces are damaged")}
+	b, rep, err := r.records()
+	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, ErrPartial) || errors.Is(err, ErrRetryable) {
+		t.Fatalf("%v", err)
+	}
+	if b == nil || len(b.bytes) == 0 || payloads(t, b)[knockID] == nil || payloads(t, b)[blockedID] != nil {
+		t.Errorf("the rest of the session was not proposed: %v", keysOf(payloads(t, b)))
+	}
+	if !slices.ContainsFunc(rep.Held, func(h Held) bool { return h.Reason == ReasonFileFailed && strings.Contains(h.Detail, "damaged") }) {
+		t.Errorf("%+v", rep.Held)
+	}
+	// WithRecords keeps the file and says the run is not ok.
+	r.in.Align = r.align()
+	rep2 := r.rep
+	rep2.Definitions, rep2.Summary = map[string]int{}, map[string]Counts{}
+	p, err := WithRecords(context.Background(), r.in, &Proposal{Report: rep2}, nil)
+	if !errors.Is(err, ErrPartial) || p.Records == nil || p.Report.OK {
+		t.Errorf("%v %+v", err, p.Records)
+	}
+
+	r = newRecRig(t)
+	r.in.Traces = failing{r.in.Traces.(fakeTraces), blockedPath, fmt.Errorf("%w: the share did not answer", extract.ErrCache)}
+	r.in.Align = r.align()
+	rep3 := r.rep
+	rep3.Definitions, rep3.Summary = map[string]int{}, map[string]Counts{}
+	p, err = WithRecords(context.Background(), r.in, &Proposal{Report: rep3, Bytes: []byte("{}\n"), Rel: "x"}, nil)
+	if !errors.Is(err, ErrRetryable) || len(p.Bytes) != 0 || p.Records != nil {
+		t.Errorf("%v %v", err, p)
+	}
+}
+
+func TestACancelledRunProposesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.in.Align = r.align()
+	rep := r.rep
+	rep.Definitions, rep.Summary = map[string]int{}, map[string]Counts{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b, err := buildRecords(ctx, r.in, &rep)
+	if !errors.Is(err, ErrNotAnswering) || len(b.lines) != 0 {
+		t.Errorf("%v %d", err, len(b.lines))
 	}
 }

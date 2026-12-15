@@ -176,7 +176,7 @@ func buildRecords(ctx context.Context, in Input, rep *Report) (*recBuild, error)
 	b := &recBuild{in: in, rep: rep, defs: map[string]*definition{}, live: map[string]anam.Entry{}, known: map[string]bool{},
 		folder: map[string]bool{}, arms: map[armKey]events.ArmReport{}, places: map[armKey]align.Placement{}, facts: map[string]*recFact{},
 		rr: &RecordsReport{Source: SourceRecords, Method: events.Method, Thresholds: events.DefaultParams(), MatchToleranceS: MatchToleranceS,
-			Matches: []Match{}, Kept: []Kept{}, NotFound: []NotFound{}, UnusedJudgement: []string{}, Suggestions: []events.Suggestion{}}}
+			Matches: []Match{}, Kept: []Kept{}, NotFound: []NotFound{}, NeedsOK: []string{}, UnusedJudgement: []string{}, Suggestions: []events.Suggestion{}}}
 	if err := b.prepare(ctx); err != nil {
 		return b, err
 	}
@@ -249,7 +249,7 @@ func (b *recBuild) readRecord(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: reading the facts Anam holds: %w", ErrNotAnswering, err)
 	}
-	b.facets = got
+	b.facets, b.rr.W = got, got.W
 	for _, e := range got.Entries {
 		var p struct {
 			ID string `json:"id"`
