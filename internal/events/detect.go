@@ -130,6 +130,9 @@ type Arm struct {
 	// EndVolts is the median pack voltage over the last rows, zero when the log has
 	// no voltage.
 	EndVolts float64 `json:"end_volts,omitempty"`
+	// Complete is whether the log ended cleanly, as its header says; nil when the
+	// cache holds no word on it.
+	Complete *bool `json:"complete,omitempty"`
 	// Incidents are not in the report with the arm: each is an event of its own.
 	Incidents []Incident `json:"-"`
 }
@@ -237,6 +240,10 @@ func Detect(l traces.Log, p Params) (Arm, error) {
 	}
 	arm := Arm{DurationS: s.t[n-1], Start: p.attitude(zs), End: p.attitude(ze), StartZ: round(zs, 3), EndZ: round(ze, 3),
 		Turtle: zs < -p.UprightG, Mode: s.armedMode(), Incidents: []Incident{}}
+	if c, ok := l.Info["clean_end"]; ok {
+		clean := c == "true"
+		arm.Complete = &clean
+	}
 	if len(s.vbat) > 0 {
 		if v := median(s.vbat[n-k:]); !math.IsNaN(v) {
 			arm.EndVolts = round(v, 2)

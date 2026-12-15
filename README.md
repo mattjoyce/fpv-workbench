@@ -48,6 +48,13 @@ Rung 4.1 adds `events`. It finds the session's crashes, landings, knocks, pulls,
 go run ./cmd/workbench events 2026-12-12-peace-park > events.json
 ```
 
+Rung 4.2 makes `propose` write a second file, of the session's flights (one per pack) and events, for the Anam source `fpv-records`, and adds `explain`. An event or flight Anam already holds keeps its id, found by where it is and not by what it is called, and keeps what a person wrote in its judged fields (kind, title, note and the rest); the evidence supplies only the measured ones. A new event is named for its log and its offset, and goes to Anam marked inferred. Titles and summaries that are somebody's words come from the session file's judgement section, keyed by fact id. `explain` prints the evidence behind one event, flight or placement: what `propose` would write for it, why, and what Anam holds. Both need Anam and post nothing.
+
+```bash
+go run ./cmd/workbench propose 2026-12-12-peace-park --dry-run > report.json
+go run ./cmd/workbench explain event:2026-12-12-pack-2-crash-054651
+```
+
 ## Local quality gate
 
 Use the patched Go toolchain named in `go.mod`, or a newer patched release. Clone [go-quality](https://github.com/mattjoyce/go-quality) at `~/Projects/go-quality`. In each new workbench clone run `git config core.hooksPath .githooks`. The hook runs the same gate as CI before each push.

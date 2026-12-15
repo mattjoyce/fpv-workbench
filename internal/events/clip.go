@@ -135,3 +135,66 @@ func (c Clips) Locate(at At) *ClipRef {
 
 // ms rounds seconds to the millisecond.
 func ms(s float64) float64 { return math.Round(s*1000) / 1000 }
+
+// Cover is a clip and how much of a blackbox log's arm it holds.
+type Cover struct {
+	File   string
+	SHA256 string
+	// ArmAtS is the second of the clip's own clock at which the log's first frame
+	// falls, negative when the clip began after the log did.
+	ArmAtS float64
+	// Covers is "whole" when the clip holds the whole arm, "start-cut" when it
+	// began after the arm did, "end-cut" when it ended before the arm, "partial"
+	// when both, and "no-arm" when the arm is not in the clip at all: the words of
+	// activity.flight's recordings.
+	Covers string
+	// Basis is how the clip was reached: BasisLog when it was fitted to this log,
+	// BasisRadioClock when the log's first frame was taken through the radio clock.
+	Basis string
+}
+
+// Covering lists the clips that hold some of a log's arm, in the order the clips
+// start, each with where the log's arm begins on it and how much of the arm it
+// holds. A clip fitted to the log is read by that fit, and any other by the radio
+// clock, from the log's first frame at startMs (a log that was not placed has none:
+// pass hasStart false, and only a fitted clip is listed). armS is the arm's length
+// in seconds.
+func (c Clips) Covering(file string, log int, startMs int64, hasStart bool, armS float64) []Cover {
+	var out []Cover
+	for _, cl := range c.list {
+		var from, rate float64
+		basis := ""
+		for _, p := range cl.placements {
+			if p.ReferenceFile == file && p.ReferenceLog == log {
+				rate = p.ClipRate
+				if rate <= 0 {
+					rate = cl.rate
+				}
+				from, basis = -float64(p.OffsetMs)/1000/rate, BasisLog
+				break
+			}
+		}
+		if basis == "" {
+			if !hasStart {
+				continue
+			}
+			rate = cl.rate
+			from, basis = float64(startMs-cl.startMs)/1000/rate, BasisRadioClock
+		}
+		to := from + armS/rate
+		startIn, endIn := from >= 0, to <= cl.durationS
+		covers := "whole"
+		switch {
+		case to < 0 || from > cl.durationS:
+			covers = "no-arm"
+		case !startIn && !endIn:
+			covers = "partial"
+		case !startIn:
+			covers = "start-cut"
+		case !endIn:
+			covers = "end-cut"
+		}
+		out = append(out, Cover{File: cl.file, SHA256: cl.sha, ArmAtS: ms(from), Covers: covers, Basis: basis})
+	}
+	return out
+}

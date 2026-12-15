@@ -42,6 +42,11 @@ type Values struct {
 	// From and To are the flight modes of a change.
 	From string `json:"from,omitempty"`
 	To   string `json:"to,omitempty"`
+	// LastJoltS is the offset of the last jolt of the incident, in seconds, so that a
+	// caller can say where the incident ends as well as where it begins.
+	LastJoltS *float64 `json:"last_jolt_s,omitempty"`
+	// ArmS is how long the arm was, for a turtle.
+	ArmS *float64 `json:"arm_s,omitempty"`
 }
 
 // Event is one thing that happened in a flight, found in the logs. It is a value.
@@ -82,18 +87,23 @@ type Event struct {
 
 // ArmReport is what was found of one arm, whether or not it had an event.
 type ArmReport struct {
-	File      string   `json:"file"`
-	SHA256    string   `json:"sha256"`
-	Log       int      `json:"log"`
-	Placed    bool     `json:"placed"`
-	Start     string   `json:"start,omitempty"`
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+	Log    int    `json:"log"`
+	Placed bool   `json:"placed"`
+	Start  string `json:"start,omitempty"`
+	// StartMs is the log's first frame on the radio clock, as in a placement, for a
+	// placed arm.
+	StartMs   int64    `json:"start_ms,omitempty"`
 	DurationS float64  `json:"duration_s"`
 	From      Attitude `json:"from"`
 	To        Attitude `json:"to"`
 	Turtle    bool     `json:"turtle"`
 	Mode      string   `json:"mode"`
 	EndVolts  float64  `json:"end_volts,omitempty"`
-	Events    int      `json:"events"`
+	// Complete is whether the log ended cleanly, nil when the cache does not say.
+	Complete *bool `json:"complete,omitempty"`
+	Events   int   `json:"events"`
 }
 
 // Suggestion is a class the detector found and Anam has no kind for. It is for
@@ -157,6 +167,9 @@ type Report struct {
 	Duplicates int       `json:"duplicates"`
 	Skipped    []Skipped `json:"skipped"`
 	Summary    Summary   `json:"summary"`
+	// Clips are the clips that were placed, for a caller that asks how much of an
+	// arm one holds (Covering). They are not in the JSON.
+	Clips Clips `json:"-"`
 
 	code int
 }

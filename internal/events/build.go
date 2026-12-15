@@ -52,7 +52,8 @@ func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
 			title = "turtle, ended " + lie(arm.End)
 		}
 		detail := fmt.Sprintf("The arm started on its back (z %s g) and ended %s.", g1(arm.StartZ), arm.End)
-		out = append(out, b.make(Turtle, src, 0, pl, title, detail, Values{Start: arm.Start, End: arm.End}))
+		armS := round(arm.DurationS, 1)
+		out = append(out, b.make(Turtle, src, 0, pl, title, detail, Values{Start: arm.Start, End: arm.End, ArmS: &armS}))
 	}
 	for _, inc := range arm.Incidents {
 		out = append(out, b.incident(src, arm, inc, pl))
@@ -63,7 +64,8 @@ func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
 func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 	peak := inc.Jolts[inc.Peak]
 	thr, width := peak.Throttle, peak.WidthMs
-	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr}
+	last := ms(inc.Jolts[len(inc.Jolts)-1].OffsetS)
+	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr, LastJoltS: &last}
 	for _, j := range inc.Jolts {
 		v.JoltG = append(v.JoltG, round(j.G, 1))
 	}

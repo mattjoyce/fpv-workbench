@@ -109,20 +109,33 @@ type Proposal struct {
 	// Bytes is the file, header and lines. Empty when no fact was proposed, and
 	// then nothing is written.
 	Bytes []byte
+	// Records is the second file, of flights and events for the source
+	// fpv-records (rung 4.2), nil when there is none. rec is how it was made.
+	Records *File
+	rec     *recBuild
 }
 
 // Commit writes the file through the writer and records what it did. A proposal
 // with no facts writes nothing, since an empty file crashes the submitter.
 func (p *Proposal) Commit(w *writer.Writer) error {
-	if len(p.Bytes) == 0 {
+	var files []File
+	if len(p.Bytes) > 0 {
+		files = append(files, File{Rel: p.Rel, Bytes: p.Bytes})
+	}
+	if p.Records != nil && len(p.Records.Bytes) > 0 {
+		files = append(files, *p.Records)
+	}
+	if len(files) == 0 {
 		p.Report.Files = []FileReport{}
 		return nil
 	}
-	out, err := w.Write(p.Rel, p.Bytes)
-	if err != nil {
-		return err
+	for i, f := range files {
+		out, err := w.Write(f.Rel, f.Bytes)
+		if err != nil {
+			return err
+		}
+		p.Report.Files[i].Outcome = string(out)
 	}
-	p.Report.Files[0].Outcome = string(out)
 	return nil
 }
 
@@ -701,6 +714,7 @@ func (b *build) render() []byte {
 		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))
 	}
 	fmt.Fprintf(&out, "// definitions: %s\n", strings.Join(defs, ", "))
+	out.WriteString(heldHeaders(b.rep.Facts, Types))
 	for _, l := range b.lines {
 		fmt.Fprintf(&out, "{\"payload\":%s,\"type\":%q}\n", l.payload, l.typ)
 	}

@@ -526,18 +526,19 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var total Counts
-	for typ, c := range first.Report.Summary {
+	for _, typ := range Types { // the analysis file's; the records file is TestLiveRecordsOf1212
+		c := first.Report.Summary[typ]
 		total.New += c.New
 		total.Supersede += c.Supersede
 		total.Unchanged += c.Unchanged
 		t.Logf("%-28s new %2d supersede %2d unchanged %2d", typ, c.New, c.Supersede, c.Unchanged)
 	}
-	if n := total.New + total.Supersede + total.Unchanged; n != 67 {
-		t.Fatalf("%d facts, want 67", n)
+	if n := total.New + total.Supersede + total.Unchanged; n != 78 {
+		t.Fatalf("%d facts, want 78", n)
 	}
-	// Since the submission at W 498 (card 3.4) Anam holds this proposal, so a
+	// Since the submission at W 509 (card 3.4) Anam holds this proposal, so a
 	// change here is a change in what the workbench measures.
 	if total.New+total.Supersede != 0 {
-		t.Errorf("%d new and %d superseding against Anam, want all 67 unchanged since W 498", total.New, total.Supersede)
+		t.Errorf("%d new and %d superseding against Anam, want all 78 unchanged since W 509", total.New, total.Supersede)
 	}
 }
