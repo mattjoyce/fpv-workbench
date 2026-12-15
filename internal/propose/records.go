@@ -484,7 +484,8 @@ func (b *recBuild) addFlight(rp *recPack) error {
 		Timing: Timing{Basis: "synced", Note: "First arm and last disarm from the blackbox placed on the radio clock."}}
 	for _, a := range rp.arms {
 		starts = append(starts, float64(a.report.StartMs))
-		durs = append(durs, a.report.DurationS)
+		// The arms are summed as the legacy facts summed them, each to a tenth of a second first.
+		durs = append(durs, wire.Round(a.report.DurationS, 1))
 		end = max(end, a.report.StartMs+int64(math.Round(a.report.DurationS*1000)))
 		switch {
 		case a.report.Complete == nil:
@@ -500,7 +501,7 @@ func (b *recBuild) addFlight(rp *recPack) error {
 			role = "turtle"
 		}
 		fl.Arms = append(fl.Arms, FlightArm{LogID: a.logID, Role: role})
-		for _, c := range b.ev.Clips.Covering(a.key.file, a.key.log, a.report.DurationS) {
+		for _, c := range b.ev.Clips.Covering(a.key.file, a.key.log, a.report.StartMs, true, a.report.DurationS) {
 			rec := "rec:" + idPrefix(c.SHA256)
 			if c.Covers == "no-arm" || !b.known[rec] || slices.ContainsFunc(fl.Recordings, func(r FlightRecording) bool { return r.RecordingID == rec }) {
 				continue

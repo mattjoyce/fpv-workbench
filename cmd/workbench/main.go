@@ -86,6 +86,11 @@ const usage = `usage: workbench <command>
                            write the session's measured facts and placements as a facts
                            file for anam_submit.py, and report what each would do to Anam
                            (needs Anam; posts nothing; JSON report on stdout)
+                           the flights and events go in a second file, for fpv-records
+  explain <id> [--session name]
+                           the evidence behind one event, flight or placement: what propose
+                           would write for it now, why, what Anam holds (needs Anam; writes
+                           nothing; JSON report on stdout)
 
 Exit codes: 0 ok, 1 some jobs failed, 2 usage or config, 3 a dependency is not answering.
 `
@@ -118,6 +123,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "propose" {
 		return proposeCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "explain" {
+		return explainCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "cache" {
 		return cacheCommand(args[1:], stdout, stderr)
