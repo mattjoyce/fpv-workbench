@@ -68,7 +68,7 @@ func newMissRig(t *testing.T, clip, digest string, gated bool) *missRig {
 	tool := filepath.Join(dir, "invented-ffmpeg")
 	script := "#!/bin/sh\nfor last; do :; done\necho run >> '" + rig.runs + "'\ntouch '" + rig.started + "'\n" +
 		"while [ ! -f '" + rig.gate + "' ]; do sleep 0.02; done\nprintf '%s' '" + toolOutput + "' > \"$last\"\n"
-	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil { //nolint:gosec // Executable test script in a temporary directory.
+	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil { //nolint:gosec,nolintlint // Executable test script in a temporary directory.
 		t.Fatal(err)
 	}
 	store, err := jobs.Open(cache)
