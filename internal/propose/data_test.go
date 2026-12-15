@@ -399,8 +399,16 @@ func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
 	if len(a.Bytes) == 0 || string(a.Bytes) != string(b.Bytes) {
 		t.Fatal("the two runs differ")
 	}
-	if n := len(lines(a)); n != 67 {
-		t.Fatalf("%d lines: 22 radio, 20 blackbox, 20 placements and 5 recordings make 67", n)
+	// 22 radio, 20 blackbox, 20 placements and 5 recordings make 67, and each clip
+	// placement that is written makes one more, once the live definition is version 2.
+	want := 67
+	for _, c := range a.Report.ClipPlacements {
+		if strings.HasPrefix(c.Status, "written") {
+			want++
+		}
+	}
+	if n := len(lines(a)); n != want {
+		t.Fatalf("%d lines, want %d", n, want)
 	}
 	// Every blackbox log of 12-12 is placed by its own radio log's throttle or
 	// by its pack, and none by its first row.

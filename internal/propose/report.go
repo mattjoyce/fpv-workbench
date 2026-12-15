@@ -46,8 +46,10 @@ type Report struct {
 	// from the fact Anam holds so that nothing is removed. They are carried and not
 	// measured, and the workbench's own call, for Matt to overrule.
 	Carried []Carried `json:"carried"`
-	// ClipPlacements are the clip placements, reported and not written: v1 of
-	// analysis.placement has no field for a clip's clock rate (until version 2, Q4, Matt, 2026-12-13).
+	// ClipPlacements are every clip placement align made and what became of it. They
+	// are written when the live analysis.placement is version 2 or later, and
+	// reported and not written while it is version 1, which has no field for a clip's
+	// clock rate (Q4, Matt, 2026-12-13).
 	ClipPlacements []ClipReport `json:"clip_placements"`
 	// Packs are reported and are not facts (Q8, Matt, 2026-12-13).
 	Packs align.Packs `json:"packs"`
@@ -163,8 +165,8 @@ type ClipReport struct {
 	Correlation   float64 `json:"correlation"`
 	ResidualPx    float64 `json:"residual_px"`
 	ClipRate      float64 `json:"clip_rate"`
-	// Status says whether the placement is the one the recording's time rests on,
-	// or was held by a bar. None is written.
+	// Status says whether the placement is written, whether it is the one the
+	// recording's time rests on, or why it was held.
 	Status string `json:"status"`
 }
 
