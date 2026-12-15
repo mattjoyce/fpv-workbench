@@ -836,7 +836,7 @@ func TestAFlightCarriesARecordingUnlessItsClipWasPlacedThisRun(t *testing.T) {
 			}
 			rep := r.rep
 			b, err := buildRecords(t.Context(), r.in, &rep)
-			if err != nil && !(scenario == "cache miss" && errors.Is(err, ErrPartial)) {
+			if err != nil && (scenario != "cache miss" || !errors.Is(err, ErrPartial)) {
 				t.Fatal(err)
 			}
 			f := payloads(t, b)[flightID]
