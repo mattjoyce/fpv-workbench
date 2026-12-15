@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
 )
 
@@ -76,6 +77,7 @@ func newHandler(log *slog.Logger) http.Handler {
 }
 
 type server struct {
+	store *jobs.Store
 	cfg   config.Config
 	log   *slog.Logger
 	views *holder
@@ -92,6 +94,10 @@ func (s *server) handler() http.Handler {
 			return staticFile(w, r)
 		}
 		switch apiPath(r.URL.Path) {
+		case "/api/bb":
+			return s.telemetry(w, r, typeBlackbox)
+		case "/api/tx":
+			return s.telemetry(w, r, typeRadio)
 		case "/api/sessions":
 			return s.sessions(w, r)
 		case "/api/session":

@@ -38,7 +38,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out, err := bundle(v.Snap, id, func(fact) (bool, error) { return false, nil })
+	out, err := bundle(v.Snap, id, func(f fact) (bool, error) { return s.hasCSV(f, v.Tools) })
 	if err != nil {
 		return err
 	}
