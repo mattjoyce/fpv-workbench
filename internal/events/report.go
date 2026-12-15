@@ -31,7 +31,7 @@ type Values struct {
 	Jolts    int       `json:"jolts,omitempty"`
 	JoltG    []float64 `json:"jolt_g,omitempty"`
 	PeakG    float64   `json:"peak_g,omitempty"`
-	WidthMs  int       `json:"width_ms,omitempty"`
+	WidthMs  *int      `json:"width_ms,omitempty"`
 	Throttle *int      `json:"throttle,omitempty"`
 	// EndedS is how long after the last jolt the arm ended, for a crash or a
 	// landing. End is how the craft lay at the end of the arm, and Start how it lay

@@ -87,6 +87,11 @@ type At struct {
 	// one.
 	InstantMs  int64
 	HasInstant bool
+	// LogUncertaintyMs is the placement's bound on the event's log, for an event in
+	// one. It is added to the clip's chain when the clip is reached through the radio
+	// clock, since the instant is the log's start plus the offset. Absent for a radio
+	// event, whose instant is the radio's own, and when the log's bound is unknown.
+	LogUncertaintyMs *int64
 }
 
 // Locate finds the clip an event is in. A clip fitted to the event's own log is
@@ -115,6 +120,13 @@ func (c Clips) Locate(at At) *ClipRef {
 			t := float64(at.InstantMs-cl.startMs) / 1000 / cl.rate
 			if t >= 0 && t <= cl.durationS {
 				viaClock = &ClipRef{File: cl.file, SHA256: cl.sha, TimeS: ms(t), Basis: BasisRadioClock, UncertaintyMs: cl.chainMs}
+				if at.File != "" { // the event's own log is one more link in the chain
+					viaClock.UncertaintyMs = nil
+					if cl.chainMs != nil && at.LogUncertaintyMs != nil {
+						sum := *cl.chainMs + *at.LogUncertaintyMs
+						viaClock.UncertaintyMs = &sum
+					}
+				}
 			}
 		}
 	}

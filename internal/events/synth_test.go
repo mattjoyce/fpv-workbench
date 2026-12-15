@@ -16,6 +16,9 @@ type spike struct {
 	at   float64
 	g    float64
 	rows int
+	// flat takes the craft's own 1 g away for the spike's rows, so the total is
+	// exactly g and a test can sit on a threshold.
+	flat bool
 }
 
 // synthLog makes a blackbox log of durS seconds. The craft lies at startZ g in
@@ -50,6 +53,9 @@ func synthLog(durS, startZ, endZ float64, spikes ...spike) traces.Log {
 		for k := range s.rows {
 			if i := c + k; i < n {
 				x[i] = int64(math.Round(s.g * 2048))
+				if s.flat {
+					z[i] = 0
+				}
 			}
 		}
 	}

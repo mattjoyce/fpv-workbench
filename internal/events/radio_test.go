@@ -3,6 +3,7 @@ package events
 import (
 	"testing"
 
+	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
@@ -29,7 +30,7 @@ func radioLog(startMs int64, modes ...string) traces.Log {
 
 func TestARadioLogWhoseEveryModeIsMarkedArmingDisabledNeverArmed(t *testing.T) {
 	t.Parallel()
-	if !NeverArmed(radioLog(0, "AIR!", "AIR!", "AIR!")) {
+	if !radiolog.NeverArmed(radioLog(0, "AIR!", "AIR!", "AIR!")) {
 		t.Error("a log of AIR! was armed")
 	}
 	for name, l := range map[string]traces.Log{
@@ -39,7 +40,7 @@ func TestARadioLogWhoseEveryModeIsMarkedArmingDisabledNeverArmed(t *testing.T) {
 		"no rows":                 radioLog(0),
 		"no mode column":          {Rows: 3, Columns: []traces.Column{{Name: "time_ms", Type: traces.I64, Data: []int64{1, 2, 3}}}},
 	} {
-		if NeverArmed(l) {
+		if radiolog.NeverArmed(l) {
 			t.Errorf("%s is not a blocked arm", name)
 		}
 	}

@@ -29,7 +29,7 @@ func TestAClipThatFailedIsSaidSoAndAnUnplacedOneIsNot(t *testing.T) {
 	opt := Options{Params: DefaultParams(), Log: slog.New(slog.DiscardHandler)}
 	r := newReport("test", "s", opt.Params)
 	assemble(t.Context(), &r, rep, c, ev, checked, opt)
-	if r.ExitCode() != exitData || len(r.Skipped) != 1 || r.Skipped[0].File != "flights/s/evidence/video/VID00009.mov" || r.Skipped[0].Reason != "ffmpeg died" || !r.Skipped[0].RetryMayHelp {
+	if r.ExitCode() != exitDependency || len(r.Skipped) != 1 || r.Skipped[0].File != "flights/s/evidence/video/VID00009.mov" || r.Skipped[0].Reason != "ffmpeg died" || !r.Skipped[0].RetryMayHelp {
 		t.Errorf("exit %d skipped %+v", r.ExitCode(), r.Skipped)
 	}
 }

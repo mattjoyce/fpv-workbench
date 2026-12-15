@@ -12,6 +12,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
@@ -119,6 +120,9 @@ func assemble(ctx context.Context, r *Report, rep align.Report, tr Reader, evide
 	w.b = builder{checked: checked, params: opt.Params, clips: w.clips}
 	for _, res := range rep.Results {
 		if ctx.Err() != nil {
+			// A half read session is not a report: what was found is dropped, so no
+			// caller takes a partial list for the whole.
+			r.Events, r.Arms, r.Skipped, r.Duplicates = []Event{}, []ArmReport{}, []Skipped{}, 0
 			r.stop(exitDependency, errors.New("interrupted before the last file was read"))
 			return
 		}
@@ -196,9 +200,13 @@ type worker struct {
 }
 
 // skip leaves an input out and says why. The run's exit code rises to the code of
-// the worst skip: 1 for data that would not read, 3 for a dependency that did not
-// answer.
+// the worst skip. A skip that a retry may fix is the machine's and exits 3, as in
+// propose, whatever else it is; one that no retry would fix is data and exits 1,
+// and one that needs a step the caller missed exits 2.
 func (w *worker) skip(code int, file string, logIndex int, reason string, retry bool) {
+	if retry && code == exitData {
+		code = exitDependency
+	}
 	w.r.Skipped = append(w.r.Skipped, Skipped{File: file, Log: logIndex, Reason: reason, RetryMayHelp: retry})
 	w.r.code = max(w.r.code, code)
 }
@@ -212,12 +220,12 @@ func (w *worker) read(file string) (traces.File, bool) {
 	}
 	f, err := w.tr.Read(w.ctx, ev)
 	if err != nil {
-		down := errors.Is(err, config.ErrNotAnswering) || errors.Is(err, extract.ErrCache) || errors.Is(err, extract.ErrNoDecoder) || errors.Is(err, extract.ErrNoFFmpeg)
-		code := exitData
-		if down {
-			code = exitDependency
+		if errors.Is(err, extract.ErrNotExtracted) {
+			w.skip(exitUsage, file, 0, err.Error()+"; run `workbench extract` on the session first", false)
+			return traces.File{}, false
 		}
-		w.skip(code, file, 0, err.Error(), down)
+		down := errors.Is(err, config.ErrNotAnswering) || errors.Is(err, extract.ErrCache) || errors.Is(err, extract.ErrNoDecoder) || errors.Is(err, extract.ErrNoFFmpeg)
+		w.skip(exitData, file, 0, err.Error(), down)
 		return traces.File{}, false
 	}
 	return f, true
@@ -248,13 +256,17 @@ func (w *worker) clipLengths(results []align.Result) map[string]float64 {
 // not place. A log that repeats another is not read.
 func (w *worker) blackbox(res align.Result) {
 	w.r.Duplicates += len(res.Duplicates)
-	if res.Status != align.StatusOK {
-		w.skip(exitData, res.File, 0, res.Reason, res.RetryMayHelp)
-		return
-	}
 	if len(res.Placements) == 0 && len(res.Unplaced) == 0 {
+		// Nothing of the file was placed or left unplaced. A file that failed has
+		// no logs to read and is said so; one that is all repeats has none to read.
+		if res.Status != align.StatusOK {
+			w.skip(exitData, res.File, 0, res.Reason, res.RetryMayHelp)
+		}
 		return
 	}
+	// Align marks a file failed when any of its logs could not be placed, but the
+	// logs it did place are good, and the ones it did not are still read for their
+	// offsets, so a file with logs to read is read whatever its status.
 	f, ok := w.read(res.File)
 	if !ok {
 		return
@@ -274,7 +286,7 @@ func (w *worker) blackbox(res align.Result) {
 func (w *worker) arm(res align.Result, index int, logs map[int]traces.Log, pl place, start string) {
 	l, ok := logs[index]
 	if !ok {
-		w.skip(exitData, res.File, index, "the cached traces of the file have no such log", true)
+		w.skip(exitData, res.File, index, "the cached traces of the file have no such log", false)
 		return
 	}
 	arm, err := Detect(l, w.b.params)
@@ -312,7 +324,7 @@ func (w *worker) radio(res align.Result) {
 	}
 	src := Source{Type: "radio", File: res.File, SHA256: res.SHA256}
 	first := clock.Data[0]
-	if NeverArmed(l) {
+	if radiolog.NeverArmed(l) {
 		w.r.Events = append(w.r.Events, w.b.radioEvent(Blocked, src, first, first, w.zone, "arming blocked",
 			"The radio log never armed: every flight mode in it was marked arming-disabled.", Values{}))
 	}

@@ -147,13 +147,11 @@ type series struct {
 	modeNames []string
 }
 
-func col(l traces.Log, name string) (traces.Column, bool) { return l.Column(name) }
-
 func read(l traces.Log, p Params) (series, error) {
-	tc, okT := col(l, "time_us")
-	ax, okX := col(l, "acc_x")
-	ay, okY := col(l, "acc_y")
-	az, okZ := col(l, "acc_z")
+	tc, okT := l.Column("time_us")
+	ax, okX := l.Column("acc_x")
+	ay, okY := l.Column("acc_y")
+	az, okZ := l.Column("acc_z")
 	if !okT || !okX || !okY || !okZ || l.Rows < 2 {
 		return series{}, fmt.Errorf("%w: it has no time or accelerometer columns, or fewer than two rows", ErrUnusable)
 	}
@@ -177,17 +175,17 @@ func read(l traces.Log, p Params) (series, error) {
 		}
 		s.acc[i] = math.Sqrt(float64(x)*float64(x)+float64(y)*float64(y)+float64(z)*float64(z)) / p.CountsPerG
 	}
-	if tc := s.t[n-1]; tc <= 0 {
+	if s.t[n-1] <= 0 {
 		return series{}, fmt.Errorf("%w: the clock does not advance", ErrUnusable)
 	}
-	if c, ok := col(l, "rc_throttle"); ok {
+	if c, ok := l.Column("rc_throttle"); ok {
 		for i := range n {
 			if c.Data[i] != traces.Missing {
 				s.throttle[i] = int(c.Data[i])
 			}
 		}
 	}
-	if c, ok := col(l, "vbat"); ok {
+	if c, ok := l.Column("vbat"); ok {
 		s.vbat = make([]float64, n)
 		scale := math.Pow10(c.Decimals)
 		for i := range n {
@@ -197,7 +195,7 @@ func read(l traces.Log, p Params) (series, error) {
 			}
 		}
 	}
-	if c, ok := col(l, "flight_mode"); ok {
+	if c, ok := l.Column("flight_mode"); ok {
 		s.mode, s.modeNames = c.Data, c.Strings
 	}
 	return s, nil
@@ -314,9 +312,9 @@ func (s series) width(i int, p Params) int {
 }
 
 // classify groups the jolts, which are in time order, into incidents and gives
-// each its class. A jolt wider than a pull's width is a pull of its own and is
-// not part of an incident, though it counts as a jolt in deciding how the arm
-// ended, as it did in the script. In a turtle arm every other jolt is the flip.
+// each its class. A jolt wider than a pull's width is a pull and an event of its
+// own, but it is grouped with its neighbours and counts in deciding which incident
+// ends the arm, as it did in the script. In a turtle arm every jolt is the flip.
 func classify(arm Arm, jolts []Jolt, endS float64, p Params) []Incident {
 	last := len(jolts) - 1
 	// incidentEnd[i] is the last jolt of the incident jolt i is in: a jolt less than

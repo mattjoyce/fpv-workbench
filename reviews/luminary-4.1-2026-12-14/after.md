@@ -49,3 +49,7 @@ Written 2026-12-14 by sonnet, after the code, against `before.md` in this folder
 
 - The event ids. Anam's ids (`event:2026-12-12-pack-1-knock-053917`) name a pack and a local time, and one of the 12-12 events (`pack-2-crash-054651`) has the class `crash` in its id and the title "knock, flew on", because it was reclassed by hand after the video. The port calls it a knock, so a port that names ids by class would make a new fact where Anam has one. That is rung 4.2's to settle with Matt, and it is in the report to the DA.
 - The disarm reason of the `.event` file is not read. The traces do not keep it.
+
+## After the Opus review of PR #15 (2026-12-15)
+
+The review found what the first After pass did not, and the first of them was the pass's own blind spot. I tested the file-level skip with a fixture of my own making (an OK status with an unplaced log) that align never produces. Align marks a file failed when any log is unplaced, so on real output one unplaced log silenced every placed log in its file. The lesson for the seam is that a fixture of another package's output must be that package's output, and the fixture now is. The same review caught that a cancelled run left a partial list (the After pass said it did not), that a clip reached through the radio clock claimed less uncertainty than it had, that retryable failures exited 1 where the contract says 3, and that two packages read the radio's flight mode text two ways. That last one is Hickey's complecting, a rule in two places that must agree, and it is now one function in `radiolog`.

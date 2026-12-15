@@ -129,7 +129,7 @@ func TestTheIncidentThatEndsAnArmUprightIsALanding(t *testing.T) {
 
 func TestAJoltFarFromTheEndOfTheArmIsAKnockEvenIfTheCraftEndsInverted(t *testing.T) {
 	t.Parallel()
-	// The last jolt is 4.5 s before the end: it flew on.
+	// The last jolt is 4.8 s before the end: it flew on.
 	wantClasses(t, detect(t, synthLog(40, 1, -1, spike{at: 35.2, g: 12, rows: 2})), Knock)
 }
 

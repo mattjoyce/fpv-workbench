@@ -36,7 +36,7 @@ func (b builder) make(class Class, src Source, offsetS float64, pl place, title,
 		e.AtMs = pl.startMs + int64(math.Round(offsetS*1000))
 		e.At = clock(e.AtMs, pl.zone)
 		e.PlacedBy, e.Confidence, e.UncertaintyMs = pl.by, pl.confidence, pl.uncertaintyMs
-		at.InstantMs, at.HasInstant = e.AtMs, true
+		at.InstantMs, at.HasInstant, at.LogUncertaintyMs = e.AtMs, true, pl.uncertaintyMs
 	}
 	e.Clip = b.clips.Locate(at)
 	return e
@@ -62,8 +62,8 @@ func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
 
 func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 	peak := inc.Jolts[inc.Peak]
-	thr := peak.Throttle
-	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: peak.WidthMs, Throttle: &thr}
+	thr, width := peak.Throttle, peak.WidthMs
+	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr}
 	for _, j := range inc.Jolts {
 		v.JoltG = append(v.JoltG, round(j.G, 1))
 	}
@@ -88,7 +88,7 @@ func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 	}
 	var detail string
 	if inc.Class == Pull {
-		detail = fmt.Sprintf("Sustained %s g, %d ms wide at half its peak: a hard manoeuvre, not an impact.", g1(v.PeakG), v.WidthMs)
+		detail = fmt.Sprintf("Sustained %s g, %d ms wide at half its peak: a hard manoeuvre, not an impact.", g1(v.PeakG), width)
 	} else {
 		gs := make([]string, len(v.JoltG))
 		for i, g := range v.JoltG {
@@ -98,7 +98,7 @@ func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 		if len(gs) > 1 {
 			noun = "Jolts"
 		}
-		detail = fmt.Sprintf("%s of %s (%d ms wide at half the peak), %s.", noun, strings.Join(gs, " g, ")+" g", v.WidthMs, then)
+		detail = fmt.Sprintf("%s of %s (%d ms wide at half the peak), %s.", noun, strings.Join(gs, " g, ")+" g", width, then)
 	}
 	e := b.make(inc.Class, src, inc.OffsetS(), pl, title, detail, v)
 	if inc.Class == Pull {

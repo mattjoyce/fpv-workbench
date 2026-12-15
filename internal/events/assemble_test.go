@@ -20,6 +20,8 @@ type cache struct {
 	files map[string]traces.File
 	errs  map[string]error
 	reads map[string]int
+	// after is called once a file has been read, so a test can act between files.
+	after func(path string)
 }
 
 func (c *cache) Read(_ context.Context, ev session.Evidence) (traces.File, error) {
@@ -30,6 +32,9 @@ func (c *cache) Read(_ context.Context, ev session.Evidence) (traces.File, error
 	f, ok := c.files[ev.Path]
 	if !ok {
 		return traces.File{}, extract.ErrNotExtracted
+	}
+	if c.after != nil {
+		c.after(ev.Path)
 	}
 	return f, nil
 }
@@ -74,7 +79,8 @@ func aSession(t *testing.T) (align.Report, *cache, map[string]session.Evidence) 
 		return align.Placement{File: boxFile, SHA256: sha(boxFile), Log: log, StartMs: start, Method: align.MethodThrottle, Confidence: align.High, UncertaintyMs: i64(10)}
 	}
 	rep := align.Report{Schema: align.ReportSchema, RadioUTCOffset: "+11:00", Results: []align.Result{
-		{Job: align.BlackboxJob, File: boxFile, SHA256: sha(boxFile), Status: align.StatusOK,
+		// Align marks a file failed when any of its logs is unplaced, with this reason.
+		{Job: align.BlackboxJob, File: boxFile, SHA256: sha(boxFile), Status: align.StatusFailed, Reason: "1 of 3 logs could not be placed",
 			Placements: []align.Placement{place(1, startMs), place(2, startMs+60_000)}, Unplaced: []align.Unplaced{{Log: 3, Reason: "no fit"}}},
 		{Job: align.BlackboxJob, File: allFile, SHA256: sha(allFile), Status: align.StatusOK,
 			Duplicates: []align.Duplicate{{Log: 1, Of: boxFile, OfLog: 1}, {Log: 2, Of: boxFile, OfLog: 2}}},
@@ -185,7 +191,8 @@ func TestATurtleInAnotherLogIsInTheClipByTheRadioClock(t *testing.T) {
 	}
 	e := turtle[0]
 	// Log 2 starts 60 s after log 1, so 65 s into the clip.
-	if e.Clip == nil || e.Clip.Basis != BasisRadioClock || e.Clip.TimeS != 65 || e.Clip.UncertaintyMs == nil || *e.Clip.UncertaintyMs != 35 {
+	// The clip's chain is 35 ms and the turtle's own log is placed to 10 ms.
+	if e.Clip == nil || e.Clip.Basis != BasisRadioClock || e.Clip.TimeS != 65 || e.Clip.UncertaintyMs == nil || *e.Clip.UncertaintyMs != 45 {
 		t.Errorf("clip %+v", e.Clip)
 	}
 	if e.Kind != "turtle" || e.Severity != "info" || e.Title != "turtle, flipped upright" {
@@ -233,7 +240,7 @@ func TestABlockedRadioLogAndAModeChangeComeFromTheRadioClock(t *testing.T) {
 		t.Errorf("%+v", b)
 	}
 	// 2 s before log 1, which is 3 s after the clip began.
-	if b.Clip == nil || b.Clip.Basis != BasisRadioClock || b.Clip.TimeS != 3 {
+	if b.Clip == nil || b.Clip.Basis != BasisRadioClock || b.Clip.TimeS != 3 || b.Clip.UncertaintyMs == nil || *b.Clip.UncertaintyMs != 35 {
 		t.Errorf("clip %+v", b.Clip)
 	}
 	changes := find(t, r, ModeChange)
@@ -298,7 +305,8 @@ func TestEventsAreInTimeOrderAndTheUnplacedComeLast(t *testing.T) {
 func TestAFileThatFailedIsLeftOutSaidSoAndMakesTheExitOne(t *testing.T) {
 	t.Parallel()
 	r, c := assembled(t)
-	if r.OK || r.ExitCode() != exitData || len(r.Skipped) != 1 || r.Skipped[0].File != brokeFile || !r.Skipped[0].RetryMayHelp {
+	// A failure a retry may fix is the machine's, so exit 3.
+	if r.OK || r.ExitCode() != exitDependency || len(r.Skipped) != 1 || r.Skipped[0].File != brokeFile || !r.Skipped[0].RetryMayHelp {
 		t.Errorf("ok %v exit %d skipped %+v", r.OK, r.ExitCode(), r.Skipped)
 	}
 	if r.Duplicates != 2 {
@@ -332,11 +340,22 @@ func TestACancelledRunStopsBetweenFiles(t *testing.T) {
 	checked, _ := Check(version, schema)
 	rep, c, ev := aSession(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	defer cancel()
+	// Cancel once the first blackbox file has been read and its events made.
+	c.after = func(path string) {
+		if path == boxFile {
+			cancel()
+		}
+	}
 	opt := Options{Params: DefaultParams(), Log: slog.New(slog.DiscardHandler)}
 	r := newReport("test", "s", opt.Params)
 	assemble(ctx, &r, rep, c, ev, checked, opt)
-	if r.ExitCode() != exitDependency || r.OK || len(r.Events) != 0 {
-		t.Errorf("exit %d ok %v events %d", r.ExitCode(), r.OK, len(r.Events))
+	if c.reads[boxFile] != 1 {
+		t.Fatalf("the first file was not read: %v", c.reads)
+	}
+	// What was found before the cancel is dropped, as a half read session is not a
+	// report, and the lists are empty and not null.
+	if r.ExitCode() != exitDependency || r.OK || len(r.Events) != 0 || len(r.Arms) != 0 || r.Events == nil || r.Arms == nil || r.Skipped == nil {
+		t.Errorf("exit %d ok %v events %d arms %d", r.ExitCode(), r.OK, len(r.Events), len(r.Arms))
 	}
 }

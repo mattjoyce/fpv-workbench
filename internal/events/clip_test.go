@@ -49,15 +49,24 @@ func TestAnEventInAnotherLogIsReachedThroughTheRadioClock(t *testing.T) {
 	t.Parallel()
 	c := NewClips([]align.Result{aClip()}, map[string]float64{clipFile: 100})
 	// 1 000 000 ms is the clip's start; 31 s later is 30.969 s of its clock.
-	ref := c.Locate(At{File: logB, Log: 1, OffsetS: 2, InstantMs: 1_031_000, HasInstant: true})
+	ref := c.Locate(At{File: logB, Log: 1, OffsetS: 2, InstantMs: 1_031_000, HasInstant: true, LogUncertaintyMs: i64(10)})
 	if ref == nil || ref.Basis != BasisRadioClock {
 		t.Fatalf("%+v", ref)
 	}
 	if want := ms(31 / 1.001); math.Abs(ref.TimeS-want) > 1e-9 {
 		t.Errorf("clip time %v, want %v", ref.TimeS, want)
 	}
-	if ref.UncertaintyMs == nil || *ref.UncertaintyMs != 45 {
-		t.Errorf("uncertainty %v, want the chain's 45", ref.UncertaintyMs)
+	// The clip's chain is 45 ms, and the event's own log adds its 10.
+	if ref.UncertaintyMs == nil || *ref.UncertaintyMs != 55 {
+		t.Errorf("uncertainty %v, want the chain's 45 and the log's 10", ref.UncertaintyMs)
+	}
+	// A log whose placement has no bound leaves the clip time without one.
+	if ref := c.Locate(At{File: logB, Log: 1, OffsetS: 2, InstantMs: 1_031_000, HasInstant: true}); ref == nil || ref.UncertaintyMs != nil {
+		t.Errorf("%+v", ref)
+	}
+	// A radio event has no log, so only the chain.
+	if ref := c.Locate(At{InstantMs: 1_031_000, HasInstant: true}); ref == nil || ref.UncertaintyMs == nil || *ref.UncertaintyMs != 45 {
+		t.Errorf("%+v", ref)
 	}
 }
 

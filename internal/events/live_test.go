@@ -86,6 +86,7 @@ type oracle struct {
 // where the session is not extracted, since extracting the clips is an ffmpeg job
 // of minutes that a test does not start.
 func TestThe1212EventsAreTheOnesOnAnam(t *testing.T) {
+	t.Parallel()
 	cfg := machine(t)
 	raw, err := os.ReadFile("testdata/events-2026-12-12.json")
 	if err != nil {
@@ -155,12 +156,12 @@ func TestThe1212EventsAreTheOnesOnAnam(t *testing.T) {
 		}
 		switch e.Class {
 		case Crash, Landing, Knock, Takeoff:
-			have := map[string]any{"jolts": float64(e.Values.Jolts), "peak_g": e.Values.PeakG, "width_ms": float64(e.Values.WidthMs)}
+			have := map[string]any{"jolts": float64(e.Values.Jolts), "peak_g": e.Values.PeakG, "width_ms": float64(*e.Values.WidthMs)}
 			if !reflect.DeepEqual(have, w.Values) {
 				t.Errorf("%s: values %v, Anam has %v", id, have, w.Values)
 			}
 		case Pull:
-			have := map[string]any{"g": e.Values.PeakG, "width_ms": float64(e.Values.WidthMs)}
+			have := map[string]any{"g": e.Values.PeakG, "width_ms": float64(*e.Values.WidthMs)}
 			if !reflect.DeepEqual(have, w.Values) {
 				t.Errorf("%s: values %v, Anam has %v", id, have, w.Values)
 			}
@@ -183,6 +184,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // kinds and severities, and whether the table holds against the live one. It
 // skips without the daemon.
 func TestTheCopyOfTheDefinitionIsTheLiveOne(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("FPV_WORKBENCH_CONFIG")
 	if path == "" {
 		path = "../../config.yaml"
