@@ -33,6 +33,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 3.4 | `3.4-submit-12-12` | 12-12 sent to Anam after Matt's clip check; clip placements as `analysis.placement` v2 |
 | 4.1 | `4.1-events` | Crashes, knocks, pulls, turtles, blocked arms |
 | 4.2 | `4.2-propose-events-and-explain` | Events and flights proposed; `explain` |
+| 4.3 | `4.3-harden-records` | Records proposal and submitter hardened after the 4.2 audit |
 | 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
 | 6 | `6-quality-indices` | Per-second quality lanes |
