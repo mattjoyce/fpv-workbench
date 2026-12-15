@@ -130,7 +130,9 @@ func (r *refresher) tool(ctx context.Context, name string, old Tool, version fun
 			stamp = toolStamp{path, info.Size(), info.ModTime(), true}
 		}
 	}
-	if old.stamp == stamp && (old.Version != "" || old.Problem != "") {
+	// Only a good version is cached. A failed check is retried on every tick,
+	// so one slow check at boot does not last until the binary changes.
+	if old.stamp == stamp && old.Version != "" {
 		return old
 	}
 	path, v, err := version(ctx, name)

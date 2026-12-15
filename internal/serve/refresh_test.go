@@ -93,6 +93,44 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 	}
 }
 
+func TestToolRetriesFailuresUntilSuccess(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"decoder", "ffmpeg"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, []byte("invented binary"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r := refresher{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			calls := 0
+			version := func(context.Context, string) (string, string, error) {
+				calls++
+				if calls <= 2 {
+					return "", "", context.DeadlineExceeded
+				}
+				return path, "invented-version", nil
+			}
+			phrase := name + " unavailable"
+			var old Tool
+			for attempt := 1; attempt <= 2; attempt++ {
+				old = r.tool(context.Background(), path, old, version, phrase)
+				if calls != attempt || old.Problem != phrase || old.Version != "" || old.Path != "" {
+					t.Fatalf("failed check %d made %d version calls and returned %+v", attempt, calls, old)
+				}
+			}
+			recovered := r.tool(context.Background(), path, old, version, phrase)
+			if calls != 3 || recovered.Problem != "" || recovered.Version != "invented-version" || recovered.Path != path {
+				t.Fatalf("recovery made %d version calls and returned %+v", calls, recovered)
+			}
+			cached := r.tool(context.Background(), path, recovered, version, phrase)
+			if calls != 3 || cached != recovered {
+				t.Fatalf("successful check was not cached, calls %d, tool %+v", calls, cached)
+			}
+		})
+	}
+}
+
 func localServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
