@@ -105,6 +105,7 @@ func TestConfigLayersAndChecks(t *testing.T) {
 		"job_timeout":           {"10m", "default:job_timeout"},
 		"worker_restarts":       {"3", "default:worker_restarts"},
 		"worker_restart_window": {"1m", "default:worker_restart_window"},
+		"anam_refresh":          {"20s", "default:anam_refresh"},
 		"listen_address":        {"localhost:8001", "explicit:--listen-address"},
 		"blackbox_decode":       {"blackbox_decode", "default:blackbox_decode"},
 		"ffmpeg":                {"ffmpeg", "default:ffmpeg"},
