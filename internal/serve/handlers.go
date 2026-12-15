@@ -93,6 +93,9 @@ func (s *server) handler() http.Handler {
 		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/static/") {
 			return staticFile(w, r)
 		}
+		if strings.HasPrefix(r.URL.Path, "/video/") {
+			return s.video(w, r)
+		}
 		switch apiPath(r.URL.Path) {
 		case "/api/bb":
 			return s.telemetry(w, r, typeBlackbox)
