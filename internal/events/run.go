@@ -120,10 +120,7 @@ func assemble(ctx context.Context, r *Report, rep align.Report, tr Reader, evide
 	w.b = builder{checked: checked, params: opt.Params, clips: w.clips}
 	for _, res := range rep.Results {
 		if ctx.Err() != nil {
-			// A half read session is not a report: what was found is dropped, so no
-			// caller takes a partial list for the whole.
-			r.Events, r.Arms, r.Skipped, r.Duplicates = []Event{}, []ArmReport{}, []Skipped{}, 0
-			r.stop(exitDependency, errors.New("interrupted before the last file was read"))
+			cancelled(r)
 			return
 		}
 		switch res.Job {
@@ -139,7 +136,19 @@ func assemble(ctx context.Context, r *Report, rep align.Report, tr Reader, evide
 			}
 		}
 	}
+	// A cancel during the last file's read leaves no later file to notice it.
+	if ctx.Err() != nil {
+		cancelled(r)
+		return
+	}
 	r.finish(checked)
+}
+
+// cancelled drops what a run found before it was stopped, since a half read
+// session is not a report, and says why.
+func cancelled(r *Report) {
+	r.Events, r.Arms, r.Skipped, r.Duplicates = []Event{}, []ArmReport{}, []Skipped{}, 0
+	r.stop(exitDependency, errors.New("interrupted before the last file was read"))
 }
 
 // checkTable reads the live definition and holds the class table to it.
@@ -225,6 +234,11 @@ func (w *worker) read(file string) (traces.File, bool) {
 			return traces.File{}, false
 		}
 		down := errors.Is(err, config.ErrNotAnswering) || errors.Is(err, extract.ErrCache) || errors.Is(err, extract.ErrNoDecoder) || errors.Is(err, extract.ErrNoFFmpeg)
+		// A failure extract stored says whether a retry could help, and that is kept.
+		var failed *extract.FailedError
+		if errors.As(err, &failed) {
+			down = down || failed.RetryMayHelp
+		}
 		w.skip(exitData, file, 0, err.Error(), down)
 		return traces.File{}, false
 	}

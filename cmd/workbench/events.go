@@ -16,9 +16,10 @@ import (
 // definition of the event type. It posts nothing and writes nothing but its
 // report, which is one JSON document on stdout; progress goes to stderr. It needs
 // Anam for the live definition the kinds are checked against, and exits 3 without
-// it. The exit codes are the contract's: 1 for data that did not read or a table
-// that does not match the definition, 2 for usage, config or an extract not yet
-// run, and 3 for a dependency that did not answer.
+// it. The exit codes are the contract's: 1 for data that did not read and that no
+// retry would fix, or a table that does not match the definition; 2 for usage,
+// config or an extract not yet run; and 3 for a dependency that did not answer or
+// a failure a retry may fix.
 func eventsCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("workbench events", flag.ContinueOnError)
 	fs.SetOutput(stderr)
