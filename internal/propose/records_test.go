@@ -808,9 +808,50 @@ func TestMovingAReadLogFromPackTwoToThreeDoesNotCarryItBack(t *testing.T) {
 		if f["at"] != stamp(want.start, "+11:00") || f["ended_at"] != stamp(want.start+want.duration, "+11:00") || f["armed_s"] != float64(want.duration)/1000 {
 			t.Errorf("%s times %v %v %v", id, f["at"], f["ended_at"], f["armed_s"])
 		}
-		if recs, _ := f["recordings"].([]any); slices.ContainsFunc(recs, func(v any) bool { return v.(map[string]any)["recording_id"] == "rec:dddddddddddd" }) {
-			t.Errorf("%s carried a recording whose log was read", id)
+		if recs, _ := f["recordings"].([]any); id == "flight:old" && !slices.ContainsFunc(recs, func(v any) bool { return v.(map[string]any)["recording_id"] == "rec:dddddddddddd" }) {
+			t.Errorf("%s lost a recording whose clip was not placed", id)
 		}
+	}
+}
+
+func TestAFlightCarriesARecordingUnlessItsClipWasPlacedThisRun(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"below bar", "cache miss", "placed elsewhere"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			r := newRecRig(t)
+			first, _ := r.must()
+			r.holdsRecords(first)
+			r.in.Align = r.align()
+			clip := &r.in.Align.Results[3]
+			switch scenario {
+			case "below bar":
+				clip.Clip.Outcome = "unplaced"
+				clip.ClipPlacements = nil
+			case "cache miss":
+				delete(r.in.Traces.(fakeTraces), clipPath)
+			case "placed elsewhere":
+				clip.Clip.StartMs = recStart + 120_000
+				clip.ClipPlacements[0].OffsetMs = 120_000
+			}
+			rep := r.rep
+			b, err := buildRecords(t.Context(), r.in, &rep)
+			if err != nil && !(scenario == "cache miss" && errors.Is(err, ErrPartial)) {
+				t.Fatal(err)
+			}
+			f := payloads(t, b)[flightID]
+			recs, _ := f["recordings"].([]any)
+			carried := slices.ContainsFunc(rep.Carried, func(c Carried) bool {
+				return c.Type == TypeFlight && c.Field == "recordings" && slices.Contains(c.Facts, flightID)
+			})
+			wantCarry := scenario != "placed elsewhere"
+			if (len(recs) == 1) != wantCarry || carried != wantCarry {
+				t.Errorf("recordings %v, carried %v, want carry %v", recs, carried, wantCarry)
+			}
+			if len(f["arms"].([]any)) != 2 {
+				t.Errorf("read log arms changed %v", f["arms"])
+			}
+		})
 	}
 }
 
