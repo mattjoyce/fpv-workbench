@@ -1,0 +1,15 @@
+[Unit]
+Description=fpv-workbench serve, the flight explorer
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/workbench serve --config %h/.config/fpv-workbench/config.yaml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillMode=control-group
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
