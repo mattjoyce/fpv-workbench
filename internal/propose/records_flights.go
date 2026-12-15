@@ -98,12 +98,13 @@ func (b *recBuild) heldFlights() []heldFlight {
 			continue
 		}
 		var p struct {
-			ID   string `json:"id"`
-			Arms []struct {
+			ID      string `json:"id"`
+			Session string `json:"session_id"`
+			Arms    []struct {
 				LogID string `json:"log_id"`
 			} `json:"arms"`
 		}
-		if json.Unmarshal(e.Payload, &p) != nil {
+		if json.Unmarshal(e.Payload, &p) != nil || p.Session != "session:"+b.in.Session {
 			continue
 		}
 		h := heldFlight{entry: e, id: p.ID, arms: map[string]bool{}}

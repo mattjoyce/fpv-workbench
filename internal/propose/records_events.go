@@ -32,6 +32,15 @@ func (b *recBuild) sessionEvents(flights map[string]bool) (out []liveAt, entries
 		if json.Unmarshal(e.Payload, &p) != nil || p.ID == "" {
 			continue
 		}
+		// An explicit flight in another session outranks a copied log.
+		if flight, ok := b.live[TypeFlight+"\x00"+p.FlightID]; ok {
+			var owner struct {
+				Session string `json:"session_id"`
+			}
+			if json.Unmarshal(flight.Payload, &owner) != nil || owner.Session != "session:"+b.in.Session {
+				continue
+			}
+		}
 		if !flights[p.FlightID] && !b.folder[idSHA(p.LogID)] {
 			continue
 		}

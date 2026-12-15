@@ -650,10 +650,11 @@ func TestTwoSessionsOfOneDayGetFlightsOfTheirOwn(t *testing.T) {
 	if payloads(t, ba)["flight:2026-12-12-test-field-pack-1"] == nil || payloads(t, bb)["flight:2026-12-12-yeo-park-pack-1"] == nil {
 		t.Errorf("%v %v", keysOf(payloads(t, ba)), keysOf(payloads(t, bb)))
 	}
-	// The other session's flight on Anam, with other arms, is not this one's.
-	a.holdsRaw(TypeFlight, `{"arms":[{"log_id":"bblog:ffffffffffff/1"}],"at":"2026-12-12T05:00:00.000+11:00","id":"flight:2026-12-12-yeo-park-pack-1","pack":1,"session_id":"session:2026-12-12-yeo-park","timing":{"basis":"synced"}}`)
+	// Even a log copied into both folders cannot move the other session’s flight.
+	a.holdsRaw(TypeFlight, `{"arms":[{"log_id":"bblog:`+boxHex+`/1"}],"at":"2026-12-12T05:00:00.000+11:00","id":"flight:2026-12-12-yeo-park-pack-1","pack":1,"session_id":"session:2026-12-12-yeo-park","timing":{"basis":"synced"}}`)
+	a.holdsRaw(TypeEvent, strings.ReplaceAll(liveKnock("event:elsewhere", "crash", "minor", "knock"), flightID, "flight:2026-12-12-yeo-park-pack-1"))
 	got, _ := a.must()
-	if payloads(t, got)["flight:2026-12-12-test-field-pack-1"] == nil {
+	if payloads(t, got)[flightID] == nil || payloads(t, got)["event:elsewhere"] != nil {
 		t.Error("another session's flight stopped this one")
 	}
 }
