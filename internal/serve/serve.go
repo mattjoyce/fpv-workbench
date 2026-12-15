@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 )
 
@@ -25,7 +26,23 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 	if err != nil {
 		return err
 	}
-	return runHTTP(ctx, ln, newHandler(log))
+	client, err := anam.New(cfg.AnamURL, cfg.TokenFile, 10*time.Second)
+	if err != nil {
+		return errors.Join(err, ln.Close())
+	}
+	defer client.Close()
+	views := newHolder()
+	refreshCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
+	}()
+	err = runHTTP(ctx, ln, (&server{log: log, views: views}).handler())
+	cancel()
+	<-done
+	return err
 }
 func runHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}

@@ -71,6 +71,16 @@ func staticFile(w http.ResponseWriter, r *http.Request) error {
 	return send(w, r, 200, kind, b)
 }
 func newHandler(log *slog.Logger) http.Handler {
+	return (&server{log: log, views: newHolder()}).handler()
+}
+
+type server struct {
+	log   *slog.Logger
+	views *holder
+}
+
+func (s *server) handler() http.Handler {
+	log := s.log
 	return boundary(log, func(w http.ResponseWriter, r *http.Request) error {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -78,6 +88,9 @@ func newHandler(log *slog.Logger) http.Handler {
 		}
 		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/static/") {
 			return staticFile(w, r)
+		}
+		if r.URL.Path == "/api/status" || r.URL.Path == "/api/v1/status" {
+			return sendJSON(w, r, 200, s.views.status())
 		}
 		return problem(404, "not found")
 	})
