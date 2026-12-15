@@ -170,7 +170,7 @@ func TestExplainAHeldEventWithoutALogSaysHeld(t *testing.T) {
 	const id = "event:2026-12-12-manual"
 	r.holdsRaw(TypeEvent, strings.Replace(liveKnock(id, "crash", "minor", "seen on video"), `"log_id":"bblog:`+boxHex+`/1",`, "", 1))
 	rep, err := explained(t, r, id, "event")
-	if err != nil || rep.Status != "held" || rep.OnAnam == nil {
+	if err != nil || rep.Status != "held" || rep.Reason != ReasonLogNotNamed || rep.OnAnam == nil {
 		t.Fatalf("%v %+v", err, rep)
 	}
 }

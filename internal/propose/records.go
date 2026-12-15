@@ -24,6 +24,7 @@ const (
 	ReasonLogHeld       = "log-held"
 	ReasonNoFlight      = "no-flight"
 	ReasonLogUnknown    = "log-not-on-record"
+	ReasonLogNotNamed   = "log-not-named"
 	ReasonIDClash       = "id-clash"
 	ReasonFlightIDTaken = "flight-id-taken"
 	ReasonPacksDisagree = "packs-disagree"
