@@ -1,0 +1,190 @@
+{
+    "meta": {
+        "facet_type": "activity.flight-event",
+        "definition_version": 1,
+        "kind": "event",
+        "family": "flying",
+        "classification": "Normal",
+        "validation_mode": "strict",
+        "source_schema": "anam_fpv/activity.flight-event",
+        "time_semantics": {
+            "fact_time": {
+                "pointer": "/at",
+                "layout": "2006-01-02T15:04:05Z07:00",
+                "zone": "Australia/Sydney"
+            }
+        },
+        "identity_key": [
+            "/id"
+        ],
+        "min_binding_assurance": "medium"
+    },
+    "handling": {
+        "guidance": "If the flight's time is corrected, resend its events with the new `at`.",
+        "label": "{/kind}: {/title}"
+    },
+    "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A moment in a flight worth a mark on the timeline: a crash, a failed takeoff, a failsafe, a voltage floor, a manoeuvre, a search for the craft. Where a log places it, `log_id` and `offset_s` say where, and `at` is that arm's time plus the offset, so it is only as good as the flight's time. Where only the pilot's account places it, there is no offset and `timing` says so. Runs of video breakup are not events: they are counted in media.video-quality.",
+        "type": "object",
+        "required": [
+            "id",
+            "flight_id",
+            "at",
+            "kind",
+            "title"
+        ],
+        "properties": {
+            "id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^event:[a-z0-9][a-z0-9-]*$"
+            },
+            "flight_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^flight:[a-z0-9][a-z0-9-]*$"
+            },
+            "at": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+            },
+            "timing": {
+                "type": "object",
+                "required": [
+                    "basis"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "basis": {
+                        "type": "string",
+                        "enum": [
+                            "device-clock",
+                            "pilot-stated",
+                            "synced",
+                            "bounded",
+                            "ordered",
+                            "inherited"
+                        ],
+                        "description": "How the fact time was established. device-clock: a clock on the device that had been set. pilot-stated: the pilot said the time. synced: aligned to another source that carries a real clock. bounded: only known to lie between earliest and latest, and the fact time is a point chosen inside that window. ordered: no time is known, only that it came after one thing and before another, and the fact time is chosen to keep that order. inherited: the parent session's or flight's time plus an offset."
+                    },
+                    "earliest": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+                        "description": "The fact cannot have happened before this."
+                    },
+                    "latest": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+                        "description": "The fact cannot have happened after this."
+                    },
+                    "note": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "What the bounds rest on, in words: sunrise, a card import time, a file's modified time."
+                    }
+                },
+                "description": "How well the fact time is known. The goggles' and flight controller's clocks are unset, so most times here are reconstructed, and this says from what."
+            },
+            "log_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(bblog:[0-9a-f]{12}/[0-9]+|txlog:[0-9a-f]{12})$"
+            },
+            "offset_s": {
+                "type": "number",
+                "description": "Seconds from the arm of log_id."
+            },
+            "recording_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^rec:[0-9a-f]{12}$"
+            },
+            "video_time_s": {
+                "type": "number",
+                "description": "The same moment on the recording's own time."
+            },
+            "duration_s": {
+                "type": "number",
+                "minimum": 0
+            },
+            "kind": {
+                "type": "string",
+                "enum": [
+                    "arm",
+                    "takeoff",
+                    "failed-takeoff",
+                    "landing",
+                    "hard-landing",
+                    "disarm",
+                    "crash",
+                    "tumble",
+                    "turtle",
+                    "prop-strike",
+                    "stuck",
+                    "search",
+                    "recovery",
+                    "rearm-attempt",
+                    "failsafe",
+                    "link-loss",
+                    "video-loss",
+                    "low-voltage",
+                    "battery-warning",
+                    "manoeuvre",
+                    "near-miss",
+                    "other"
+                ]
+            },
+            "severity": {
+                "type": "string",
+                "enum": [
+                    "info",
+                    "minor",
+                    "major"
+                ]
+            },
+            "title": {
+                "type": "string",
+                "minLength": 1
+            },
+            "detail": {
+                "type": "string",
+                "minLength": 1
+            },
+            "values": {
+                "type": "object",
+                "description": "Measured numbers at the event, by name with the unit in the name: peak_g, vbat_v, tilt_deg.",
+                "additionalProperties": {
+                    "type": "number"
+                }
+            },
+            "evidence": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": [
+                        "blackbox",
+                        "video",
+                        "osd",
+                        "radio-log",
+                        "pilot"
+                    ]
+                },
+                "minItems": 1,
+                "uniqueItems": true
+            },
+            "inferred": {
+                "type": "boolean",
+                "description": "True when the event is read into the evidence and not seen in it."
+            },
+            "note": {
+                "type": "string",
+                "minLength": 1
+            }
+        },
+        "additionalProperties": false
+    }
+}

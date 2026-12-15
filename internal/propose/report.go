@@ -54,6 +54,9 @@ type Report struct {
 	// ToResend lists facts of other sources that name a fact this proposal
 	// supersedes, for rung 4.2 or Claude in fpv.
 	ToResend []Resend `json:"to_resend"`
+	// Records is what is particular to the records file, of flights and events
+	// (rung 4.2).
+	Records *RecordsReport `json:"records,omitempty"`
 }
 
 func newReport(in Input) *Report {

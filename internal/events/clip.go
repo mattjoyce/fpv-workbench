@@ -135,3 +135,53 @@ func (c Clips) Locate(at At) *ClipRef {
 
 // ms rounds seconds to the millisecond.
 func ms(s float64) float64 { return math.Round(s*1000) / 1000 }
+
+// Cover is a clip placed on one blackbox log, and how much of the log's arm it
+// holds.
+type Cover struct {
+	File   string
+	SHA256 string
+	// ArmAtS is the second of the clip's own clock at which the log's first frame
+	// falls, negative when the clip began after the log did.
+	ArmAtS float64
+	// Covers is "whole" when the clip holds the whole arm, "start-cut" when it
+	// began after the arm did, "end-cut" when it ended before the arm, "partial"
+	// when both, and "no-arm" when the arm is not in the clip at all: the words of
+	// activity.flight's recordings.
+	Covers string
+}
+
+// Covering lists the clips that have a placement on the log, in the order the
+// clips start, each with where the log's arm begins on it and how much of the arm
+// it holds. armS is the log's length in seconds.
+func (c Clips) Covering(file string, log int, armS float64) []Cover {
+	var out []Cover
+	for _, cl := range c.list {
+		for _, p := range cl.placements {
+			if p.ReferenceFile != file || p.ReferenceLog != log {
+				continue
+			}
+			rate := p.ClipRate
+			if rate <= 0 {
+				rate = cl.rate
+			}
+			from := -float64(p.OffsetMs) / 1000 / rate
+			to := (armS - float64(p.OffsetMs)/1000) / rate
+			startIn, endIn := from >= 0, to <= cl.durationS
+			covers := "whole"
+			switch {
+			case to < 0 || from > cl.durationS:
+				covers = "no-arm"
+			case !startIn && !endIn:
+				covers = "partial"
+			case !startIn:
+				covers = "start-cut"
+			case !endIn:
+				covers = "end-cut"
+			}
+			out = append(out, Cover{File: cl.file, SHA256: cl.sha, ArmAtS: ms(from), Covers: covers})
+			break
+		}
+	}
+	return out
+}

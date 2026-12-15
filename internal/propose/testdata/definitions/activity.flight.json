@@ -1,0 +1,258 @@
+{
+  "meta": {
+    "facet_type": "activity.flight",
+    "definition_version": 1,
+    "kind": "event",
+    "family": "flying",
+    "classification": "Normal",
+    "validation_mode": "strict",
+    "source_schema": "anam_fpv/activity.flight",
+    "time_semantics": {
+      "fact_time": {
+        "pointer": "/at",
+        "layout": "2006-01-02T15:04:05Z07:00",
+        "zone": "Australia/Sydney"
+      }
+    },
+    "identity_key": [
+      "/id"
+    ],
+    "min_binding_assurance": "medium"
+  },
+  "handling": {
+    "guidance": "The goggles and the flight controller keep no real clock. Write the best estimate of the instant in the fact-time field, with its offset, and say in `timing` how it was established and between which bounds it must lie. When a better time is learned, resend the same id with the new time: it supersedes and the old version stays in the ledger. `sync` says how a log and a recording were lined up. Which logs belong to which pack is often an inference from order and voltage, so say so in `arms`.",
+    "label": "pack {/pack}: {/outcome}"
+  },
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "One battery flown at a site, the pilot's unit of flying: a pack. It may hold several arms, since a crash or a landing disarms and the same battery flies on. This is the record's own statement that the flight happened: when, in which session, with which craft, how it went, and which device logs and recordings are evidence of it. The devices' own accounts of each arm are separate facets (activity.flight.betaflight, activity.flight.edgetx, media.recording); this one joins them. `at` is the first arm.",
+    "type": "object",
+    "required": [
+      "id",
+      "session_id",
+      "at",
+      "timing"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^flight:[a-z0-9][a-z0-9-]*$"
+      },
+      "session_id": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^session:[a-z0-9][a-z0-9-]*$"
+      },
+      "pack": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Order within the day, as the pilot counts packs."
+      },
+      "at": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+      },
+      "ended_at": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+      },
+      "timing": {
+        "type": "object",
+        "required": [
+          "basis"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "type": "string",
+            "enum": [
+              "device-clock",
+              "pilot-stated",
+              "synced",
+              "bounded",
+              "ordered",
+              "inherited"
+            ],
+            "description": "How the fact time was established. device-clock: a clock on the device that had been set. pilot-stated: the pilot said the time. synced: aligned to another source that carries a real clock. bounded: only known to lie between earliest and latest, and the fact time is a point chosen inside that window. ordered: no time is known, only that it came after one thing and before another, and the fact time is chosen to keep that order. inherited: the parent session's or flight's time plus an offset."
+          },
+          "earliest": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+            "description": "The fact cannot have happened before this."
+          },
+          "latest": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$",
+            "description": "The fact cannot have happened after this."
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the bounds rest on, in words: sunrise, a card import time, a file's modified time."
+          }
+        },
+        "description": "How well the fact time is known. The goggles' and flight controller's clocks are unset, so most times here are reconstructed, and this says from what."
+      },
+      "armed_s": {
+        "type": "number",
+        "minimum": 0,
+        "description": "Armed time summed over the arms on record."
+      },
+      "armed_s_complete": {
+        "type": "boolean",
+        "description": "False when a log was cut short or an arm is known to be missing, so armed_s is a floor."
+      },
+      "craft": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^item:[a-z0-9][a-z0-9-]*$"
+      },
+      "battery": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^item:[a-z0-9][a-z0-9-]*$"
+      },
+      "flight_modes": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "acro",
+            "angle",
+            "horizon",
+            "air-mode",
+            "turtle",
+            "other"
+          ]
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      },
+      "purpose": {
+        "type": "string",
+        "minLength": 1
+      },
+      "outcome": {
+        "type": "string",
+        "enum": [
+          "landed",
+          "hard-landing",
+          "crashed",
+          "failsafe",
+          "battery-depleted",
+          "lost",
+          "aborted",
+          "unknown"
+        ]
+      },
+      "arms": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "log_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "log_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(bblog:[0-9a-f]{12}/[0-9]+|txlog:[0-9a-f]{12})$"
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            },
+            "inferred": {
+              "type": "boolean",
+              "description": "True when the log was assigned to this pack by inference, not by a clock or a matched recording."
+            }
+          }
+        },
+        "minItems": 1,
+        "description": "The device logs of this pack's arms, in order."
+      },
+      "recordings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "recording_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "recording_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^rec:[0-9a-f]{12}$"
+            },
+            "log_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(bblog:[0-9a-f]{12}/[0-9]+|txlog:[0-9a-f]{12})$",
+              "description": "The arm the recording was lined up with."
+            },
+            "arm_at_s": {
+              "type": "number",
+              "description": "Where that arm falls on the recording's own time, in seconds."
+            },
+            "covers": {
+              "type": "string",
+              "enum": [
+                "whole",
+                "start-cut",
+                "end-cut",
+                "partial",
+                "no-arm"
+              ]
+            }
+          }
+        },
+        "minItems": 1
+      },
+      "sync": {
+        "type": "object",
+        "required": [
+          "method"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string",
+            "minLength": 1
+          },
+          "correlation": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "manoeuvres": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1,
+        "description": "What was flown, in the pilot's words."
+      },
+      "summary": {
+        "type": "string",
+        "minLength": 1
+      },
+      "note": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  }
+}

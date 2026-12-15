@@ -171,8 +171,10 @@ func proposeSession(ctx context.Context, cfg config.Config, name string, rec Rec
 	defer func() { _ = tr.Close() }()
 	opt.Log.Info("aligning", "session", name)
 	report := align.RunReader(ctx, cfg, name, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline})
-	return Propose(ctx, Input{Session: name, Version: opt.Version, Folder: folder, Align: report, Traces: tr, Record: rec,
-		Probe: FileProber{DataRoot: cfg.DataRoot, FFprobe: cfg.FFprobe, Timeout: cfg.JobTimeout}})
+	in := Input{Session: name, Version: opt.Version, Folder: folder, Align: report, Traces: tr, Record: rec,
+		Probe: FileProber{DataRoot: cfg.DataRoot, FFprobe: cfg.FFprobe, Timeout: cfg.JobTimeout}}
+	p, err := Propose(ctx, in)
+	return WithRecords(ctx, in, p, err)
 }
 
 // liveRecord is Anam as propose reads it: the client's definitions and the

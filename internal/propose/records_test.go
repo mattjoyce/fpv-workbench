@@ -1,0 +1,550 @@
+package propose
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/align"
+	"github.com/mattjoyce/fpv-workbench/internal/events"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/wire"
+	"github.com/mattjoyce/fpv-workbench/internal/writer"
+)
+
+var regexpEventID = regexp.MustCompile(`^event:[a-z0-9][a-z0-9-]*$`)
+
+var (
+	boxHex     = boxSHA[:12]
+	clipHex    = clipSHA[:12]
+	blockedHex = blockedSHA[:12]
+	flightID   = "flight:2026-12-12-pack-1"
+	knockID    = "event:2026-12-12-" + boxHex + "-20000"
+	crashID    = "event:2026-12-12-" + boxHex + "-57000"
+	turtleID   = "event:2026-12-12-" + boxHex + "-2-0"
+	blockedID  = "event:2026-12-12-" + blockedHex + "-0"
+)
+
+func TestAFirstProposalNamesNewEventsForTheirLogAndOffsetAndMarksThemInferred(t *testing.T) {
+	t.Parallel()
+	b, rep := newRecRig(t).must()
+	got := payloads(t, b)
+	for _, id := range []string{flightID, knockID, crashID, turtleID, blockedID} {
+		if got[id] == nil {
+			t.Fatalf("no %s among %v", id, keysOf(got))
+		}
+	}
+	if len(got) != 5 {
+		t.Fatalf("%d facts: %v", len(got), keysOf(got))
+	}
+	if c := rep.Summary[TypeEvent]; c != (Counts{New: 4}) {
+		t.Errorf("events %+v", c)
+	}
+	if c := rep.Summary[TypeFlight]; c != (Counts{New: 1}) {
+		t.Errorf("flights %+v", c)
+	}
+
+	k := got[knockID]
+	for field, want := range map[string]any{"kind": "crash", "severity": "minor", "title": "knock, flew on", "flight_id": flightID,
+		"log_id": "bblog:" + boxHex + "/1", "recording_id": "rec:" + clipHex, "inferred": true, "offset_s": 20.0, "video_time_s": 25.0} {
+		if !reflect.DeepEqual(k[field], want) {
+			t.Errorf("knock %s = %v, want %v", field, k[field], want)
+		}
+	}
+	if note, _ := k["note"].(string); !strings.Contains(note, "not yet checked on video") || !strings.Contains(note, events.Method) {
+		t.Errorf("note %q", note)
+	}
+	if !reflect.DeepEqual(k["evidence"], []any{"blackbox"}) || !reflect.DeepEqual(k["timing"], map[string]any{"basis": "inherited"}) {
+		t.Errorf("evidence %v timing %v", k["evidence"], k["timing"])
+	}
+	if v, _ := k["values"].(map[string]any); v["jolts"] != 1.0 || v["peak_g"] != 6.1 || v["width_ms"] != 20.0 {
+		t.Errorf("values %v", k["values"])
+	}
+	if c := got[crashID]; c["kind"] != "crash" || c["severity"] != "major" || c["title"] != "crash, ended upside down" {
+		t.Errorf("crash %v", c)
+	}
+	if tu := got[turtleID]; tu["kind"] != "turtle" || tu["duration_s"] != 10.0 || tu["offset_s"] != 0.0 || tu["log_id"] != "bblog:"+boxHex+"/2" {
+		t.Errorf("turtle %v", tu)
+	}
+	bl := got[blockedID]
+	if bl["kind"] != "rearm-attempt" || bl["inferred"] != nil || bl["note"] != nil || bl["log_id"] != "txlog:"+blockedHex ||
+		!reflect.DeepEqual(bl["evidence"], []any{"radio-log"}) || bl["flight_id"] != flightID {
+		t.Errorf("blocked %v", bl)
+	}
+	// A class with no kind is a suggestion and never a line (review 4.1 H3).
+	for _, class := range []events.Class{events.TurtleFlip} {
+		if !slices.ContainsFunc(rep.Records.Suggestions, func(s events.Suggestion) bool { return s.Class == class && s.Found > 0 }) {
+			t.Errorf("no suggestion for %s: %+v", class, rep.Records.Suggestions)
+		}
+	}
+	if !slices.ContainsFunc(rep.Records.Suggestions, func(s events.Suggestion) bool { return s.Class == events.ModeChange }) {
+		t.Error("mode-change is not among the suggestions")
+	}
+
+	f := got[flightID]
+	if f["session_id"] != "session:"+sessionName || f["pack"] != 1.0 || f["armed_s"] != 70.0 || f["armed_s_complete"] != true {
+		t.Errorf("flight %v", f)
+	}
+	if !reflect.DeepEqual(f["arms"], []any{map[string]any{"log_id": "bblog:" + boxHex + "/1", "role": "flight"}, map[string]any{"log_id": "bblog:" + boxHex + "/2", "role": "turtle"}}) {
+		t.Errorf("arms %v", f["arms"])
+	}
+	if !reflect.DeepEqual(f["recordings"], []any{map[string]any{"recording_id": "rec:" + clipHex, "log_id": "bblog:" + boxHex + "/1", "arm_at_s": 5.0, "covers": "whole"}}) {
+		t.Errorf("recordings %v", f["recordings"])
+	}
+	if f["at"] != stamp(recStart, "+11:00") || f["ended_at"] != stamp(recStart+65_000+10_000, "+11:00") {
+		t.Errorf("at %v ended %v", f["at"], f["ended_at"])
+	}
+	if !reflect.DeepEqual(f["timing"], map[string]any{"basis": "synced", "note": "First arm and last disarm from the blackbox placed on the radio clock."}) {
+		t.Errorf("timing %v", f["timing"])
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestTheFileHasTheAnalysisFilesHeaderAndIsTheRecordsSource(t *testing.T) {
+	t.Parallel()
+	b, rep := newRecRig(t).must()
+	text := string(b.bytes)
+	for _, want := range []string{"// source: fpv-records\n", "// workbench: test\n", "// session: session:" + sessionName + "\n", "// definitions: activity.flight v1, activity.flight-event v1\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	if b.rel != "2026-12-12/workbench-"+sessionName+"-fpv-records.jsonl" || len(rep.Files) != 1 || rep.Files[0].Source != SourceRecords || rep.Files[0].Lines != 5 {
+		t.Errorf("%s %+v", b.rel, rep.Files)
+	}
+	if err := writer.Allowed(b.rel); err != nil {
+		t.Error(err)
+	}
+	// Flights come before the events that name them, and the events are in time.
+	var types []string
+	for _, l := range b.lines {
+		types = append(types, l.typ)
+	}
+	if !slices.IsSorted(types) && types[0] != TypeFlight {
+		t.Errorf("%v", types)
+	}
+	if types[0] != TypeFlight {
+		t.Errorf("the first line is %s", types[0])
+	}
+}
+
+func TestARerunAgainstItsOwnSubmissionChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	first, _ := r.must()
+	r.holdsRecords(first)
+	again, rep := r.must()
+	if string(first.bytes) != string(again.bytes) {
+		t.Fatal("a rerun is not the same bytes")
+	}
+	for typ, want := range map[string]Counts{TypeFlight: {Unchanged: 1}, TypeEvent: {Unchanged: 4}} {
+		if c := rep.Summary[typ]; c != want {
+			t.Errorf("%s %+v, want %+v", typ, c, want)
+		}
+	}
+	// Every id was found again by where it is, and none is new.
+	if rep.Records.Events.Matched != 4 || rep.Records.Events.Minted != 0 || rep.Records.Flights.Matched != 1 {
+		t.Errorf("%+v %+v", rep.Records.Events, rep.Records.Flights)
+	}
+}
+
+// The lesson of 12-12, review H2: the radio-clock time moves when alignment
+// improves, and an id must not move with it.
+func TestABetterAlignmentMovesTheTimeAndNotTheId(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	first, _ := r.must()
+	r.holdsRecords(first)
+	r.log1.StartMs += 8
+	r.log2.StartMs += 8
+	moved, rep := r.must()
+	if !reflect.DeepEqual(keysOf(payloads(t, first)), keysOf(payloads(t, moved))) {
+		t.Fatalf("the ids changed: %v and %v", keysOf(payloads(t, first)), keysOf(payloads(t, moved)))
+	}
+	if rep.Summary[TypeEvent].New != 0 {
+		t.Errorf("a new event: %+v", rep.Summary[TypeEvent])
+	}
+	f := factOf(rep, knockID)
+	if f.Outcome != OutcomeSupersede || len(f.Changes) == 0 || f.Changes[0].Path != "/at" || f.Changes[0].Kind != "time" || *f.Changes[0].DeltaMs != 8 {
+		t.Errorf("knock %+v", f)
+	}
+	// A radio log's event is not on the log's placement, and does not move.
+	if o := factOf(rep, blockedID).Outcome; o != OutcomeUnchanged {
+		t.Errorf("blocked %s", o)
+	}
+}
+
+const handEditedNote = "Published at first as a crash; reclassed as a knock: the crash that ended the arm came 2.6 s later. The id keeps its first name."
+
+// liveKnock is an event on Anam at the knock's place, as the 12-12 events are.
+func liveKnock(id, kind, severity, title string) string {
+	return fmt.Sprintf(`{"at":"2026-12-12T05:37:54.450+11:00","detail":"Jolt of 4.8 g (22 ms wide at half peak), then flying went on.","evidence":["blackbox"],"flight_id":%q,"id":%q,`+
+		`"inferred":true,"kind":%q,"log_id":"bblog:%s/1","note":%q,"offset_s":20.1,"recording_id":"rec:%s","severity":%q,"timing":{"basis":"inherited"},"title":%q,`+
+		`"values":{"jolts":1,"peak_g":4.8,"width_ms":22},"video_time_s":25.1}`, flightID, id, kind, boxHex, handEditedNote, clipHex, severity, title)
+}
+
+// The event the detector calls a knock has `crash` in its id, a title that says
+// knock and a note that is the only record of how it got there. Matching by place
+// finds it, so it does not become a second fact, and what a person wrote stands.
+func TestTheHandEditedEventKeepsItsIdAndItsJudgedFieldsAndIsNotASecondFact(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const legacy = "event:2026-12-12-pack-2-crash-054651"
+	r.holdsRaw(TypeEvent, liveKnock(legacy, "crash", "minor", "knock, flew on"))
+	b, rep := r.must()
+	got := payloads(t, b)
+	if got[knockID] != nil {
+		t.Fatalf("a second fact for one jolt: %v", keysOf(got))
+	}
+	if n := rep.Summary[TypeEvent].New; n != 3 {
+		t.Errorf("%d new events, want the other three", n)
+	}
+	e := got[legacy]
+	if e == nil {
+		t.Fatalf("the event is not proposed under its own id: %v", keysOf(got))
+	}
+	for field, want := range map[string]any{"kind": "crash", "severity": "minor", "title": "knock, flew on", "note": handEditedNote, "inferred": true} {
+		if e[field] != want {
+			t.Errorf("%s = %v, want %v", field, e[field], want)
+		}
+	}
+	// The measured fields are the evidence's.
+	if e["offset_s"] != 20.0 || e["at"] != stamp(recStart+20_000, "+11:00") {
+		t.Errorf("offset %v at %v", e["offset_s"], e["at"])
+	}
+	f := factOf(rep, legacy)
+	if f.Outcome != OutcomeSupersede {
+		t.Errorf("%+v", f)
+	}
+	for _, c := range f.Changes {
+		if slices.Contains([]string{"/kind", "/severity", "/title", "/note", "/evidence", "/inferred"}, c.Path) {
+			t.Errorf("a judged field would change: %+v", c)
+		}
+	}
+	m := rep.Records.Matches
+	i := slices.IndexFunc(m, func(x Match) bool { return x.ID == legacy })
+	if i < 0 || m[i].Basis != basisOffset || m[i].DistanceS == nil || *m[i].DistanceS != 0.1 {
+		t.Errorf("%+v", m)
+	}
+	if rep.Records.Events.Matched != 1 || rep.Records.Events.Minted != 3 {
+		t.Errorf("%+v", rep.Records.Events)
+	}
+}
+
+// What a person set on an event Anam holds stands even where the detector says
+// otherwise. A correction of a kind is Matt's, and is his to supersede with.
+func TestAJudgedKindOnAnamStandsAgainstTheDetectorAndIsReported(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const id = "event:2026-12-12-pack-1-knock-053754"
+	r.holdsRaw(TypeEvent, liveKnock(id, "tumble", "major", "tumbled and flew on"))
+	b, rep := r.must()
+	e := payloads(t, b)[id]
+	if e["kind"] != "tumble" || e["severity"] != "major" || e["title"] != "tumbled and flew on" {
+		t.Errorf("%v", e)
+	}
+	i := slices.IndexFunc(rep.Records.Kept, func(k Kept) bool { return k.ID == id })
+	if i < 0 {
+		t.Fatalf("nothing kept: %+v", rep.Records.Kept)
+	}
+	want := []Differ{{"kind", "tumble", "crash"}, {"severity", "major", "minor"}, {"title", "tumbled and flew on", "knock, flew on"}}
+	if !reflect.DeepEqual(rep.Records.Kept[i].Differ, want) {
+		t.Errorf("%+v", rep.Records.Kept[i].Differ)
+	}
+}
+
+// The session file speaks last, for an event that is new and one that is not.
+func TestTheSessionFilesJudgementIsTheTitleDetailAndNoteAndSpeaksLast(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const legacy = "event:2026-12-12-pack-2-crash-054651"
+	r.holdsRaw(TypeEvent, liveKnock(legacy, "crash", "minor", "knock, flew on"))
+	r.in.Meta = &session.Metadata{Version: 1, Judgement: map[string]session.Judgement{
+		crashID:                           {Title: "hit the gate", Summary: "Clipped the gate frame at speed.", Note: "Seen on video."},
+		legacy:                            {Note: "Matt: a knock, kept."},
+		flightID:                          {Summary: "Two arms.", Outcome: "crashed", Note: "Pack one."},
+		"event:2026-12-12-0000000000aa-0": {Title: "a typo"},
+	}}
+	b, rep := r.must()
+	got := payloads(t, b)
+	if c := got[crashID]; c["title"] != "hit the gate" || c["detail"] != "Clipped the gate frame at speed." || c["note"] != "Seen on video." {
+		t.Errorf("%v", c)
+	}
+	if got[legacy]["note"] != "Matt: a knock, kept." || got[legacy]["title"] != "knock, flew on" {
+		t.Errorf("%v", got[legacy])
+	}
+	if f := got[flightID]; f["summary"] != "Two arms." || f["outcome"] != "crashed" || f["note"] != "Pack one." {
+		t.Errorf("%v", f)
+	}
+	if !reflect.DeepEqual(rep.Records.UnusedJudgement, []string{"event:2026-12-12-0000000000aa-0"}) {
+		t.Errorf("%v", rep.Records.UnusedJudgement)
+	}
+	// Without the judgement a new event's title is the detector's default.
+	plain, _ := newRecRig(t).must()
+	if payloads(t, plain)[crashID]["title"] != "crash, ended upside down" {
+		t.Error("no default title")
+	}
+}
+
+func TestAnEventAnamHoldsThatTheDetectorNoLongerFindsIsLeftAloneAndSaid(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const gone = "event:2026-12-12-pack-1-knock-053800"
+	r.holdsRaw(TypeEvent, strings.Replace(liveKnock(gone, "crash", "minor", "knock, flew on"), `"offset_s":20.1`, `"offset_s":33.3`, 1))
+	b, rep := r.must()
+	if payloads(t, b)[gone] != nil {
+		t.Error("an event the detector does not find was proposed")
+	}
+	if len(rep.Records.NotFound) != 1 || rep.Records.NotFound[0].ID != gone {
+		t.Errorf("%+v", rep.Records.NotFound)
+	}
+	// The knock it was 13 s from is a new event, not a match.
+	if payloads(t, b)[knockID] == nil {
+		t.Error("the knock did not get an id of its own")
+	}
+}
+
+func TestAnEventOfAnotherSessionIsNeitherMatchedNorReported(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	other := strings.NewReplacer(boxHex, "ffffffffffff", flightID, "flight:2026-12-11-pack-1").Replace(liveKnock("event:2026-12-11-x", "crash", "minor", "knock"))
+	r.holdsRaw(TypeEvent, other)
+	b, rep := r.must()
+	if len(rep.Records.NotFound) != 0 || payloads(t, b)[knockID] == nil {
+		t.Errorf("%+v", rep.Records)
+	}
+}
+
+func TestALogThatIsNotPlacedOrWhosePlacementIsHeldHoldsItsEventsAndLeavesItsArmOutOfTheFlight(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.log2.Method = align.MethodFirstRow // a guess is never sent (review 3.3 H3)
+	b, rep := r.must()
+	got := payloads(t, b)
+	if got[turtleID] != nil {
+		t.Error("an event of a held log was proposed")
+	}
+	i := slices.IndexFunc(rep.Held, func(h Held) bool { return h.Reason == ReasonLogHeld && h.Kind == "event" })
+	if i < 0 {
+		t.Fatalf("%+v", rep.Held)
+	}
+	f := got[flightID]
+	if arms, _ := f["arms"].([]any); len(arms) != 1 || f["armed_s"] != 60.0 || f["armed_s_complete"] != false {
+		t.Errorf("%v", f)
+	}
+
+	// A log align did not place has no instant, so its events have none.
+	r = newRecRig(t)
+	ar := r.align()
+	ar.Results[2].Placements = []align.Placement{r.log1}
+	ar.Results[2].Unplaced = []align.Unplaced{{Log: 2, Reason: "no fit"}}
+	ar.Results[2].Status = align.StatusFailed
+	ar.Results[2].Reason = "1 of 2 logs could not be placed"
+	r.in.Align = ar
+	rep2 := r.rep
+	rep2.Definitions, rep2.Summary = map[string]int{}, map[string]Counts{}
+	b2, err := buildRecords(context.Background(), r.in, &rep2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payloads(t, b2)[turtleID] != nil || !slices.ContainsFunc(rep2.Held, func(h Held) bool { return h.Reason == ReasonNotPlaced }) {
+		t.Errorf("%+v", rep2.Held)
+	}
+}
+
+func TestAPackThatNoFlightCanBeMadeOfHoldsItsEvents(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.rep.Facts = nil // neither log's fact is on the record, so no arm can be named
+	b, rep := r.must()
+	if len(b.lines) != 0 || len(b.bytes) != 0 {
+		t.Errorf("%d lines", len(b.lines))
+	}
+	reasons := map[string]int{}
+	for _, h := range rep.Held {
+		reasons[h.Reason]++
+	}
+	if reasons[ReasonNoFlight] < 1 {
+		t.Errorf("%v", reasons)
+	}
+}
+
+func TestPacksThatDisagreeWithTheSessionFileProposeNoFlightAndNoEvent(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	ar := r.align()
+	ar.Packs.Status, ar.Packs.Reason = "disagree", "the session file lists 2 packs and the logs show 1"
+	r.in.Align = ar
+	rep := r.rep
+	rep.Definitions, rep.Summary = map[string]int{}, map[string]Counts{}
+	b, err := buildRecords(context.Background(), r.in, &rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.lines) != 0 || !slices.ContainsFunc(rep.Held, func(h Held) bool { return h.Reason == ReasonPacksDisagree }) {
+		t.Errorf("%d lines, %+v", len(b.lines), rep.Held)
+	}
+}
+
+func TestAFlightAnamHoldsKeepsItsIdAndItsJudgedFields(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	const id = "flight:2026-12-12-pack-7"
+	r.holdsRaw(TypeFlight, fmt.Sprintf(`{"armed_s":999.0,"arms":[{"log_id":"bblog:%s/1","role":"recovery","inferred":true}],"at":"2026-12-12T05:00:00.000+11:00","craft":"item:air75",`+
+		`"id":%q,"outcome":"landed","pack":7,"purpose":"practice","session_id":"session:%s","summary":"One good flight.","timing":{"basis":"synced"}}`, boxHex, id, sessionName))
+	b, rep := r.must()
+	got := payloads(t, b)
+	if got[flightID] != nil {
+		t.Fatalf("a second flight for one pack: %v", keysOf(got))
+	}
+	f := got[id]
+	for field, want := range map[string]any{"craft": "item:air75", "outcome": "landed", "purpose": "practice", "summary": "One good flight.", "pack": 1.0, "armed_s": 70.0} {
+		if f[field] != want {
+			t.Errorf("%s = %v, want %v", field, f[field], want)
+		}
+	}
+	arms, _ := f["arms"].([]any)
+	if first, _ := arms[0].(map[string]any); first["role"] != "recovery" || first["inferred"] != true {
+		t.Errorf("the role and inference a person gave an arm do not stand: %v", arms)
+	}
+	// The events follow it.
+	if got[knockID]["flight_id"] != id {
+		t.Errorf("%v", got[knockID])
+	}
+	if rep.Records.Flights.Matched != 1 || rep.Records.Flights.Minted != 0 {
+		t.Errorf("%+v", rep.Records.Flights)
+	}
+}
+
+func TestAFlightIdThatAnamHoldsForOtherArmsIsNotTakenOver(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.holdsRaw(TypeFlight, fmt.Sprintf(`{"arms":[{"log_id":"bblog:ffffffffffff/1"}],"at":"2026-12-12T05:00:00.000+11:00","id":%q,"pack":1,"session_id":"session:%s","timing":{"basis":"synced"}}`, flightID, sessionName))
+	b, rep := r.must()
+	if len(b.lines) != 0 {
+		t.Errorf("%v", keysOf(payloads(t, b)))
+	}
+	if !slices.ContainsFunc(rep.Held, func(h Held) bool { return h.Reason == ReasonFlightIDTaken }) {
+		t.Errorf("%+v", rep.Held)
+	}
+}
+
+func TestTwoTurtlesAtTheStartOfTwoLogsOfOneFileAreTwoFacts(t *testing.T) {
+	t.Parallel()
+	src := func(log int) events.Source {
+		return events.Source{Type: "blackbox", File: boxPath, SHA256: boxSHA, Log: log}
+	}
+	if a, b := mintEventID("2026-12-12", src(1), 0), mintEventID("2026-12-12", src(2), 0); a == b ||
+		a != "event:2026-12-12-"+boxHex+"-0" || b != "event:2026-12-12-"+boxHex+"-2-0" {
+		t.Errorf("%s %s", a, b)
+	}
+	for _, id := range []string{mintEventID("2026-12-12", src(1), 104312), mintEventID("2026-12-12", src(9), 5), "event:2026-12-12-pack-2-crash-054651"} {
+		if !regexpEventID.MatchString(id) {
+			t.Errorf("%s is not an id Anam admits", id)
+		}
+	}
+}
+
+func TestAnamNotAnsweringWritesNoRecordsAndNoAnalysisFileEither(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.record.down = errors.New("connection refused")
+	r.in.Align = r.align()
+	rep := r.rep
+	rep.Definitions, rep.Summary = map[string]int{}, map[string]Counts{}
+	p := &Proposal{Report: rep, Rel: "2026-12-12/workbench-x-fpv-analysis.jsonl", Bytes: []byte("{}\n")}
+	p, err := WithRecords(context.Background(), r.in, p, nil)
+	if !errors.Is(err, ErrNotAnswering) || len(p.Bytes) != 0 || p.Records != nil || p.Report.OK {
+		t.Fatalf("%v %v", err, p)
+	}
+}
+
+func TestATableThatTheLiveDefinitionRefusesStopsBothFiles(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.record.defs[TypeEvent] = strings.Replace(r.record.defs[TypeEvent], `"turtle",`, ``, 1)
+	_, _, err := r.records()
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "turtle") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestACommittedRecordsFileIsWrittenOnceAndLeftAlone(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.in.Align = r.align()
+	rep := r.rep
+	rep.Definitions, rep.Summary = map[string]int{}, map[string]Counts{}
+	p, err := WithRecords(context.Background(), r.in, &Proposal{Report: rep}, nil)
+	if err != nil || p.Records == nil {
+		t.Fatalf("%v %+v", err, p.Records)
+	}
+	w, err := writer.New(t.TempDir(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(w); err != nil || p.Report.Files[0].Outcome != string(writer.Written) {
+		t.Fatalf("%v %+v", err, p.Report.Files)
+	}
+	if err := p.Commit(w); err != nil || p.Report.Files[0].Outcome != string(writer.Unchanged) {
+		t.Fatalf("%v %+v", err, p.Report.Files)
+	}
+}
+
+func TestNoRecordsPayloadTypeHasAFloat(t *testing.T) {
+	t.Parallel()
+	for _, v := range []any{FlightEvent{}, Flight{}} {
+		if err := wire.NoFloats(reflect.TypeOf(v)); err != nil {
+			t.Errorf("%T: %v", v, err)
+		}
+	}
+}
+
+func TestTheJudgedAndMeasuredFieldsOfAnEventAreTheWholeOfItsSchema(t *testing.T) {
+	t.Parallel()
+	for typ, lists := range map[string][][]string{TypeEvent: {eventMeasured, eventJudged}, TypeFlight: {flightMeasured, flightJudged}} {
+		var props struct {
+			Schema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schema"`
+		}
+		text, err := os.ReadFile(filepath.Join("testdata", "definitions", typ+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(text, &props); err != nil {
+			t.Fatal(err)
+		}
+		var all []string
+		for _, l := range lists {
+			all = append(all, l...)
+		}
+		for name := range props.Schema.Properties {
+			if !slices.Contains(all, name) {
+				t.Errorf("%s: the field %s is neither measured nor judged", typ, name)
+			}
+		}
+		for _, name := range all {
+			if _, ok := props.Schema.Properties[name]; !ok {
+				t.Errorf("%s: %s is not in the definition", typ, name)
+			}
+		}
+	}
+}

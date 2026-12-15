@@ -101,12 +101,29 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		r.stop(code, err)
 		return r
 	}
-	r.RadioUTCOffset = rep.RadioUTCOffset
-
 	evidence := map[string]session.Evidence{}
 	for _, ev := range folder.Evidence() {
 		evidence[ev.Path] = ev
 	}
+	return Assemble(ctx, r.Session, opt.Version, rep, tr, evidence, checked, opt)
+}
+
+// Assemble is the part of Run that reads the cache: it finds the events of the
+// logs align placed and of the radio logs, for a caller that already holds align's
+// report, the cache and the class table checked against the live definition (as
+// `propose` does, which reads align once for both of its files). It reads and
+// writes nothing else. Its report is what Run's is for the same inputs.
+func Assemble(ctx context.Context, name, version string, rep align.Report, tr Reader, evidence map[string]session.Evidence, checked Checked, opt Options) Report {
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if opt.Params == (Params{}) {
+		opt.Params = DefaultParams()
+	}
+	r := newReport(version, name, opt.Params)
+	r.Definition = Definition{Type: Type, Version: checked.Definition}
+	r.Mappings = checked.Mappings()
+	r.RadioUTCOffset = rep.RadioUTCOffset
 	assemble(ctx, &r, rep, tr, evidence, checked, opt)
 	return r
 }
@@ -117,6 +134,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 func assemble(ctx context.Context, r *Report, rep align.Report, tr Reader, evidence map[string]session.Evidence, checked Checked, opt Options) {
 	w := &worker{ctx: ctx, tr: tr, ev: evidence, r: r, log: opt.Log, zone: rep.RadioUTCOffset}
 	w.clips = NewClips(rep.Results, w.clipLengths(rep.Results))
+	r.Clips = w.clips
 	w.b = builder{checked: checked, params: opt.Params, clips: w.clips}
 	for _, res := range rep.Results {
 		if ctx.Err() != nil {
@@ -311,8 +329,8 @@ func (w *worker) arm(res align.Result, index int, logs map[int]traces.Log, pl pl
 	src := Source{Type: "blackbox", File: res.File, SHA256: res.SHA256, Log: index}
 	evs := w.b.armEvents(src, arm, pl)
 	w.r.Events = append(w.r.Events, evs...)
-	w.r.Arms = append(w.r.Arms, ArmReport{File: res.File, SHA256: res.SHA256, Log: index, Placed: pl.placed, Start: start, DurationS: ms(arm.DurationS),
-		From: arm.Start, To: arm.End, Turtle: arm.Turtle, Mode: arm.Mode, EndVolts: arm.EndVolts, Events: len(evs)})
+	w.r.Arms = append(w.r.Arms, ArmReport{File: res.File, SHA256: res.SHA256, Log: index, Placed: pl.placed, Start: start, StartMs: pl.startMs, DurationS: ms(arm.DurationS),
+		From: arm.Start, To: arm.End, Turtle: arm.Turtle, Mode: arm.Mode, EndVolts: arm.EndVolts, Complete: arm.Complete, Events: len(evs)})
 	w.log.Info("arm read", "file", res.File, "log", index, "events", len(evs))
 }
 
