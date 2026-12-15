@@ -41,7 +41,6 @@ type missRig struct {
 	started string
 	gate    string
 	clip    string
-	key     func() string
 }
 
 const toolOutput = "invented remux output"
