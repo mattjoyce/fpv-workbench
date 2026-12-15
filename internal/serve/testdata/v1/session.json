@@ -1,0 +1,125 @@
+{
+  "w": 42,
+  "session": {
+    "id": "session:test",
+    "title": "Synthetic session",
+    "at": "2026-01-02T10:00:00+11:00",
+    "ended_at": "2026-01-02T10:02:00+11:00",
+    "site_id": "site:test",
+    "packs": 2
+  },
+  "site": {
+    "id": "site:test",
+    "name": "Synthetic site",
+    "lat": -33.9,
+    "lon": 151.1
+  },
+  "flights": [
+    {
+      "id": "flight:first",
+      "session_id": "session:test",
+      "at": "2026-01-02T10:00:00+11:00",
+      "ended_at": "2026-01-02T10:00:30+11:00",
+      "arms": [
+        {
+          "log_id": "bb:first"
+        }
+      ],
+      "start": 1767308400.0,
+      "end": 1767308430.0
+    },
+    {
+      "id": "flight:second",
+      "session_id": "session:test",
+      "at": "2026-01-02T10:01:00+11:00",
+      "arms": [
+        {
+          "log_id": "bb:second"
+        }
+      ],
+      "recordings": [
+        {
+          "recording_id": "rec:cccccccccccc"
+        }
+      ],
+      "start": 1767308460.0,
+      "end": 1767308460.0
+    }
+  ],
+  "events": [
+    {
+      "id": "event:test",
+      "flight_id": "flight:first",
+      "at": "2026-01-02T10:00:01+11:00",
+      "kind": "landing",
+      "title": "Synthetic event",
+      "t": 1767308401.0
+    }
+  ],
+  "recordings": [
+    {
+      "id": "rec:cccccccccccc",
+      "at": "2026-01-02T10:00:00+11:00",
+      "path": "flights/2026-01-02-test/evidence/clip.mov",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "duration_s": 2,
+      "url": "/video/cccccccccccc",
+      "start": 1767308400.0
+    }
+  ],
+  "blackbox": [
+    {
+      "id": "bb:first",
+      "at": "2026-01-02T10:00:00+11:00",
+      "file": {
+        "path": "flights/2026-01-02-test/evidence/btfl_001.bbl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "log_index": 1,
+      "start": 1767308400.0,
+      "has_csv": true
+    },
+    {
+      "id": "bb:second",
+      "at": "2026-01-02T10:01:00+11:00",
+      "file": {
+        "path": "flights/2026-01-02-test/evidence/btfl_001.bbl",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "log_index": 2,
+      "start": 1767308460.0,
+      "has_csv": true
+    }
+  ],
+  "radio": [
+    {
+      "id": "tx:test",
+      "at": "2026-01-02T10:00:00+11:00",
+      "file": {
+        "path": "flights/2026-01-02-test/evidence/RadioLogs/test.csv",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "start": 1767308400.0
+    }
+  ],
+  "findings": [
+    {
+      "id": "finding:test",
+      "about": [
+        "flight:first"
+      ],
+      "title": "Synthetic finding",
+      "statement": "Invented for the contract test"
+    }
+  ],
+  "weather": [
+    {
+      "id": "weather:test",
+      "site_id": "site:test",
+      "time": "2026-01-02T09:00:00+11:00",
+      "temperature_c": 20
+    }
+  ],
+  "markers": null,
+  "folder": "flights/2026-01-02-test"
+}

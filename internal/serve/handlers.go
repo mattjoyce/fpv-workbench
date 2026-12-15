@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
 )
 
@@ -75,6 +76,7 @@ func newHandler(log *slog.Logger) http.Handler {
 }
 
 type server struct {
+	cfg   config.Config
 	log   *slog.Logger
 	views *holder
 }
@@ -88,6 +90,12 @@ func (s *server) handler() http.Handler {
 		}
 		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/static/") {
 			return staticFile(w, r)
+		}
+		switch apiPath(r.URL.Path) {
+		case "/api/sessions":
+			return s.sessions(w, r)
+		case "/api/session":
+			return s.session(w, r)
 		}
 		if r.URL.Path == "/api/status" || r.URL.Path == "/api/v1/status" {
 			return sendJSON(w, r, 200, s.views.status())

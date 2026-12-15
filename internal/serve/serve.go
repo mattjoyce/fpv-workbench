@@ -39,7 +39,7 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		defer close(done)
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
-	err = runHTTP(ctx, ln, (&server{log: log, views: views}).handler())
+	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg}).handler())
 	cancel()
 	<-done
 	return err
