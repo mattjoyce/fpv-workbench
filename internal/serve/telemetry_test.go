@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +174,67 @@ func TestTelemetryUsesExtractKeysAndCurrentPlacement(t *testing.T) {
 		if w.Code != code {
 			t.Errorf("%s %d", path, w.Code)
 		}
+	}
+}
+
+func TestSessionSurvivesBlackboxFactsWithoutUsableCache(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := jobs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	tools := Tools{Decoder: Tool{Version: "invented-decoder"}}
+	snap := fixture(t)
+	first, second := snap.facts[typeBlackbox][0], snap.facts[typeBlackbox][1]
+	// The first fact has no valid digest, so no cache key can be made for it.
+	first.File.SHA256 = "not-a-digest"
+	// The second names a manifest the cache cannot read, since it is a directory.
+	second.File.SHA256 = strings.Repeat("e", 64)
+	snap.facts[typeBlackbox][0], snap.facts[typeBlackbox][1] = first, second
+	key, err := telemetryKey(second, typeBlackbox, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := key.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, path, "manifest.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := newHolder()
+	h.value.Store(&View{Snap: snap, Tools: tools})
+	var logs strings.Builder
+	srv := server{views: h, store: store, log: slog.New(slog.NewTextHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	srv.handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/session?id=session:test", nil))
+	if w.Code != 200 {
+		t.Fatalf("session %d %s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Blackbox []struct {
+			ID     string `json:"id"`
+			HasCSV *bool  `json:"has_csv"`
+		} `json:"blackbox"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Blackbox) != 2 {
+		t.Fatalf("blackbox %+v", got.Blackbox)
+	}
+	for _, b := range got.Blackbox {
+		if b.HasCSV == nil || *b.HasCSV {
+			t.Errorf("%s has_csv = %v, want false", b.ID, b.HasCSV)
+		}
+	}
+	if n := strings.Count(logs.String(), "has_csv unavailable"); n != 2 {
+		t.Fatalf("%d log lines, want one for each unusable fact:\n%s", n, logs.String())
 	}
 }

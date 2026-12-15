@@ -38,7 +38,15 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out, err := bundle(v.Snap, id, func(f fact) (bool, error) { return s.hasCSV(f, v.Tools) })
+	// A log whose cache cannot be read has no csv. It does not fail the session.
+	out, err := bundle(v.Snap, id, func(f fact) (bool, error) {
+		exists, err := s.hasCSV(f, v.Tools)
+		if err != nil {
+			s.log.Error("has_csv unavailable", "id", f.ID, "error", err)
+			return false, nil
+		}
+		return exists, nil
+	})
 	if err != nil {
 		return err
 	}
