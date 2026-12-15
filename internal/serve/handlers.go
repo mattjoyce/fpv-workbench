@@ -78,6 +78,7 @@ func newHandler(log *slog.Logger) http.Handler {
 
 type server struct {
 	store *jobs.Store
+	queue *jobs.Queue
 	cfg   config.Config
 	log   *slog.Logger
 	views *holder
@@ -107,7 +108,9 @@ func (s *server) handler() http.Handler {
 			return s.session(w, r)
 		}
 		if r.URL.Path == "/api/status" || r.URL.Path == "/api/v1/status" {
-			return sendJSON(w, r, 200, s.views.status())
+			out := s.views.status()
+			out["worker_down"] = s.queue != nil && s.queue.Down()
+			return sendJSON(w, r, 200, out)
 		}
 		return problem(404, "not found")
 	})

@@ -36,6 +36,11 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 			log.Error("cache close failed", "error", e)
 		}
 	}()
+	queue, err := jobs.NewQueue(store, jobs.Policy{Timeout: cfg.JobTimeout, Restarts: cfg.WorkerRestarts, Window: cfg.WorkerRestartWindow})
+	if err != nil {
+		return errors.Join(err, ln.Close())
+	}
+	defer queue.Close()
 	client, err := anam.New(cfg.AnamURL, cfg.TokenFile, 10*time.Second)
 	if err != nil {
 		return errors.Join(err, ln.Close())
@@ -49,7 +54,7 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		defer close(done)
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
-	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store}).handler())
+	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler())
 	cancel()
 	<-done
 	return err

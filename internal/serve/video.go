@@ -37,7 +37,7 @@ func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 	if hit || err != nil {
 		return err
 	}
-	return problem(404, "no video")
+	return s.makeVideo(w, r, f, key, v.Tools.FFmpeg)
 }
 
 // cachedVideo reads small manifests and streams an open descriptor. It never

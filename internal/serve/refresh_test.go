@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +24,7 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 	var watermark atomic.Uint64
 	watermark.Store(9)
 	var reads atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer invented" {
 			t.Error("wrong dummy token")
 		}
@@ -90,4 +91,15 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 	if v := h.value.Load(); v.Snap.W != 10 || !v.Anam.Answering {
 		t.Fatalf("recovery %+v", v)
 	}
+}
+
+func localServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("loopback unavailable: %v", err)
+	}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h}}
+	srv.Start()
+	return srv
 }
