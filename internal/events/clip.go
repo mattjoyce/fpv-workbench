@@ -47,6 +47,11 @@ type clip struct {
 // Clips are the placed clips of a session. The zero value holds none.
 type Clips struct{ list []clip }
 
+// Placed says whether the clip has a placement and a known length in this run.
+func (c Clips) Placed(sha string) bool {
+	return slices.ContainsFunc(c.list, func(cl clip) bool { return cl.sha == sha })
+}
+
 // NewClips reads the clip results of an align report. durationS gives each clip's
 // length by its file, and a clip with no length is left out: an instant cannot be
 // said to be in a clip that has no end.

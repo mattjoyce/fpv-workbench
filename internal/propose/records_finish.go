@@ -106,7 +106,8 @@ func (b *recBuild) diff() error {
 }
 
 func (f *recFact) needsOK() bool {
-	return slices.Contains(f.Applied, "title") || slices.Contains(f.Applied, "detail") || slices.Contains(f.Applied, "summary")
+	return slices.Contains(f.Applied, "title") || slices.Contains(f.Applied, "detail") || slices.Contains(f.Applied, "summary") ||
+		f.Type == TypeFlight && (slices.Contains(f.Applied, "outcome") || slices.Contains(f.Applied, "note"))
 }
 
 // summarise puts what was kept from Anam, the judgement that named nothing and the
@@ -160,16 +161,15 @@ func markStale(out, session string, p *Proposal, wrote bool, deadline time.Durat
 func (b *recBuild) render() []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "// source: %s\n// workbench: %s\n// session: session:%s\n", SourceRecords, b.in.Version, b.in.Session)
+	fmt.Fprintf(&out, "// watermark: %d\n", b.facets.W)
 	var defs []string
 	for _, typ := range RecordTypes {
 		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))
 	}
 	fmt.Fprintf(&out, "// definitions: %s\n", strings.Join(defs, ", "))
-	// Lines that the submitter reads before it sends anything. needs-ok names a fact
-	// whose text is somebody's word that Matt has not agreed to; the file is refused
-	// unless it is given a flag that says he did. held names what Anam holds for a line
-	// that supersedes, so that a supersession made against another version is refused
-	// (a lost update).
+	// These headers bind the submitter's preflight to the read and the file's
+	// judgements. The approval digest is a tripwire, not proof that Matt agreed.
+	// Only an atomic server precondition can close the read then POST race.
 	for _, f := range b.order {
 		if f.needsOK() {
 			fmt.Fprintf(&out, "// %s %s %s\n", HeaderNeedsOK, f.Type, f.ID)
@@ -192,12 +192,12 @@ const (
 	HeaderHeld    = "held:"
 )
 
-// heldHeaders records the expected hash for analysis supersessions and every
-// records line. A dash means the identity must still be absent.
+// heldHeaders records the expected hash for every fact line. A dash means the
+// identity must still be absent.
 func heldHeaders(facts []FactReport, types []string) string {
 	var out strings.Builder
 	for _, f := range facts {
-		if slices.Contains(types, f.Type) && (f.Outcome == OutcomeSupersede || slices.Contains(RecordTypes, f.Type)) {
+		if slices.Contains(types, f.Type) {
 			if f.Outcome == OutcomeNew {
 				f.Held = "-"
 			}

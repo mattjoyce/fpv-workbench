@@ -219,6 +219,12 @@ func (b *recBuild) reportUnmatched(liveEvs []liveAt, entries []anam.Entry, taken
 	b.holdLive(liveEvs, taken)
 	for j, l := range liveEvs {
 		if !taken[j] && b.heldLive[l.id].ID == "" {
+			if l.logID == "" {
+				h := recHeld{Type: TypeEvent, ID: l.id, Reason: ReasonLogNotNamed, Detail: "the event names no log and cannot be matched to a measured event in this run"}
+				b.heldLive[l.id] = h
+				b.rr.HeldOnAnam = append(b.rr.HeldOnAnam, HeldOnAnam{ID: l.id, Reason: h.Reason, Detail: h.Detail})
+				continue
+			}
 			var p struct {
 				Title string `json:"title"`
 			}

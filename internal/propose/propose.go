@@ -709,6 +709,7 @@ func (b *build) incomplete() error {
 func (b *build) render() []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "// source: %s\n// workbench: %s\n// session: session:%s\n", Source, b.in.Version, b.in.Session)
+	fmt.Fprintf(&out, "// watermark: %d\n", b.facets.W)
 	var defs []string
 	for _, typ := range Types {
 		defs = append(defs, fmt.Sprintf("%s v%d", typ, b.defs[typ].Version))

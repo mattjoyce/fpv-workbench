@@ -279,7 +279,7 @@ func (b *recBuild) explain(p *Proposal, id string, rep *ExplainReport) error {
 			rep.Status, rep.Reason = "held", h.Reason
 			rep.OnAnam = b.liveRaw(TypeEvent, id)
 			rep.Detected = h.Detected
-			rep.Why = append(rep.Why, "Anam holds this event and the detector found an event at its place and held it back, so the proposal leaves it as it is: "+h.Detail)
+			rep.Why = append(rep.Why, "Anam holds this event and the proposal leaves it as it is: "+h.Detail)
 			return nil
 		}
 		for _, n := range b.rr.NotFound {
@@ -376,7 +376,7 @@ func (b *recBuild) explainFlight(f *recFact, rep *ExplainReport) {
 	if f.Match != nil {
 		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the flight Anam holds that shares %d arms with the pack, so it keeps it.", f.Match.Shared))
 	} else {
-		rep.Why = append(rep.Why, "Its id is new, as the pilot counts packs: flight:<date>-pack-<n>.")
+		rep.Why = append(rep.Why, "Its id is new, as the pilot counts packs: flight:<session>-pack-<n>.")
 	}
 	rep.Why = append(rep.Why, "The arms, their lengths and the first and last instant are measured; craft, battery, outcome, summary and the rest are what Anam holds or the session file says.")
 	for _, rp := range b.packs {

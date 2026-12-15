@@ -329,7 +329,7 @@ func TestAFirstProposalIsNewAndAProposalAgainstItsOwnSubmissionChangesNothing(t 
 			t.Errorf("%s: %+v", typ, c)
 		}
 	}
-	if string(second.Bytes) != string(first.Bytes) {
+	if withoutHeld(second.Bytes) != withoutHeld(first.Bytes) {
 		t.Fatal("the same inputs gave other bytes")
 	}
 }
@@ -1129,7 +1129,7 @@ func TestAStartInsideTheHeldWindowKeepsTheHeldTime(t *testing.T) {
 	if !strings.Contains(kept, "held time stands") || !strings.Contains(kept, "bblog:48f9da638566/1") {
 		t.Fatalf("kept %q", kept)
 	}
-	if string(p.Bytes) != string(first.Bytes) {
+	if withoutHeld(p.Bytes) != withoutHeld(first.Bytes) {
 		t.Fatal("the bytes moved")
 	}
 }
@@ -1575,4 +1575,25 @@ func withoutHeld(data []byte) string {
 	return strings.Join(slices.DeleteFunc(lines, func(s string) bool {
 		return strings.HasPrefix(s, "// held:")
 	}), "\n")
+}
+
+func TestEveryAnalysisLineNamesItsHeldHashAndReadWatermark(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, submitted := range []bool{false, true} {
+		p := r.mustPropose()
+		if !strings.Contains(string(p.Bytes), "// watermark: 453\n") || strings.Count(string(p.Bytes), "// held: ") != len(p.Report.Facts) {
+			t.Fatalf("submitted %t, incomplete header\n%s", submitted, p.Bytes)
+		}
+		for _, f := range p.Report.Facts {
+			h := f.Held
+			if !submitted {
+				h = "-"
+			}
+			if h == "" || !strings.Contains(string(p.Bytes), fmt.Sprintf("// held: %s %s %s\n", f.Type, f.ID, h)) {
+				t.Errorf("missing held header for %+v", f)
+			}
+		}
+		r.record.holds(p)
+	}
 }
