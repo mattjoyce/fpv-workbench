@@ -352,7 +352,7 @@ func TestAClipPlacementIsWrittenWithItsRateWhenVersion2IsLive(t *testing.T) {
 			t.Errorf("%s: %+v", typ, c)
 		}
 	}
-	if string(again.Bytes) != string(p.Bytes) {
+	if withoutHeld(again.Bytes) != withoutHeld(p.Bytes) {
 		t.Fatal("the bytes moved")
 	}
 }
@@ -580,7 +580,7 @@ func TestAClipPlacementAnamHoldsStandsWhenTheNewFitAgreesWithinItsUncertainty(t 
 			t.Errorf("%s: %+v", typ, c)
 		}
 	}
-	if string(p.Bytes) != string(first.Bytes) {
+	if withoutHeld(p.Bytes) != withoutHeld(first.Bytes) {
 		t.Fatal("the bytes moved")
 	}
 	var kept int

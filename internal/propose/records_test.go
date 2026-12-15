@@ -123,7 +123,7 @@ func TestTheFileHasTheAnalysisFilesHeaderAndIsTheRecordsSource(t *testing.T) {
 	t.Parallel()
 	b, rep := newRecRig(t).must()
 	text := string(b.bytes)
-	for _, want := range []string{"// source: fpv-records\n", "// workbench: test\n", "// session: session:" + sessionName + "\n", "// definitions: activity.flight v1, activity.flight-event v1\n"} {
+	for _, want := range []string{"// source: fpv-records\n", "// watermark: 453\n", "// workbench: test\n", "// session: session:" + sessionName + "\n", "// definitions: activity.flight v1, activity.flight-event v1\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
@@ -301,7 +301,7 @@ func TestTheSessionFilesJudgementIsTheTitleDetailAndNoteAndSpeaksLast(t *testing
 		t.Errorf("%v", rep.Records.UnusedJudgement)
 	}
 	// A title or a summary is a judgement in somebody's name: it is listed so that the
-	// caller asks Matt before it submits (review Q4). A note alone is not.
+	// caller asks Matt before it submits (review Q4). Flight outcomes and notes also need approval.
 	if want := []string{flightID, crashID}; !reflect.DeepEqual(rep.Records.NeedsOK, want) {
 		t.Errorf("needs ok %v, want %v", rep.Records.NeedsOK, want)
 	}
@@ -721,7 +721,7 @@ func TestAFlightKeepsTheArmsAndRecordingsAnamHoldsThatThisRunDidNotFind(t *testi
 	f := payloads(t, b)["flight:old"]
 	arms, _ := f["arms"].([]any)
 	recs, _ := f["recordings"].([]any)
-	if len(arms) != 3 || len(recs) != 2 {
+	if len(arms) != 3 || len(recs) != 2 || f["armed_s_complete"] != false {
 		t.Errorf("%v %v", f["arms"], f["recordings"])
 	}
 	if !slices.ContainsFunc(rep.Carried, func(c Carried) bool { return c.Type == TypeFlight && c.Field == "arms" }) {
@@ -775,5 +775,53 @@ func TestAStaleRecordsFileIsReportedWhenThisRunWritesNone(t *testing.T) {
 	markStale(t.TempDir(), sessionName, q, false, time.Second)
 	if q.Report.Records != nil {
 		t.Errorf("%+v", q.Report.Records)
+	}
+}
+
+func TestMovingAReadLogFromPackTwoToThreeDoesNotCarryItBack(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.holdsRaw(TypeFlight, fmt.Sprintf(`{"arms":[{"log_id":"bblog:%s/1"},{"log_id":"bblog:%s/2"}],"at":"2026-12-12T05:00:00.000+11:00","id":"flight:old","pack":2,"recordings":[{"recording_id":"rec:dddddddddddd","log_id":"bblog:%s/2"}],"session_id":"session:%s","timing":{"basis":"synced"}}`, boxHex, boxHex, boxHex, sessionName))
+	r.in.Align = r.align()
+	r.in.Align.Packs.List = []align.Pack{
+		{Number: 2, Arms: []align.ArmRef{{File: boxPath, Log: 1}}},
+		{Number: 3, Arms: []align.ArmRef{{File: boxPath, Log: 2}}},
+	}
+	rep := r.rep
+	b, err := buildRecords(context.Background(), r.in, &rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := payloads(t, b)
+	for id, want := range map[string]struct {
+		log             int
+		start, duration int64
+	}{
+		"flight:old":                        {1, recStart, 60_000},
+		"flight:" + sessionName + "-pack-3": {2, recStart + 65_000, 10_000},
+	} {
+		f := got[id]
+		arms, _ := f["arms"].([]any)
+		if len(arms) != 1 || arms[0].(map[string]any)["log_id"] != fmt.Sprintf("bblog:%s/%d", boxHex, want.log) {
+			t.Errorf("%s arms %v", id, arms)
+		}
+		if f["at"] != stamp(want.start, "+11:00") || f["ended_at"] != stamp(want.start+want.duration, "+11:00") || f["armed_s"] != float64(want.duration)/1000 {
+			t.Errorf("%s times %v %v %v", id, f["at"], f["ended_at"], f["armed_s"])
+		}
+		if recs, _ := f["recordings"].([]any); slices.ContainsFunc(recs, func(v any) bool { return v.(map[string]any)["recording_id"] == "rec:dddddddddddd" }) {
+			t.Errorf("%s carried a recording whose log was read", id)
+		}
+	}
+}
+
+func TestAFlightsOutcomeOrNoteAloneNeedsApproval(t *testing.T) {
+	t.Parallel()
+	for _, judgement := range []session.Judgement{{Outcome: "crashed"}, {Note: "Seen on video."}} {
+		r := newRecRig(t)
+		r.in.Meta = &session.Metadata{Version: 1, Judgement: map[string]session.Judgement{flightID: judgement}}
+		b, rep := r.must()
+		if !slices.Contains(rep.Records.NeedsOK, flightID) || !strings.Contains(string(b.bytes), "// needs-ok: "+TypeFlight+" "+flightID+"\n") {
+			t.Errorf("judgement %+v does not need approval", judgement)
+		}
 	}
 }

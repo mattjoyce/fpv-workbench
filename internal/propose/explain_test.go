@@ -91,7 +91,7 @@ func TestExplainSaysAnEventWasHeldAndAnEventAnamHoldsThatIsNoLongerFound(t *test
 func TestExplainAFlightNamesItsPackAndArms(t *testing.T) {
 	t.Parallel()
 	rep, err := explained(t, newRecRig(t), flightID, "flight")
-	if err != nil || rep.Status != "proposed" || rep.Pack == nil || rep.Pack.Number != 1 || len(rep.Arms) != 2 {
+	if err != nil || rep.Status != "proposed" || rep.Pack == nil || rep.Pack.Number != 1 || len(rep.Arms) != 2 || !strings.Contains(strings.Join(rep.Why, " "), "flight:<session>-pack-<n>") {
 		t.Fatalf("%v %+v", err, rep)
 	}
 }
@@ -160,5 +160,17 @@ func TestExplainFindsTheSessionOfAnIdFromAnamOrFromItsDate(t *testing.T) {
 		if _, err := findSession(t.Context(), r.record, root, id, "event", 5*time.Second); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "--session") {
 			t.Errorf("%s: %v", id, err)
 		}
+	}
+}
+
+func TestExplainAHeldEventWithoutALogSaysHeld(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	r.log1.Method = align.MethodFirstRow
+	const id = "event:2026-12-12-manual"
+	r.holdsRaw(TypeEvent, strings.Replace(liveKnock(id, "crash", "minor", "seen on video"), `"log_id":"bblog:`+boxHex+`/1",`, "", 1))
+	rep, err := explained(t, r, id, "event")
+	if err != nil || rep.Status != "held" || rep.OnAnam == nil {
+		t.Fatalf("%v %+v", err, rep)
 	}
 }

@@ -274,8 +274,8 @@ func (b *recBuild) addFlight(rp *recPack) error {
 
 // carryFlightParts lets a flight Anam holds keep what a person gave its arms and
 // what this run did not measure of them: an arm keeps its role and inference, and
-// an arm or a recording that Anam holds and this run did not find stays, one by one,
-// as an event's links do, since a log or a clip that was not read this time is not
+// an arm or a recording stays only when its log was not read in this run,
+// since a log that was not read this time is not
 // one that left.
 func (b *recBuild) carryFlightParts(id string, fl *Flight, live, f fields) {
 	var held []FlightArm
@@ -288,15 +288,16 @@ func (b *recBuild) carryFlightParts(id string, fl *Flight, live, f fields) {
 		}
 	}
 	for _, h := range held {
-		if !slices.ContainsFunc(fl.Arms, func(a FlightArm) bool { return a.LogID == h.LogID }) {
+		if !b.readLog(h.LogID) && !slices.ContainsFunc(fl.Arms, func(a FlightArm) bool { return a.LogID == h.LogID }) {
 			fl.Arms = append(fl.Arms, h)
+			f.set("armed_s_complete", false)
 			b.carry(TypeFlight, "arms", id)
 		}
 	}
 	var recs []FlightRecording
 	_ = json.Unmarshal(live["recordings"], &recs)
 	for _, r := range recs {
-		if !slices.ContainsFunc(fl.Recordings, func(x FlightRecording) bool { return x.RecordingID == r.RecordingID }) {
+		if !b.readLog(r.LogID) && !slices.ContainsFunc(fl.Recordings, func(x FlightRecording) bool { return x.RecordingID == r.RecordingID }) {
 			fl.Recordings = append(fl.Recordings, r)
 			b.carry(TypeFlight, "recordings", id)
 		}
@@ -312,4 +313,15 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// readLog includes unplaced arms that the detector read successfully. A read log
+// can move packs or fail the placement bars, but its old membership cannot carry.
+func (b *recBuild) readLog(id string) bool {
+	for _, a := range b.arms {
+		if logID(a.SHA256, a.Log) == id {
+			return true
+		}
+	}
+	return false
 }
