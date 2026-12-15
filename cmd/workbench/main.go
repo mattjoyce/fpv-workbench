@@ -78,6 +78,10 @@ const usage = `usage: workbench <command>
                            (JSON report on stdout, --retry reruns cached failures)
   align <session>          place blackbox logs on the radio clock by throttle fit and find
                            the packs (JSON report on stdout; reads the cache extract filled)
+  events <session>         find the session's crashes, knocks, pulls, turtles, blocked arms
+                           and mode changes in the cache, with each one's clip and clip time
+                           (needs Anam for the definition the kinds are checked against;
+                           posts nothing; JSON report on stdout)
   propose <session> [--out folder] [--dry-run]
                            write the session's measured facts and placements as a facts
                            file for anam_submit.py, and report what each would do to Anam
@@ -108,6 +112,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "align" {
 		return alignCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "events" {
+		return eventsCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "propose" {
 		return proposeCommand(ctx, args[1:], stdout, stderr)

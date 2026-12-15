@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
@@ -377,20 +378,9 @@ func pairUp(radios []*radio, boxes []*box) map[int]int {
 	return pairs
 }
 
-// armed says whether a radio log ever armed: the radio marks the flight mode of
-// a disarmed model with a trailing "!".
-func armed(l traces.Log) bool {
-	fm, ok := l.Column("fm")
-	if !ok {
-		return false
-	}
-	for _, s := range fm.Strings {
-		if len(s) > 0 && s[len(s)-1] != '!' {
-			return true
-		}
-	}
-	return false
-}
+// armed says whether a radio log ever armed, as radiolog reads the radio's flight
+// mode text.
+func armed(l traces.Log) bool { return radiolog.Armed(l) }
 
 // arm is one pair as it is worked on.
 type arm struct {

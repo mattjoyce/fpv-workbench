@@ -42,6 +42,12 @@ go run ./cmd/workbench propose 2026-12-12-peace-park --out /tmp/proposals > repo
 go run ./cmd/workbench propose 2026-12-12-peace-park --dry-run
 ```
 
+Rung 4.1 adds `events`. It finds the session's crashes, landings, knocks, pulls, turtles, blocked arms and mode changes in the cached traces, each with its place on the radio clock, its clip and the second of the clip, and the thresholds it was found with. Anam's kinds are checked against the live definition on every run, so it needs Anam, and it posts nothing.
+
+```bash
+go run ./cmd/workbench events 2026-12-12-peace-park > events.json
+```
+
 ## Local quality gate
 
 Use the patched Go toolchain named in `go.mod`, or a newer patched release. Clone [go-quality](https://github.com/mattjoyce/go-quality) at `~/Projects/go-quality`. In each new workbench clone run `git config core.hooksPath .githooks`. The hook runs the same gate as CI before each push.

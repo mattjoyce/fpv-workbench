@@ -1,0 +1,584 @@
+{
+ "source": "the 39 live activity.flight-event facets of 2026-12-12-peace-park on the FPV record at W 453, read through GET /v1/timeline on 2026-12-14, trimmed to the fields the events parity test compares",
+ "w": 453,
+ "events": [
+  {
+   "id": "event:2026-12-12-pack-1-knock-053917",
+   "at": "2026-12-12T05:39:17.774+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:48f9da638566/1",
+   "offset_s": 104.3,
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 117.9,
+   "values": {
+    "jolts": 1,
+    "peak_g": 5.3,
+    "width_ms": 17
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-1-knock-053925",
+   "at": "2026-12-12T05:39:25.698+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:48f9da638566/1",
+   "offset_s": 112.3,
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 125.8,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.1,
+    "width_ms": 32
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-1-crash-053940",
+   "at": "2026-12-12T05:39:40.201+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:48f9da638566/1",
+   "offset_s": 126.8,
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 140.3,
+   "values": {
+    "jolts": 2,
+    "peak_g": 12.2,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-1-arming-blocked-053947",
+   "at": "2026-12-12T05:39:47.530+11:00",
+   "kind": "rearm-attempt",
+   "severity": "info",
+   "title": "arming blocked",
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 147.6
+  },
+  {
+   "id": "event:2026-12-12-pack-1-turtle-053959",
+   "at": "2026-12-12T05:39:59.500+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:ef75c27b41c1/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 159.6
+  },
+  {
+   "id": "event:2026-12-12-pack-1-landing-054123",
+   "at": "2026-12-12T05:41:23.242+11:00",
+   "kind": "landing",
+   "severity": "info",
+   "title": "touchdown and disarm",
+   "log_id": "bblog:49cb7bec3bcc/1",
+   "offset_s": 71.2,
+   "recording_id": "rec:0ca407426c1e",
+   "video_time_s": 243.3,
+   "values": {
+    "jolts": 1,
+    "peak_g": 5.5,
+    "width_ms": 5
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-crash-054300",
+   "at": "2026-12-12T05:43:00.511+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:bf1d9f6fefb7/1",
+   "offset_s": 28.2,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 47.1,
+   "values": {
+    "jolts": 2,
+    "peak_g": 14.4,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-turtle-054308",
+   "at": "2026-12-12T05:43:08.520+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:274fdbaf873e/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 55.1
+  },
+  {
+   "id": "event:2026-12-12-pack-2-crash-054356",
+   "at": "2026-12-12T05:43:56.987+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:7675e7f03dae/1",
+   "offset_s": 38.8,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 103.6,
+   "values": {
+    "jolts": 1,
+    "peak_g": 12.8,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-turtle-054400",
+   "at": "2026-12-12T05:44:00.460+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:36efebe5a0a7/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 107.1
+  },
+  {
+   "id": "event:2026-12-12-pack-2-takeoff-054410",
+   "at": "2026-12-12T05:44:10.381+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "bump on takeoff, flew on",
+   "log_id": "bblog:c9ed6cc5d5ec/1",
+   "offset_s": 1.6,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 117.0,
+   "values": {
+    "jolts": 1,
+    "peak_g": 5.8,
+    "width_ms": 5
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-knock-054419",
+   "at": "2026-12-12T05:44:19.754+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:c9ed6cc5d5ec/1",
+   "offset_s": 11.0,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 126.4,
+   "values": {
+    "jolts": 2,
+    "peak_g": 10.0,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-knock-054429",
+   "at": "2026-12-12T05:44:29.676+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:c9ed6cc5d5ec/1",
+   "offset_s": 20.9,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 136.3,
+   "values": {
+    "jolts": 1,
+    "peak_g": 5.4,
+    "width_ms": 44
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-crash-054444",
+   "at": "2026-12-12T05:44:44.141+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:c9ed6cc5d5ec/1",
+   "offset_s": 35.4,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 150.7,
+   "values": {
+    "jolts": 2,
+    "peak_g": 9.0,
+    "width_ms": 20
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-turtle-054450",
+   "at": "2026-12-12T05:44:50.810+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:125eb20d5e08/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 157.4
+  },
+  {
+   "id": "event:2026-12-12-pack-2-knock-054507",
+   "at": "2026-12-12T05:45:07.940+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:b961265dff15/1",
+   "offset_s": 6.7,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 174.5,
+   "values": {
+    "jolts": 1,
+    "peak_g": 13.6,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-knock-054649",
+   "at": "2026-12-12T05:46:49.747+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:5992500dfe8f/1",
+   "offset_s": 31.4,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 276.3,
+   "values": {
+    "jolts": 1,
+    "peak_g": 9.8,
+    "width_ms": 20
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-crash-054651",
+   "at": "2026-12-12T05:46:51.846+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:5992500dfe8f/1",
+   "offset_s": 33.5,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 278.4,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.8,
+    "width_ms": 22
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-2-crash-054654",
+   "at": "2026-12-12T05:46:54.428+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:5992500dfe8f/1",
+   "offset_s": 36.1,
+   "recording_id": "rec:5f3a7c09752e",
+   "video_time_s": 281.0,
+   "values": {
+    "jolts": 1,
+    "peak_g": 8.9,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-crash-054840",
+   "at": "2026-12-12T05:48:40.826+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:d562e98339b3/1",
+   "offset_s": 2.3,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 21.2,
+   "values": {
+    "jolts": 1,
+    "peak_g": 9.7,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-knock-054923",
+   "at": "2026-12-12T05:49:23.267+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:a68ea87fa8d1/1",
+   "offset_s": 26.3,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 63.7,
+   "values": {
+    "jolts": 1,
+    "peak_g": 11.8,
+    "width_ms": 66
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-knock-054928",
+   "at": "2026-12-12T05:49:28.749+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:a68ea87fa8d1/1",
+   "offset_s": 31.7,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 69.1,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.5,
+    "width_ms": 37
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-pull-054949",
+   "at": "2026-12-12T05:49:49.368+11:00",
+   "kind": "manoeuvre",
+   "severity": "info",
+   "title": "hard pull, sustained g",
+   "log_id": "bblog:a68ea87fa8d1/1",
+   "offset_s": 52.4,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 89.8,
+   "values": {
+    "g": 4.7,
+    "width_ms": 195
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-crash-055124",
+   "at": "2026-12-12T05:51:24.499+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:a68ea87fa8d1/1",
+   "offset_s": 147.5,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 184.9,
+   "values": {
+    "jolts": 1,
+    "peak_g": 12.3,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-turtle-055129",
+   "at": "2026-12-12T05:51:29.900+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:6d297b4a463a/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 190.3
+  },
+  {
+   "id": "event:2026-12-12-pack-3-knock-055152",
+   "at": "2026-12-12T05:51:52.369+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:02cebacc95b0/1",
+   "offset_s": 14.3,
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 212.8,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.9,
+    "width_ms": 15
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-3-arming-blocked-055247",
+   "at": "2026-12-12T05:52:47.240+11:00",
+   "kind": "rearm-attempt",
+   "severity": "info",
+   "title": "arming blocked",
+   "recording_id": "rec:c22b004cca4a",
+   "video_time_s": 267.6
+  },
+  {
+   "id": "event:2026-12-12-pack-4-pull-055434",
+   "at": "2026-12-12T05:54:34.475+11:00",
+   "kind": "manoeuvre",
+   "severity": "info",
+   "title": "hard pull, sustained g",
+   "log_id": "bblog:e816fd18f5eb/1",
+   "offset_s": 19.6,
+   "recording_id": "rec:d384667fe229",
+   "video_time_s": 37.0,
+   "values": {
+    "g": 4.3,
+    "width_ms": 218
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-4-knock-055556",
+   "at": "2026-12-12T05:55:56.845+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:e816fd18f5eb/1",
+   "offset_s": 101.9,
+   "recording_id": "rec:d384667fe229",
+   "video_time_s": 119.3,
+   "values": {
+    "jolts": 2,
+    "peak_g": 9.3,
+    "width_ms": 44
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-4-knock-055607",
+   "at": "2026-12-12T05:56:07.823+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:e816fd18f5eb/1",
+   "offset_s": 112.9,
+   "recording_id": "rec:d384667fe229",
+   "video_time_s": 130.3,
+   "values": {
+    "jolts": 1,
+    "peak_g": 7.6,
+    "width_ms": 27
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060050",
+   "at": "2026-12-12T06:00:50.801+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:7f794fd2fecf/1",
+   "offset_s": 63.0,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 88.7,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.2,
+    "width_ms": 44
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060134",
+   "at": "2026-12-12T06:01:34.846+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:7f794fd2fecf/1",
+   "offset_s": 107.1,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 132.7,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.1,
+    "width_ms": 32
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060138",
+   "at": "2026-12-12T06:01:38.209+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:7f794fd2fecf/1",
+   "offset_s": 110.4,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 136.1,
+   "values": {
+    "jolts": 1,
+    "peak_g": 13.0,
+    "width_ms": 17
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060219",
+   "at": "2026-12-12T06:02:19.170+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:7f794fd2fecf/1",
+   "offset_s": 151.4,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 177.1,
+   "values": {
+    "jolts": 1,
+    "peak_g": 16.3,
+    "width_ms": 12
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-crash-060234",
+   "at": "2026-12-12T06:02:34.603+11:00",
+   "kind": "crash",
+   "severity": "major",
+   "title": "crash, ended upside down",
+   "log_id": "bblog:7f794fd2fecf/1",
+   "offset_s": 166.8,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 192.5,
+   "values": {
+    "jolts": 1,
+    "peak_g": 15.7,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-turtle-060239",
+   "at": "2026-12-12T06:02:39.430+11:00",
+   "kind": "turtle",
+   "severity": "info",
+   "title": "turtle, flipped upright",
+   "log_id": "bblog:6922bf159079/1",
+   "offset_s": 0.0,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 197.3
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060323",
+   "at": "2026-12-12T06:03:23.541+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:34051ddb18a0/1",
+   "offset_s": 27.9,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 241.4,
+   "values": {
+    "jolts": 1,
+    "peak_g": 5.0,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-knock-060328",
+   "at": "2026-12-12T06:03:28.865+11:00",
+   "kind": "crash",
+   "severity": "minor",
+   "title": "knock, flew on",
+   "log_id": "bblog:34051ddb18a0/1",
+   "offset_s": 33.3,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 246.8,
+   "values": {
+    "jolts": 1,
+    "peak_g": 10.6,
+    "width_ms": 10
+   }
+  },
+  {
+   "id": "event:2026-12-12-pack-5-landing-060355",
+   "at": "2026-12-12T06:03:55.507+11:00",
+   "kind": "landing",
+   "severity": "info",
+   "title": "touchdown and disarm",
+   "log_id": "bblog:34051ddb18a0/1",
+   "offset_s": 59.9,
+   "recording_id": "rec:f8c3900a1619",
+   "video_time_s": 273.4,
+   "values": {
+    "jolts": 1,
+    "peak_g": 4.3,
+    "width_ms": 15
+   }
+  }
+ ]
+}
