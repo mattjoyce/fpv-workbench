@@ -10,11 +10,15 @@ An exact retry of a successful batch should be a no-op, with an explicit rule th
 
 ## Read contract inspected
 
-The local Anam source exposes snapshot W in `internal/api/timeline.go`. Timeline entries in `internal/fold/value.go` have no write sequence or anam time. Fact time is the time a flight or event happened and cannot establish when Anam learned it.
+The local daemon OpenAPI defines W as the newest anam-event's seq. Every write has its own seq and anam_time. `GET /v1/timeline?w=W` reads the record as it stood at W. Its `from` and `to` parameters narrow fact time, which is when a flight or event happened. They do not narrow when Anam learned it.
 
-`GET /v1/changes` takes an anam-time range, not a type, session, fact-time window or starting W. Its rows have `seq`, `anam_time`, `facet_id` and `artifact_version`. The answer also has `index_seq` and head `w`. The reader must reject an index behind the head. Joining those rows with a complete current timeline can identify current facets written after W. It requires reading the changes history from a known lower bound and does not by itself recover session membership of a fact that was later retracted or moved. Comparing current hashes with a snapshot at W also misses a change followed by a reversion.
+Before a POST, the submitter reads the same complete guarded types and fact-time windows at head and at the proposal's header W. It pins each read, follows receipt pages and splits either read on a 413. Comparing facet_id and content_hash exposes admissions, supersessions and retractions. Membership uses flights, links and paths from both versions, so moving a fact out of the session or retracting its flight does not hide its earlier membership. Existing held and proposed hash checks use that same head read instead of another identity read.
 
-Please expose a bounded change read from W with type and session membership at both versions, or include the latest write sequence on timeline entries and define how deleted or moved members are guarded. Do not claim an exact written-after-W check from fact time or from the read watermark alone.
+`GET /v1/changes?since=<anam-time>` lists anam-events with seq, anam_time, kind, facet_id and artifact_version. Its answer has index_seq and head w. The submitter refuses an incomplete or lagging answer. It reads from an absolute anam-time lower bound and filters event seq to the interval after the header W through the pinned head. Historical timeline reads around an intervening event recover membership of transient facts. This also detects a supersession followed by a reversion, even when the endpoint hashes match. Only versions acknowledged by earlier successful batches of the same invocation are exempt. A bounded change read starting at W would reduce this work, but the existing API can support the check.
+
+The fake-server regressions in `.submitter-wip/scripts/test_anam_submit.py` exercise this client check without contacting Anam. They do not make the later POST atomic. Keep the server-side expected-previous-hash and session preconditions requested above to close the check-then-post window.
+
+- 2026-12-16 [sol] Corrected the earlier claim that Anam could not answer written-after-W. Historical timeline reads and the changes log provide the evidence. The remaining correctness boundary is the transaction between checking and admitting the proposal.
 
 ## Approval
 
