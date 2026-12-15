@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -434,10 +435,11 @@ func liveRecordForTest(t *testing.T, cfg config.Config) Record {
 }
 
 // Anam's content hash of every live fact of the four types is the SHA-256 of the
-// canonical form this package builds, and the 47 facts anam_measure.py wrote for
-// 12-12 are on Anam as the file holds them, so that a fact equal in value is a
-// no-op when it is spelled as Python spells it (review 3.3 Q1, B2).
-func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) {
+// canonical form this package builds (review 3.3 Q1, B2). Of the 47 facts
+// anam_measure.py wrote for 12-12, the 22 radio logs are still on Anam as the
+// file holds them, and the 20 blackbox logs and 5 recordings were superseded by
+// the workbench's submission at W 498 (card 3.4), so none is missing.
+func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsSubmitted(t *testing.T) {
 	t.Parallel()
 	cfg := machineConfig(t)
 	rec := liveRecordForTest(t, cfg)
@@ -459,7 +461,8 @@ func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) 
 		live[e.Type+"\x00"+p.ID] = e.ContentHash
 	}
 	t.Logf("%d live facts at W %d hash as Anam says", len(got.Entries), got.W)
-	missing, differ := 0, 0
+	missing := 0
+	differ := map[string]int{}
 	for _, e := range legacy(t) {
 		var p struct{ ID string }
 		_ = json.Unmarshal(e.Payload, &p)
@@ -467,11 +470,12 @@ func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsTheFileHoldsThem(t *testing.T) 
 		case !ok:
 			missing++
 		case h != e.ContentHash:
-			differ++
+			differ[e.Type]++
 		}
 	}
-	if missing+differ > 0 {
-		t.Errorf("of the 47 legacy facts %d are not live and %d are live with other bytes: the oracle in testdata is not what Anam holds", missing, differ)
+	want := map[string]int{TypeBlackbox: 20, TypeRecording: 5}
+	if missing > 0 || !maps.Equal(differ, want) {
+		t.Errorf("of the 47 legacy facts %d are not live and %v are live with other bytes, want none missing and %v superseded by the submission at W 498", missing, differ, want)
 	}
 }
 
@@ -513,5 +517,10 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	}
 	if n := total.New + total.Supersede + total.Unchanged; n != 67 {
 		t.Fatalf("%d facts, want 67", n)
+	}
+	// Since the submission at W 498 (card 3.4) Anam holds this proposal, so a
+	// change here is a change in what the workbench measures.
+	if total.New+total.Supersede != 0 {
+		t.Errorf("%d new and %d superseding against Anam, want all 67 unchanged since W 498", total.New, total.Supersede)
 	}
 }
