@@ -13,7 +13,7 @@ import (
 var bbColumns = map[string]string{"roll": "rc_roll", "pitch": "rc_pitch", "yaw": "rc_yaw", "thr": "rc_throttle", "v": "vbat", "a": "current", "ax": "acc_x", "ay": "acc_y", "az": "acc_z", "gr": "gyro_roll", "gp": "gyro_pitch", "gy": "gyro_yaw", "m0": "motor_0", "m1": "motor_1", "m2": "motor_2", "m3": "motor_3"}
 var bbOutput = []string{"t", "thr", "roll", "pitch", "yaw", "v", "a", "g", "z", "gr", "gp", "gy", "mot"}
 
-// thinBlackbox follows Python's float bins and plain running sums. Times are
+// thinBlackbox follows Python's float bins and compensated sums. Times are
 // added from this request's fact, never cached with the evidence series.
 func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	if err := checkColumns(l); err != nil {
@@ -32,7 +32,7 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	for _, key := range bbOutput {
 		series[key] = []float64{}
 	}
-	state := blackboxBin{sums: map[string]float64{}}
+	state := blackboxBin{sums: map[string]floatSum{}}
 	var first int64
 	haveFirst := false
 	for row := range l.Rows {
@@ -47,7 +47,7 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 		bin := int(float64(clock.Data[row]-first) / 1e6 / 0.04)
 		if state.count > 0 && bin != state.bin {
 			state.flush(series, at)
-			state = blackboxBin{sums: map[string]float64{}}
+			state = blackboxBin{sums: map[string]floatSum{}}
 		}
 		state.bin = bin
 		state.add(values)
@@ -80,18 +80,43 @@ func blackboxValues(cols map[string]traces.Column, row int) (map[string]float64,
 	return values, true
 }
 
+// floatSum follows CPython 3.12 builtin_sum for float inputs.
+type floatSum struct {
+	sum, compensation float64
+}
+
+func (s floatSum) add(x float64) floatSum {
+	t := s.sum + x
+	if math.Abs(s.sum) >= math.Abs(x) {
+		s.compensation += (s.sum - t) + x
+	} else {
+		s.compensation += (x - t) + s.sum
+	}
+	s.sum = t
+	return s
+}
+
+func (s floatSum) total() float64 {
+	// A zero correction can lose a negative zero's sign. A nonfinite one can
+	// turn an infinite or overflowed sum into NaN.
+	if s.compensation != 0 && !math.IsInf(s.compensation, 0) && !math.IsNaN(s.compensation) {
+		return s.sum + s.compensation
+	}
+	return s.sum
+}
+
 type blackboxBin struct {
 	bin, count int
-	sums       map[string]float64
+	sums       map[string]floatSum
 	peak       float64
 }
 
 func (b *blackboxBin) add(values map[string]float64) {
 	b.count++
 	for key, value := range values {
-		b.sums[key] += value
+		b.sums[key] = b.sums[key].add(value)
 	}
-	b.sums["mot"] += (values["m0"] + values["m1"] + values["m2"] + values["m3"]) / 4
+	b.sums["mot"] = b.sums["mot"].add((values["m0"] + values["m1"] + values["m2"] + values["m3"]) / 4)
 	ax, ay, az := values["ax"], values["ay"], values["az"]
 	squared := float64(ax*ax) + float64(ay*ay) + float64(az*az)
 	b.peak = math.Max(b.peak, math.Sqrt(squared)/2048)
@@ -103,13 +128,13 @@ func (b *blackboxBin) flush(series map[string][]float64, at string) {
 	n := float64(b.count)
 	series["t"] = append(series["t"], wire.Round(instant(at)+float64(b.bin)*0.04, 3))
 	for _, key := range []string{"thr", "roll", "pitch", "yaw", "gr", "gp", "gy", "mot"} {
-		series[key] = append(series[key], math.RoundToEven(b.sums[key]/n))
+		series[key] = append(series[key], math.RoundToEven(b.sums[key].total()/n))
 	}
 	for _, key := range []string{"v", "a"} {
-		series[key] = append(series[key], wire.Round(b.sums[key]/n, 2))
+		series[key] = append(series[key], wire.Round(b.sums[key].total()/n, 2))
 	}
 	series["g"] = append(series["g"], wire.Round(b.peak, 2))
-	series["z"] = append(series["z"], wire.Round(b.sums["az"]/n/2048, 2))
+	series["z"] = append(series["z"], wire.Round(b.sums["az"].total()/n/2048, 2))
 }
 func radioSeries(id, at string, l traces.Log) (map[string]any, error) {
 	if err := checkColumns(l); err != nil {

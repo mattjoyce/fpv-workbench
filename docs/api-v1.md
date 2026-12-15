@@ -124,8 +124,11 @@ entry per 40 ms bin that holds a frame (135, 174).
 | `mot` | integer | mean of the four motors' mean (158) |
 
 Rules. The bin of a frame is `int((time_us - first_time_us) / 1e6 / 0.04)`
-(167). One g is 2048 raw (155, 168). A mean is the plain sum over the count
-(148). Rounding is Python's `round`, half to even on the exact binary value. A
+(167). One g is 2048 raw (155, 168). Float means use
+[CPython 3.12's Neumaier summation](https://github.com/python/cpython/blob/v3.12.0/Python/bltinmodule.c#L2444-L2473)
+over the count (148). The final compensation is added only when it is nonzero
+and finite, preserving infinity and NaN behavior. Rounding is Python's `round`,
+half to even on the exact binary value. A
 row with a cell that is not a number is skipped (161-164). A bin with no frame
 has no entry.
 

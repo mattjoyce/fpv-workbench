@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -17,6 +18,41 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
+
+func TestFloatSumMatchesPython(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		values []float64
+		want   float64
+	}{
+		{"empty", nil, 0},
+		{"cancellation", []float64{1e16, 1, -1e16}, 1},
+		{"larger next value", []float64{1, 1e16, -1e16}, 1},
+		{"positive infinity", []float64{math.Inf(1), 1}, math.Inf(1)},
+		{"negative infinity", []float64{math.Inf(-1), -1}, math.Inf(-1)},
+		{"overflow", []float64{math.MaxFloat64, math.MaxFloat64}, math.Inf(1)},
+		{"opposite infinities", []float64{math.Inf(1), math.Inf(-1)}, math.NaN()},
+		{"nan", []float64{math.NaN(), 1}, math.NaN()},
+		{"negative zero input", []float64{math.Copysign(0, -1)}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sum floatSum
+			for _, x := range tc.values {
+				sum = sum.add(x)
+			}
+			got := sum.total()
+			if math.IsNaN(tc.want) {
+				if !math.IsNaN(got) {
+					t.Fatalf("sum = %v, want NaN", got)
+				}
+			} else if got != tc.want || math.Signbit(got) != math.Signbit(tc.want) {
+				t.Fatalf("sum = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func testStore(t *testing.T) (*jobs.Store, *jobs.Queue) {
 	t.Helper()
