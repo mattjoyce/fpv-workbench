@@ -16,11 +16,16 @@ import (
 )
 
 // recordings proposes each clip that was placed, with the time of the placement
-// that rests on the least uncertainty among those the bars let through. Its
-// placements are reported and not written, since analysis.placement v1 has no
-// field for a clip's clock rate, and a reader that took the offset at rate 1
+// that rests on the least uncertainty among those the bars let through, and then
+// every placement of the clip that the bars let through, on a log that is placed
+// in this run. The recording's time rests on the best of them and the placements
+// are each a statement of their own: which one a consumer uses is its call.
+//
+// The placements are proposed only when the live analysis.placement is version 2,
+// the one that has rate_ppm and the one this code knows. Under version 1 they are
+// reported and not written, since a reader that took a clip's offset at rate 1
 // would be up to 245 ms out where a log meets the clip (review 3.3 P1, open
-// question 4; Matt, 2026-12-13: until version 2 adds rate_ppm).
+// question 4; Matt, 2026-12-13). A later version is not guessed at.
 func (b *build) recordings(ctx context.Context) error {
 	for _, res := range b.in.Align.Results {
 		if res.Job != align.VideoJob {
@@ -39,7 +44,7 @@ func (b *build) recordings(ctx context.Context) error {
 			b.hold("recording", res.File, res.Clip.Reason, res.Clip.Detail)
 			continue
 		}
-		best, reason := b.bestClipPlacement(res, recID)
+		best, counting, reason := b.bestClipPlacement(res, recID)
 		switch reason {
 		case "":
 		case ReasonReferenceNotPlaced:
@@ -55,6 +60,7 @@ func (b *build) recordings(ctx context.Context) error {
 		probed, err := b.in.Probe.Probe(ctx, ev)
 		if err != nil {
 			b.fail("recording", res, "ffprobe: "+err.Error(), true)
+			b.settleClips(recID, func(*ClipReport) string { return "not proposed: the clip's container could not be read" })
 			continue
 		}
 		refID := boxID(best.ReferenceSHA256, best.ReferenceLog)
@@ -63,10 +69,20 @@ func (b *build) recordings(ctx context.Context) error {
 		rec := Recording{ID: recID, Path: res.File, SHA256: res.SHA256, Bytes: wire.Int(ev.Size), At: stamp(best.StartMs, b.offset),
 			Timing: b.timing(best.StartMs, best.ChainUncertaintyMs, note), Kind: "dvr", SessionID: "session:" + b.in.Session, Note: b.note(recID)}
 		rec.fromContainer(probed, b)
-		b.keepHeldTime(&rec, best, refID)
+		// The recording's time is the start of the placement its note names. When Anam
+		// holds that placement and the new fit moves it, the time follows the new fit
+		// and the held time is not kept, so the two cannot disagree by what the window
+		// allows. A placement that stands, or one Anam does not hold yet, leaves the
+		// held time its own rule.
+		if _, held := b.live[TypePlacement+"\x00"+b.clipPlacement(recID, best).ID]; !held || b.kept[b.clipPlacement(recID, best).ID] != "" {
+			b.keepHeldTime(&rec, best, refID)
+		}
 		b.state[recID] = "placed:" + best.Method
 		b.ids[recID] = true
 		if err := b.add(TypeRecording, recID, rec); err != nil {
+			return err
+		}
+		if err := b.clipPlacements(recID, best, counting); err != nil {
 			return err
 		}
 	}
@@ -138,38 +154,42 @@ func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID str
 // log is placed in this run, so that a recording never claims a synced time
 // through a log whose placement is held or retired. Among those, the log the held
 // time rests on if it still counts, then the least chain uncertainty, then the
-// first by log. The reason is empty when one is picked, ReasonReferenceNotPlaced
-// when the bars let some through and every one's log is not placed, and
-// ReasonBelowThreshold when none clears the bars.
-func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPlacement, string) {
-	var counting []align.ClipPlacement
+// first by log. It returns the one picked and all that count, each with the fit
+// values of the placement Anam holds where that stands (keepHeldPlacement), so
+// that the recording's time rests on the numbers that are sent. The reason is
+// empty when one is picked, ReasonReferenceNotPlaced when the bars let some
+// through and every one's log is not placed, and ReasonBelowThreshold when none
+// clears the bars. A pair that is held says why in pairState, which retirement
+// reads. What becomes of each placement that counts is told by clipPlacements,
+// once the recording is made.
+func (b *build) bestClipPlacement(res align.Result, recID string) (best align.ClipPlacement, counting []align.ClipPlacement, reason string) {
 	blocked := false
 	_, _, heldRef, _ := b.heldRecording(recID)
 	for _, cp := range res.ClipPlacements {
 		refID := boxID(cp.ReferenceSHA256, cp.ReferenceLog)
-		reason, detail := judgeClip(cp)
-		if reason == "" && !strings.HasPrefix(b.state[refID], "placed:") {
+		why, detail := judgeClip(cp)
+		if why == "" && !strings.HasPrefix(b.state[refID], "placed:") {
 			blocked = true
-			reason, detail = ReasonReferenceNotPlaced, "the log it is placed on is not placed in this run (it may be held, retired or failed)"
+			why, detail = ReasonReferenceNotPlaced, "the log it is placed on is not placed in this run (it may be held, retired or failed)"
 			if st := b.state[refID]; st != "" {
 				detail += " (" + st + ")"
 			}
 		}
 		r := ClipReport{Recording: recID, Reference: refID, Method: cp.Method, OffsetMs: cp.OffsetMs,
-			UncertaintyMs: &cp.UncertaintyMs, ChainMs: cp.ChainUncertaintyMs, Correlation: cp.Correlation, ResidualPx: cp.ResidualPx, ClipRate: cp.ClipRate,
-			Status: "not written: analysis.placement v1 has no clock rate field (until version 2, question 4)"}
-		if reason != "" {
-			r.Status = "held, " + reason + ": " + detail
+			UncertaintyMs: &cp.UncertaintyMs, ChainMs: cp.ChainUncertaintyMs, Correlation: cp.Correlation, ResidualPx: cp.ResidualPx, ClipRate: cp.ClipRate}
+		if why != "" {
+			r.Status = "held, " + why + ": " + detail
+			b.pairState[b.clipPlacement(recID, cp).ID] = why
 		} else {
-			counting = append(counting, cp)
+			counting = append(counting, b.keepHeldPlacement(recID, cp))
 		}
 		b.rep.ClipPlacements = append(b.rep.ClipPlacements, r)
 	}
 	if len(counting) == 0 {
 		if blocked {
-			return align.ClipPlacement{}, ReasonReferenceNotPlaced
+			return align.ClipPlacement{}, nil, ReasonReferenceNotPlaced
 		}
-		return align.ClipPlacement{}, ReasonBelowThreshold
+		return align.ClipPlacement{}, nil, ReasonBelowThreshold
 	}
 	slices.SortStableFunc(counting, func(a, c align.ClipPlacement) int {
 		return cmp.Or(cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
@@ -177,14 +197,154 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (align.ClipPla
 	// The log the held time rests on is kept while its uncertainty is within the
 	// margin of the best one's, so that a placement is not given up for a gain that
 	// is no more than the fit's own noise.
-	best := counting[0]
+	best = counting[0]
 	for _, cp := range counting[1:] {
 		if boxID(cp.ReferenceSHA256, cp.ReferenceLog) == heldRef &&
 			float64(*cp.ChainUncertaintyMs) <= float64(*best.ChainUncertaintyMs)*(1+Bars[cp.Method].PreferMargin) {
-			return cp, ""
+			best = cp
+			break
 		}
 	}
-	return best, ""
+	return best, counting, ""
+}
+
+// clipVersionKnown says the live analysis.placement is the version a clip
+// placement is written under. Version 1 has no field for the rate, and a later
+// version is a shape this code has not been written for.
+func (b *build) clipVersionKnown() bool { return b.defs[TypePlacement].Version == ClipPlacementVersion }
+
+// ratePPM is a clip's clock rate in parts per million above one: how many
+// seconds of the log pass for each second of the clip's clock, less one, times a
+// million. 1.001 is 1000.
+func ratePPM(clipRate float64) int64 { return int64(math.Round((clipRate - 1) * 1e6)) }
+
+// rateMeasured says the clip's clock rate rests on the data, and not on the
+// container's word: a rate that was assumed is left out of the placement, as the
+// definition says, and the clocks are then taken to run alike (the uncertainty
+// already carries the difference to an NTSC clock).
+func rateMeasured(cp align.ClipPlacement) bool { return cp.ClipRateBasis != align.BasisAssumed }
+
+// clipPlacement is the analysis.placement payload of a clip on a log, version 2's
+// shape: the offset at the clip's start, its local uncertainty, the correlation
+// and the picture's residual, and the clock rate that the offset needs.
+func (b *build) clipPlacement(recID string, cp align.ClipPlacement) Placement {
+	p := Placement{
+		SessionAt: b.sessionAt, Method: cp.Method, Status: StatusPlaced,
+		Target:    Ref{Source, TypeRecording, recID},
+		Reference: Ref{Source, TypeBlackbox, boxID(cp.ReferenceSHA256, cp.ReferenceLog)},
+		OffsetMs:  wire.Int(cp.OffsetMs), UncertaintyMs: wire.Int(cp.UncertaintyMs),
+		Correlation: wire.Fixed(cp.Correlation, 3), ResidualPx: wire.Fixed(cp.ResidualPx, 3),
+	}
+	if rateMeasured(cp) {
+		p.RatePPM = wire.Int(ratePPM(cp.ClipRate))
+	}
+	p.ID = identity(p)
+	return p
+}
+
+// keepHeldPlacement gives the placement Anam holds for the same pair back as the
+// fit, when the new fit is the same statement known again, so that a run on
+// another machine, whose fit comes out a little apart, is a no-op and not a
+// supersession. It stands when the offset is within the held uncertainty, the new
+// uncertainty is within the margin of the held one either way (a much tighter
+// window is better knowledge and is sent), the correlation and the picture
+// residual are within the tolerances of the bar, and the rate is the same, present
+// or absent. The start and the chain's uncertainty are derived again from the
+// held offset and uncertainty, so the recording's time rests on the numbers that
+// are sent. Otherwise the fit is returned as it is.
+func (b *build) keepHeldPlacement(recID string, cp align.ClipPlacement) align.ClipPlacement {
+	if !b.clipVersionKnown() {
+		return cp
+	}
+	id := b.clipPlacement(recID, cp).ID
+	e, ok := b.live[TypePlacement+"\x00"+id]
+	if !ok {
+		return cp
+	}
+	var held struct {
+		Status        string   `json:"status"`
+		OffsetMs      *int64   `json:"offset_ms"`
+		UncertaintyMs *int64   `json:"uncertainty_ms"`
+		Correlation   *float64 `json:"correlation"`
+		ResidualPx    *float64 `json:"residual_px"`
+		RatePPM       *int64   `json:"rate_ppm"`
+	}
+	if json.Unmarshal(e.Payload, &held) != nil || held.Status != StatusPlaced || held.OffsetMs == nil || held.UncertaintyMs == nil ||
+		held.Correlation == nil || held.ResidualPx == nil || *held.UncertaintyMs <= 0 {
+		return cp
+	}
+	bar := Bars[cp.Method]
+	sameRate := (held.RatePPM != nil) == rateMeasured(cp) && (held.RatePPM == nil || *held.RatePPM == ratePPM(cp.ClipRate))
+	heldUnc := float64(*held.UncertaintyMs)
+	if !sameRate || math.Abs(float64(cp.OffsetMs-*held.OffsetMs)) > heldUnc ||
+		math.Abs(float64(cp.UncertaintyMs)-heldUnc) > bar.HeldMargin*heldUnc ||
+		math.Abs(cp.Correlation-*held.Correlation) > bar.HeldCorrelation || math.Abs(cp.ResidualPx-*held.ResidualPx) > bar.HeldResidualPx {
+		return cp
+	}
+	// The start is the log's start plus the offset, and the chain's uncertainty the
+	// log's plus the placement's, so each moves by the difference the held values make.
+	kept := cp
+	kept.OffsetMs, kept.UncertaintyMs, kept.Correlation, kept.ResidualPx = *held.OffsetMs, *held.UncertaintyMs, *held.Correlation, *held.ResidualPx
+	kept.StartMs = cp.StartMs + (kept.OffsetMs - cp.OffsetMs)
+	if cp.ChainUncertaintyMs != nil {
+		chain := *cp.ChainUncertaintyMs + (kept.UncertaintyMs - cp.UncertaintyMs)
+		kept.ChainUncertaintyMs = &chain
+	}
+	b.kept[id] = fmt.Sprintf("the new fit, an offset of %d ms, uncertainty %d ms, correlation %.3f and residual %.3f px, agrees with the held placement (%d ms, %d ms, %.3f, %.3f px) within its uncertainty and the tolerances of the bar, so the held placement stands",
+		cp.OffsetMs, cp.UncertaintyMs, cp.Correlation, cp.ResidualPx, *held.OffsetMs, *held.UncertaintyMs, *held.Correlation, *held.ResidualPx)
+	return kept
+}
+
+// settleClips gives each placement of the clip that has no status yet the one that
+// say returns.
+func (b *build) settleClips(recID string, say func(*ClipReport) string) {
+	for i := range b.rep.ClipPlacements {
+		r := &b.rep.ClipPlacements[i]
+		if r.Recording == recID && r.Status == "" {
+			r.Status = say(r)
+		}
+	}
+}
+
+// clipPlacements proposes the placements of a clip that count, in the order of
+// their ids, once its recording is made, and says what became of each. They are
+// proposed only when the live definition is a version that has a field for the
+// clock rate, and the report never says "proposed" for one that was not.
+func (b *build) clipPlacements(recID string, best align.ClipPlacement, counting []align.ClipPlacement) error {
+	v := b.defs[TypePlacement].Version
+	if !b.clipVersionKnown() {
+		b.settleClips(recID, func(*ClipReport) string {
+			if v < ClipPlacementVersion {
+				return fmt.Sprintf("not written: the live analysis.placement is version %d and a clip's clock rate needs version %d", v, ClipPlacementVersion)
+			}
+			return fmt.Sprintf("not written: the live analysis.placement is version %d, which this producer does not know (it knows 1 and %d)", v, ClipPlacementVersion)
+		})
+		return nil
+	}
+	var out []Placement
+	for _, cp := range counting {
+		out = append(out, b.clipPlacement(recID, cp))
+	}
+	slices.SortFunc(out, func(a, c Placement) int { return strings.Compare(a.ID, c.ID) })
+	for _, p := range out {
+		b.placed[p.ID] = true
+		if err := b.add(TypePlacement, p.ID, p); err != nil {
+			return err
+		}
+	}
+	bestID := b.clipPlacement(recID, best).ID
+	b.settleClips(recID, func(r *ClipReport) string {
+		id := identity(Placement{Target: Ref{Source, TypeRecording, recID}, Reference: Ref{Source, TypeBlackbox, r.Reference}, Method: r.Method})
+		s := "proposed"
+		if id == bestID {
+			s += ", and the recording's time rests on it"
+		}
+		if _, ok := b.kept[id]; ok {
+			s += ", as Anam holds it"
+		}
+		return s
+	})
+	return nil
 }
 
 // fromContainer fills the recording from what ffprobe said of it. The device the
@@ -251,7 +411,7 @@ type livePlacement struct {
 //
 // A placement is this session's when its target is a file of this session's
 // folder, by the digest prefix in the id, or is gone from it, which the blackbox
-// fact Anam holds for the target says by the path of its file: two sessions on one
+// or recording fact Anam holds for the target says by the path of its file: two sessions on one
 // date share the anchor, and can share a radio log, so neither says whose
 // placement it is. A placement is retired only when this run judged its target, or
 // when the target is gone from the folder. A target whose file failed, or that
@@ -270,7 +430,7 @@ func (b *build) retire() error {
 		if err := json.Unmarshal(e.Payload, &old); err != nil {
 			return fmt.Errorf("%w: a live %s fact is not a payload this version reads: %w", ErrInvalid, TypePlacement, err)
 		}
-		if old.SessionAt != b.sessionAt || old.Target.Type != TypeBlackbox || b.placed[old.ID] {
+		if old.SessionAt != b.sessionAt || old.Target.Type != TypeBlackbox && old.Target.Type != TypeRecording || b.placed[old.ID] {
 			continue
 		}
 		reason, mine := b.retirement(old)
@@ -281,12 +441,17 @@ func (b *build) retire() error {
 			b.hold("placement", old.ID, ReasonNotJudged, "its target was not judged by this run, so the placement on Anam is left as it is")
 			continue
 		}
-		b.retired[old.Target.ID] = reason
 		out = append(out, held{old.ID, Placement{ID: old.ID, SessionAt: b.sessionAt, Target: old.Target, Reference: old.Reference,
 			Method: old.Method, Status: StatusUnplaced, Reason: reason}})
 	}
 	slices.SortFunc(out, func(a, c held) int { return strings.Compare(a.id, c.id) })
 	for _, h := range out {
+		// The target's synced time may rest on a placement that is retired, which
+		// stale_synced lists unless the run proposes the target again. A clip can have
+		// several placements retired, and the first by id gives the reason.
+		if _, ok := b.retired[h.p.Target.ID]; !ok {
+			b.retired[h.p.Target.ID] = h.p.Reason
+		}
 		if err := b.add(TypePlacement, h.id, h.p); err != nil {
 			return err
 		}
@@ -303,34 +468,49 @@ func (b *build) retirement(old livePlacement) (reason string, mine bool) {
 		// only if the fact Anam holds for it says it lay there: a radio log can be
 		// the same file in two sessions, so the reference says nothing of whose
 		// placement this is.
-		if !b.heldInThisFolder(old.Target.ID) {
+		if !b.heldInThisFolder(old.Target.Type, old.Target.ID) {
 			return "", false
 		}
 		return ReasonEvidenceMissing, true
+	}
+	// A clip's pair that this run judged and held has its own reason.
+	if reason, ok := b.pairState[old.ID]; ok {
+		return reason, true
 	}
 	st := b.state[old.Target.ID]
 	switch {
 	case st == "", st == ReasonNoPartner && b.radioFailed:
 		return "", true
+	case strings.HasPrefix(st, "placed:") && old.Target.Type == TypeRecording:
+		// The clip is placed, but align no longer gives it this log by this method.
+		return ReasonNoPartner, true
 	case strings.HasPrefix(st, "placed:"):
 		return ReasonMethodNA, true
 	}
 	return st, true
 }
 
-// heldInThisFolder says the blackbox fact Anam holds for the id names a file of
-// this session's folder.
-func (b *build) heldInThisFolder(id string) bool {
-	e, ok := b.live[TypeBlackbox+"\x00"+id]
+// heldInThisFolder says the fact Anam holds for the id, a blackbox log or a
+// recording by its type, names a file of this session's folder.
+func (b *build) heldInThisFolder(typ, id string) bool {
+	e, ok := b.live[typ+"\x00"+id]
 	if !ok {
 		return false
 	}
 	var p struct {
+		Path string `json:"path"`
 		File struct {
 			Path string `json:"path"`
 		} `json:"file"`
 	}
-	return json.Unmarshal(e.Payload, &p) == nil && strings.HasPrefix(p.File.Path, "flights/"+b.in.Session+"/")
+	if json.Unmarshal(e.Payload, &p) != nil {
+		return false
+	}
+	path := p.File.Path
+	if typ == TypeRecording {
+		path = p.Path
+	}
+	return strings.HasPrefix(path, "flights/"+b.in.Session+"/")
 }
 
 // staleSynced lists the evidence facts of this session that Anam holds with a

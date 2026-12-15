@@ -30,6 +30,14 @@ type Bar struct {
 	// method that places no clip. Like the ceilings they are set on 12-12 and
 	// provisional.
 	HeldMargin, PreferMargin float64
+	// HeldCorrelation and HeldResidualPx are how far a clip placement's correlation
+	// and picture residual may be from those of the placement Anam holds for the
+	// same pair, either way, for the held placement to stand. They are with
+	// HeldMargin, and the offset within the held uncertainty, the rule that makes a
+	// run on another machine a no-op: the fit is not bit-identical across machines,
+	// and the sub-pixel shift is good to a few hundredths of a pixel. A tolerance
+	// of 0.01 in correlation and 0.02 px. Provisional, as the ceilings are.
+	HeldCorrelation, HeldResidualPx float64
 }
 
 // Bars is the table, by method. A method that is not in it is never sent, and
@@ -40,7 +48,8 @@ var Bars = map[string]Bar{
 	align.MethodThrottle:    {MinCorrelation: 0.95, MaxResidual: 60},
 	align.MethodPackPowerOn: {MaxResidual: 60, MaxUncertaintyMs: 50, RequireUncertainty: true},
 	align.MethodSticks:      {MinCorrelation: 0.98, MaxResidual: 60},
-	align.MethodGyroMotion:  {MinCorrelation: 0.85, MaxResidual: 0.4, MaxUncertaintyMs: 100, RequireUncertainty: true, HeldMargin: 0.2, PreferMargin: 0.2},
+	align.MethodGyroMotion: {MinCorrelation: 0.85, MaxResidual: 0.4, MaxUncertaintyMs: 100, RequireUncertainty: true, HeldMargin: 0.2, PreferMargin: 0.2,
+		HeldCorrelation: 0.01, HeldResidualPx: 0.02},
 }
 
 // The reason codes of a placement that is not sent, and of an unplaced one.

@@ -202,7 +202,9 @@ type Ref struct {
 	ID     string `json:"id"`
 }
 
-// Placement is an analysis.placement payload.
+// Placement is an analysis.placement payload, of version 1 or 2. The last three
+// numbers are version 2's: a payload that sets none of them is a version 1 payload
+// and a valid version 2 one, so the log placements Anam holds stay what they are.
 type Placement struct {
 	ID            string   `json:"id"`
 	SessionAt     string   `json:"session_at"`
@@ -215,7 +217,20 @@ type Placement struct {
 	Correlation   wire.Num `json:"correlation,omitzero"`
 	ResidualUs    wire.Num `json:"residual_us,omitzero"`
 	Reason        string   `json:"reason,omitempty"`
+	// ResidualPx is a clip placement's picture residual. SticksResidualUs is the
+	// sticks fit's residual, which no log placement sends yet (see placement).
+	// RatePPM is a clip's clock rate against its log's, in parts per million above
+	// one. A reader must understand all three (the definition's must_understand).
+	ResidualPx       wire.Num `json:"residual_px,omitzero"`
+	SticksResidualUs wire.Num `json:"sticks_residual_us,omitzero"`
+	RatePPM          wire.Num `json:"rate_ppm,omitzero"`
 }
+
+// ClipPlacementVersion is the version of analysis.placement that has a field for
+// a clip's clock rate, and the one clip placements are written under. A live
+// definition of version 1 has no such field, and a later one is a shape this
+// code has not been written for, so under either they are reported and not written.
+const ClipPlacementVersion = 2
 
 // The statuses of a placement.
 const (
