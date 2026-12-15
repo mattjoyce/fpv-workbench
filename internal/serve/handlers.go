@@ -60,7 +60,7 @@ func send(w http.ResponseWriter, r *http.Request, code int, kind string, b []byt
 	if r.Method == http.MethodHead {
 		return nil
 	}
-	_, err := w.Write(b)
+	_, err := w.Write(b) //nolint:gosec,nolintlint // Dynamic bodies are marshaled JSON with application/json; HTML is a fixed embedded page.
 	return err
 }
 func staticFile(w http.ResponseWriter, r *http.Request) error {
@@ -128,5 +128,6 @@ type response struct {
 	started bool
 }
 
+// WriteHeader records that the response has started before forwarding the status.
 func (w *response) WriteHeader(code int)        { w.started = true; w.ResponseWriter.WriteHeader(code) }
 func (w *response) Write(b []byte) (int, error) { w.started = true; return w.ResponseWriter.Write(b) }

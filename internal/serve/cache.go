@@ -44,7 +44,7 @@ func (s *server) hasCSV(f fact, tools Tools) (bool, error) {
 func (s *server) telemetry(w http.ResponseWriter, r *http.Request, typ string) error {
 	v := s.views.value.Load()
 	if v.Snap == nil {
-		return errors.New("Anam not answering")
+		return errors.New("Anam not answering") //nolint:staticcheck // Anam is the service's proper name.
 	}
 	id, err := queryID(r)
 	if err != nil {
@@ -65,24 +65,7 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request, typ string) e
 		}
 		return err
 	}
-	m, err := s.store.Lookup(key)
-	if cacheMissing(err) {
-		return problem(404, message)
-	}
-	if err != nil {
-		return err
-	}
-	if m.Result != "ok" {
-		return problem(404, message)
-	}
-	b, err := s.store.ReadVerified(key)
-	if cacheMissing(err) {
-		return problem(404, message)
-	}
-	if err != nil {
-		return err
-	}
-	file, err := traces.Read(bytes.NewReader(b))
+	file, err := s.cachedTraces(key, message)
 	if err != nil {
 		return err
 	}
@@ -108,4 +91,25 @@ func (s *server) telemetry(w http.ResponseWriter, r *http.Request, typ string) e
 		}
 	}
 	return problem(404, message)
+}
+
+func (s *server) cachedTraces(key resolver.Key, message string) (traces.File, error) {
+	m, err := s.store.Lookup(key)
+	if cacheMissing(err) {
+		return traces.File{}, problem(404, message)
+	}
+	if err != nil {
+		return traces.File{}, err
+	}
+	if m.Result != "ok" {
+		return traces.File{}, problem(404, message)
+	}
+	b, err := s.store.ReadVerified(key)
+	if cacheMissing(err) {
+		return traces.File{}, problem(404, message)
+	}
+	if err != nil {
+		return traces.File{}, err
+	}
+	return traces.Read(bytes.NewReader(b))
 }

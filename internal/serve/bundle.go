@@ -9,7 +9,7 @@ import (
 
 func sessionList(s *Snapshot) (map[string]any, error) {
 	if s == nil {
-		return nil, errors.New("Anam not answering")
+		return nil, errors.New("Anam not answering") //nolint:staticcheck // Anam is the service's proper name.
 	}
 	facts := slices.Clone(s.facts[typeSession])
 	slices.SortStableFunc(facts, func(a, b fact) int { return cmp.Compare(b.At, a.At) })

@@ -315,11 +315,12 @@ func (c *Config) set(key, value string) error {
 		if err != nil || d <= 0 {
 			return errors.New(key + " must be a positive duration")
 		}
-		if key == "job_timeout" {
+		switch key {
+		case "job_timeout":
 			c.JobTimeout = d
-		} else if key == "anam_refresh" {
+		case "anam_refresh":
 			c.AnamRefresh = d
-		} else {
+		default:
 			c.WorkerRestartWindow = d
 		}
 	case "worker_restarts":

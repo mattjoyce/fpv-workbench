@@ -86,13 +86,13 @@ func (s *server) remux(ctx context.Context, f fact, tool Tool, out *os.File) (er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cmd := exec.Command(tool.Path, "-nostdin", "-v", "error", "-y", "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", output)
+	cmd := exec.Command(tool.Path, "-nostdin", "-v", "error", "-y", "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", output) //nolint:gosec,nolintlint // Configured ffmpeg, fixed options and cache scratch paths; input is the digest-verified copy.
 	var stderr limitedError
 	cmd.Stderr = &stderr
 	if err := jobs.RunTool(ctx, cmd); err != nil {
 		return fmt.Errorf("remux failed (%s): %w", stderr.String(), err)
 	}
-	in, err := os.Open(output)
+	in, err := os.Open(output) //nolint:gosec,nolintlint // Output is the fixed out.mp4 name in the cache scratch directory.
 	if err != nil {
 		return jobs.Transient(err)
 	}
@@ -104,11 +104,11 @@ func copyClip(root string, f fact, dst string) error {
 	if err != nil {
 		return err
 	}
-	in, err := os.Open(src)
+	in, err := os.Open(src) //nolint:gosec,nolintlint // Evidence resolves symlinks and checks that this regular file is under the data root.
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Destination is in the cache scratch directory and must not already exist.
 	if err != nil {
 		return errors.Join(err, in.Close())
 	}

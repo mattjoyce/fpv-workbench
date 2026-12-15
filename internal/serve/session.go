@@ -57,7 +57,7 @@ func readMarkers(root, folder string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec,nolintlint // Evidence resolves symlinks and checks that this regular file is under the data root.
 		if err != nil {
 			return nil, err
 		}

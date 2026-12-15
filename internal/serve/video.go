@@ -21,7 +21,7 @@ func remuxKey(f fact, tools Tools) (resolver.Key, error) {
 func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 	v := s.views.value.Load()
 	if v.Snap == nil {
-		return errors.New("Anam not answering")
+		return errors.New("Anam not answering") //nolint:staticcheck // Anam is the service's proper name.
 	}
 	parts := strings.Split(r.URL.Path, "/")
 	hex := parts[len(parts)-1]
