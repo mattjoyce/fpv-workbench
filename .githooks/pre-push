@@ -8,4 +8,9 @@ fi
 # that runs git in a scratch repository would inherit them and write here instead,
 # as one did on 2026-12-14 (a stray commit and core.bare set), so clear them.
 for v in $(env | sed -n 's/^\(GIT_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done
+if command -v biome >/dev/null 2>&1; then
+    biome lint --error-on-warnings internal/serve/static || exit $?
+else
+    echo 'Biome unavailable locally; CI runs page lint.' >&2
+fi
 exec "$gate" .

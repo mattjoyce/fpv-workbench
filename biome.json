@@ -1,0 +1,6 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.3.11/schema.json",
+  "files": { "includes": ["internal/serve/static/**/*.js"] },
+  "formatter": { "enabled": false },
+  "linter": { "enabled": true, "rules": { "recommended": true } }
+}
