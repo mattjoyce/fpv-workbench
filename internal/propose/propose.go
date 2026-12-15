@@ -195,6 +195,9 @@ type build struct {
 	noLabel     error
 	// retired are the targets of the placements sent as unplaced, with the reason.
 	retired map[string]string
+	// pairState says why a clip's placement on a log was judged and held in this
+	// run, by the placement's id, so that one Anam holds is retired for that reason.
+	pairState map[string]string
 	// radioFailed says a radio log could not be read, so the pairing of the blackbox
 	// logs is not known to be whole and no log is judged to have no partner.
 	radioFailed bool
@@ -212,7 +215,7 @@ type failure struct {
 func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	b := &build{in: in, rep: newReport(in), defs: map[string]*definition{}, evidence: map[string]session.Evidence{},
 		ids: map[string]bool{}, placed: map[string]bool{}, state: map[string]string{}, radioID: map[string]string{},
-		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{},
+		folderSHA: map[string]bool{}, failedSHA: map[string]bool{}, retired: map[string]string{}, pairState: map[string]string{},
 		live: map[string]anam.Entry{}, kept: map[string]string{}, carried: map[[2]string][]string{}, noCells: map[string][]string{}, carryWhy: map[[2]string]string{}}
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
@@ -631,9 +634,11 @@ func (b *build) placement(targetID, targetType, refID, refType string, pl align.
 	if pl.Correlation != nil {
 		p.Correlation = wire.Fixed(*pl.Correlation, 3)
 	}
-	// analysis.placement v1 carries a throttle fit's residual only. The sticks'
-	// residual stays in the workbench until a definition has a field for it
-	// (review 3.3 Q4; version 2 adds sticks_residual_us, Matt, 2026-12-13).
+	// A log placement carries a throttle fit's residual only. Version 2 has
+	// sticks_residual_us, but sending it for a pack-power-on or sticks-fit log would
+	// supersede the six pack-power-on placements Anam holds on 12-12 and mix a log
+	// change into the clip wave, so the sticks' residual stays in the workbench
+	// until a wave of its own (rung 3.4 review; for Matt to say).
 	if pl.ResidualUs != nil {
 		p.ResidualUs = wire.Fixed(*pl.ResidualUs, 1)
 	}

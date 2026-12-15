@@ -680,26 +680,31 @@ func TestStatusDefinitionsAndDefinition(t *testing.T) {
 }
 
 // A manifest as Anam publishes it keeps its version under meta. The repository's
-// copy of analysis.placement is one cut from the live daemon, so it is the
-// shape the reader must take. Reading the version from the top of the document
-// gave every type version 0 (review 3.3, A4).
+// copies of analysis.placement are the shape the reader must take: version 1 as
+// cut from the live daemon, and the draft of version 2. Reading the version from
+// the top of the document gave every type version 0 (review 3.3, A4).
 func TestDefinitionVersionIsReadFromMetaOfARealManifest(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../definitions/analysis.placement.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newFake(t)
-	f.override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/v1/definitions/analysis.placement" {
-			return false
+	for path, want := range map[string]int{
+		"../../definitions/history/analysis.placement.v1.json": 1,
+		"../../definitions/analysis.placement.json":            2,
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _ = w.Write(raw)
-		return true
-	}
-	d, err := f.client().Definition(t.Context(), "analysis.placement")
-	if err != nil || d.Version != 1 || d.Type != "analysis.placement" || !strings.Contains(string(d.Schema), `"required"`) {
-		t.Fatal(d.Version, err)
+		f := newFake(t)
+		f.override = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/v1/definitions/analysis.placement" {
+				return false
+			}
+			_, _ = w.Write(raw)
+			return true
+		}
+		d, err := f.client().Definition(t.Context(), "analysis.placement")
+		if err != nil || d.Version != want || d.Type != "analysis.placement" || !strings.Contains(string(d.Schema), `"required"`) {
+			t.Fatal(path, d.Version, err)
+		}
 	}
 }
 

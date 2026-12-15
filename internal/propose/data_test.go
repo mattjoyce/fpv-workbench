@@ -400,8 +400,25 @@ func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
 	if len(a.Bytes) == 0 || string(a.Bytes) != string(b.Bytes) {
 		t.Fatal("the two runs differ")
 	}
-	if n := len(lines(a)); n != 67 {
-		t.Fatalf("%d lines: 22 radio, 20 blackbox, 20 placements and 5 recordings make 67", n)
+	// 22 radio, 20 blackbox, 20 placements and 5 recordings make 67 lines under the
+	// live version 1, with the 11 clip placements reported and none proposed. Under
+	// version 2 the 11 are proposed and the file has 78. No other version is known.
+	proposed := 0
+	for _, c := range a.Report.ClipPlacements {
+		if strings.HasPrefix(c.Status, "proposed") {
+			proposed++
+		}
+	}
+	wantLines, wantProposed := 67, 0
+	switch v := a.Report.Definitions[TypePlacement]; v {
+	case 1:
+	case ClipPlacementVersion:
+		wantLines, wantProposed = 78, 11
+	default:
+		t.Fatalf("the live analysis.placement is version %d, which these counts do not cover", v)
+	}
+	if n := len(lines(a)); n != wantLines || proposed != wantProposed || len(a.Report.ClipPlacements) != 11 {
+		t.Fatalf("%d lines (want %d), %d clip placements proposed (want %d) of %d", n, wantLines, proposed, wantProposed, len(a.Report.ClipPlacements))
 	}
 	// Every blackbox log of 12-12 is placed by its own radio log's throttle or
 	// by its pack, and none by its first row.
