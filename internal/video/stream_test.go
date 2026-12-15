@@ -118,10 +118,11 @@ func TestAFileThatIsNotAClipIsAnErrorAndNotAnEmptySeries(t *testing.T) {
 func TestACancelledMeasurementReturnsAtOnce(t *testing.T) {
 	t.Parallel()
 	tools := Tools{FFmpeg: tool(t, "ffmpeg"), FFprobe: tool(t, "ffprobe")}
+	clip := pan(t, tools.FFmpeg) // made before the clock starts: only Measure is timed
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := Measure(ctx, tools, pan(t, tools.FFmpeg)); !errors.Is(err, context.Canceled) {
+	if _, err := Measure(ctx, tools, clip); !errors.Is(err, context.Canceled) {
 		t.Errorf("error %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
