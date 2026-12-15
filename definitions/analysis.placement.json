@@ -1,7 +1,7 @@
 {
   "meta": {
     "facet_type": "analysis.placement",
-    "definition_version": 1,
+    "definition_version": 2,
     "classification": "Normal",
     "validation_mode": "strict",
     "source_schema": "anam_fpv/analysis.placement",
@@ -20,7 +20,12 @@
   },
   "handling": {
     "label": "{/target/id} via {/method}",
-    "guidance": "Use the immutable session anchor as session_at. offset_ms is target start minus reference start. uncertainty_ms is local to this match and omitted when unknown. Evidence references use the Anam source, type and payload id. Reuse the identity for recomputations of the same directed evidence pair and method. Mark a previously usable match that is now rejected as unplaced."
+    "guidance": "Use the immutable session anchor as session_at. offset_ms is target start minus reference start. uncertainty_ms is local to this match and omitted when unknown. Evidence references use the Anam source, type and payload id. Reuse the identity for recomputations of the same directed evidence pair and method. Mark a previously usable match that is now rejected as unplaced. Version 2 adds three optional fields, rate_ppm, residual_px and sticks_residual_us, and a reader must understand all three (handling.must_understand). A reader that does not know one of them does not use a placement that carries it. rate_ppm is the target clock's rate against the reference clock's, as parts per million above one. It is how many seconds of the reference pass for each second of the target, less one, times a million, so 1000 for a recorder that stamps NTSC frames as 60 a second. offset_ms is the offset at the target's start, and a point t seconds into the target lies at offset_ms plus t times (1 + rate_ppm / 1000000) seconds from the reference's start. Omit rate_ppm when the rate was not measured, and the two clocks are then taken to run alike. residual_px is what the gyro does not explain of a picture's slide, as a root mean square in pixels of the analysis picture for one frame, for a clip placed by motion. sticks_residual_us is the sticks fit's residual in microseconds of pulse width, for a sticks-fit or pack-power-on placement. residual_us stays the throttle fit's residual and is never used for either. An unplaced placement carries no offset, uncertainty or rate. Every version 1 placement is a valid version 2 placement and is sent again unchanged.",
+    "must_understand": [
+      "rate_ppm",
+      "residual_px",
+      "sticks_residual_us"
+    ]
   },
   "schema": {
     "type": "object",
@@ -123,6 +128,22 @@
         "type": "number",
         "minimum": 0
       },
+      "residual_px": {
+        "type": "number",
+        "minimum": 0,
+        "description": "Must be understood. A clip placement's picture fit residual, in pixels of the analysis picture for one frame. Not a throttle residual."
+      },
+      "sticks_residual_us": {
+        "type": "number",
+        "minimum": 0,
+        "description": "Must be understood. A sticks fit's residual, in microseconds of pulse width, for a sticks-fit or pack-power-on placement. Not a throttle residual."
+      },
+      "rate_ppm": {
+        "type": "integer",
+        "minimum": -100000,
+        "maximum": 100000,
+        "description": "Must be understood. The target clock's rate against the reference clock's, in parts per million above one, 1000 when 1.001 seconds of the reference pass for each second of the target. offset_ms holds at the target's start only."
+      },
       "reason": {
         "type": "string",
         "pattern": "^[a-z0-9][a-z0-9.-]*$",
@@ -148,7 +169,8 @@
             "const": "unplaced"
           },
           "offset_ms": false,
-          "uncertainty_ms": false
+          "uncertainty_ms": false,
+          "rate_ppm": false
         },
         "required": [
           "reason"
