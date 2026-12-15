@@ -68,3 +68,21 @@ Written 2026-12-15 after the code and the scratch run, by sonnet, which also wro
 **Helland x Kleppmann.** Three things the pass could only guess are now measured. Mixed versions in one type work: the ledger holds the 20 log placements and the 11 clip placements, and the producer, the reader and the gate all agree on the payloads. The one place the versions meet is the gate's refusal of a stale envelope, which means anything that caches the version and sends after the bump breaks that moment. `anam_submit.py` asks the daemon each time, so it does not. Whether any other writer of `analysis.placement` exists is not known to me; the importers file allows only `fpv-analysis`, and `anam_measure.py` no longer writes the type. Not checked: the version recorded on each facet's row (the timeline does not return it), and the bytes of the proposal on amd64.
 
 **Left for Matt, and not built.** The reader-side rule. `handling.must_understand` is a declaration, and nothing in the workbench reads clip placements yet, so nothing enforces it. Rung 4.1 is the first reader and should refuse a placement that carries a listed field it does not know. The approval itself is one-way, as above.
+
+## After pass, second round (2026-12-15, after the Opus review of PR #19 and Matt's answers)
+
+Written by sonnet again. The Opus review found things the first After pass missed, and Matt answered the open questions. Where this section differs from the passes above, this section stands, and the passes above are left as they were written.
+
+**Matt's answers.** Version 2 goes live after these fixes, with only `rate_ppm` must-understand, which narrows card 3.4's "marked must-understand"; all eleven clip placements are sent; `sticks_residual_us` is not added to the six pack-power-on placements now, and goes with the next change that touches them. Recorded in `ARCHITECTURE.md`, "Decided on rung 3.4".
+
+**What the first After pass got wrong.**
+- It put the reader-side must-understand rule on rung 4.1. Rung 4.1 reads the workbench's own placements, not Anam's. The first reader of Anam's placements is rung 5.1's snapshot, or rung 4.2's `explain` if that reads them first. The rule is stated as strict decoding there (unknown fields an error, versions 1 and 2 only) and noted on both cards.
+- It marked all three fields must-understand. Only the rate changes how an offset must be read, so only `/rate_ppm` is marked now, as a JSON Pointer like `identity_key`. The format takes it: a scratch daemon admitted the catalog and serves `handling.must_understand` as written.
+- It left a clip placement open to a supersession on every run on another machine, since the fit is not bit-identical. A placement Anam holds now stands when the new fit agrees (offset within the held uncertainty, uncertainty within 20 per cent, correlation within 0.01, picture residual within 0.02 px, the same rate), and the recording's time follows the placement its note names.
+- It reported "written" for a placement before the clip's container was read, and in a dry run. The report now says "proposed", and "not proposed" when ffprobe failed.
+- It sent `rate_ppm` when the rate was assumed, against the definition's own words. It is left out then.
+- It wrote clip placements for any version from 2 up. Only version 2 is known.
+- It dropped a gone clip from `stale_synced` by not recording the retirement of a recording. It is listed again.
+- The test that said "stays the same bytes" compared decoded values. It now compares canonical hashes, for a throttle-fit and a pack-power-on log, under both versions.
+
+**Helland x Kleppmann, again.** A tolerance is a statement about how far a reading can move before it is another reading. Putting it in the `Bars` table, beside the ceilings, makes it one place that a later change can find. The tolerances are set on one session, 12-12, and no test yet checks them against a second machine's fit, so they are provisional, as the ceilings are.

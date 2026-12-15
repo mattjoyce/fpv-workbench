@@ -2,8 +2,10 @@
 
 `analysis.placement` records one directed alignment between two evidence units,
 using one method. Workbench proposes these under `fpv-analysis`.
-`anam_submit.py` submits the envelopes. The definition lives in
-[`definitions/analysis.placement.json`](../../definitions/analysis.placement.json).
+`anam_submit.py` submits the envelopes. The live definition is version 1, kept at
+[`definitions/history/analysis.placement.v1.json`](../../definitions/history/analysis.placement.v1.json).
+[`definitions/analysis.placement.json`](../../definitions/analysis.placement.json)
+is version 2, which goes live after rung 3.4 merges (see "Version 2" below).
 
 ## Identity and updates
 
@@ -45,11 +47,12 @@ has sent, placed or unplaced, on every run, and retracts nothing. A rejected
 attempt with no prior usable match needs only the report, and a `first-row`
 placement, which assumes and does not measure, is never sent. (Rung 3.3 Q6, Matt, 2026-12-13.)
 
-## Version 2 (draft, rung 3.4)
+## Version 2 (rung 3.4)
 
-Version 1 is live. `definitions/analysis.placement.json` is the draft of version 2,
-and version 1 is kept beside it at `definitions/history/analysis.placement.v1.json`,
-as `anam_fpv` keeps earlier versions. Version 2 changes nothing about identity, the
+Version 1 is live until the change is made. `definitions/analysis.placement.json` is
+version 2 (Matt approved it on 2026-12-15, with only `rate_ppm` must-understand), and
+version 1 is kept beside it at `definitions/history/analysis.placement.v1.json`, as
+`anam_fpv` keeps earlier versions. Version 2 changes nothing about identity, the
 fact time or the required fields, so every version 1 payload is a valid version 2
 payload, and a version 1 payload sent again under version 2 is a no-op (scratch
 record, rung 3.4). It adds three optional fields.
@@ -57,29 +60,42 @@ record, rung 3.4). It adds three optional fields.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `rate_ppm` | integer, plus or minus 100000 | The target clock's rate against the reference clock's, in parts per million above one: how many seconds of the reference pass for each second of the target, less one, times a million. 1000 for a recorder that stamps NTSC frames as 60 a second (1.001). Omitted when the rate was not measured, and the clocks are then taken to run alike. |
-| `residual_px` | number, 0 or more | A clip placement's picture fit residual, the root mean square in pixels of the analysis picture for one frame of what the gyro does not explain of the picture's slide. Three decimals. |
+| `residual_px` | number, 0 or more | A clip placement's picture fit residual, the root mean square, in pixels of a picture shrunk to 160 pixels wide, of the picture's slide for one frame that the gyro does not explain. Three decimals. |
 | `sticks_residual_us` | number, 0 or more | The sticks fit's residual in microseconds of pulse width, for a `sticks-fit` or `pack-power-on` placement. `residual_us` stays the throttle fit's. |
 
 `offset_ms` is the offset at the target's start. A point t seconds into the target
 lies at `offset_ms` plus t times (1 + `rate_ppm` / 1000000) seconds from the
 reference's start, so a reader that ignores the rate drifts 1 ms for each second of
 the clip, which is 245 ms where a log 245 s into the clip meets it. An `unplaced`
-placement carries no `rate_ppm`.
+placement carries no `rate_ppm`, `residual_px` or `sticks_residual_us`, and may
+still carry `correlation` and `residual_us`, as version 1 allowed.
 
-**Must understand.** Anam has no rule of this kind in its definition format. The
-three fields are listed in `handling.must_understand` and each field's description
-begins "Must be understood". A reader that does not know a listed field does not use
-a placement that carries it, and says so. The gate does not enforce this; the
-readers do, and the workbench is the one that reads placements.
+**Must understand.** Anam has no rule of this kind in its definition format. Only
+the rate has one: it is listed in `handling.must_understand` as `/rate_ppm`, a JSON
+Pointer as `identity_key` is, and its description begins "Must be understood". A
+reader that does not know a listed field does not use a placement that carries it,
+and says so. The other two fields are measures a reader may leave unread without
+getting a placement wrong. The gate does not enforce this; the readers do. A reader
+of Anam's placements decodes them strictly, with unknown fields an error and only
+versions 1 and 2 known, so an unknown field is never skipped.
+
+**One time per clip.** A clip has one placement for each log it overlaps, and
+the recording's `at` is the one time per clip. A reader that wants one placement per
+clip uses the one the recording's `timing.note` names, as `Placement <id>`. The others
+are the same clip placed on other logs, to be chosen among by uncertainty.
 
 **What is sent.** `propose` writes a clip placement only when the live definition is
-version 2 or later, and reports it and writes nothing while it is version 1. Under
-version 2 it writes every placement of a clip that clears the bars on a log that is
-placed in the same run, each as its own fact (method `gyro-motion-fit`, target the
-recording, reference the blackbox log), with `rate_ppm`, `residual_px`,
-`uncertainty_ms` local to the match and `correlation`. The recording's own time rests
-on the best of them. A clip placement that stops applying is sent as `unplaced` with
-a reason code, like a log's. A log placement keeps its version 1 payload and does not
+version 2, and reports it and writes nothing while it is version 1, and does not
+guess at a later version. Under version 2 it writes every placement of a clip that
+clears the bars on a log that is placed in the same run (eleven for the five clips of
+12-12), each as its own fact (method `gyro-motion-fit`, target the recording,
+reference the blackbox log), with `rate_ppm`, `residual_px`, `uncertainty_ms` local to
+the match and `correlation`. The rate is left out when it was assumed and not
+measured. The recording's own time rests on the best of them, and follows it: when a
+placement Anam holds agrees with the new fit (the offset within its uncertainty, the
+correlation within 0.01, the picture residual within 0.02 px, the same rate) it
+stands as it is, so a run on another machine is a no-op. A clip placement that stops
+applying is sent as `unplaced` with a reason code, like a log's. A log placement keeps its version 1 payload and does not
 carry `sticks_residual_us` until a wave decides that it should, since sending it would
 supersede the pack-power-on placements already held.
 
