@@ -37,20 +37,45 @@ func (b *recBuild) finish() error {
 		}
 		b.lines = append(b.lines, line{typ: f.Type, id: f.ID, payload: raw, hash: h})
 	}
+	if err := b.validate(); err != nil {
+		return err
+	}
+	if err := b.diff(); err != nil {
+		return err
+	}
+	b.summarise()
+	b.rep.Records = b.rr
+	if len(b.lines) == 0 {
+		return nil
+	}
+	b.rel = path.Join(b.in.Session[:10], "workbench-"+b.in.Session+"-"+SourceRecords+".jsonl")
+	b.bytes = b.render()
+	sum := sha256.Sum256(b.bytes)
+	b.rep.Files = append(b.rep.Files, FileReport{Source: SourceRecords, Path: b.rel, Lines: len(b.lines), Bytes: len(b.bytes), SHA256: hex.EncodeToString(sum[:])})
+	return nil
+}
+
+// validate checks every line against the live definition of its type.
+func (b *recBuild) validate() error {
 	var bad []string
 	for _, l := range b.lines {
 		if err := b.defs[l.typ].check(l.id, l.payload); err != nil {
 			bad = append(bad, err.Error())
 		}
 	}
-	if len(bad) > 0 {
-		more := ""
-		if len(bad) > 3 {
-			more = fmt.Sprintf(" (and %d more)", len(bad)-3)
-			bad = bad[:3]
-		}
-		return fmt.Errorf("%w: %s%s", ErrInvalid, strings.Join(bad, "; "), more)
+	if len(bad) == 0 {
+		return nil
 	}
+	more := ""
+	if len(bad) > 3 {
+		more = fmt.Sprintf(" (and %d more)", len(bad)-3)
+		bad = bad[:3]
+	}
+	return fmt.Errorf("%w: %s%s", ErrInvalid, strings.Join(bad, "; "), more)
+}
+
+// diff says what a submission of each line would do, by Anam's own hash rule.
+func (b *recBuild) diff() error {
 	for _, l := range b.lines {
 		fr := FactReport{Type: l.typ, ID: l.id, Hash: l.hash, Outcome: OutcomeNew}
 		c := b.rep.Summary[l.typ]
@@ -73,6 +98,12 @@ func (b *recBuild) finish() error {
 		b.rep.Summary[l.typ] = c
 		b.rep.Facts = append(b.rep.Facts, fr)
 	}
+	return nil
+}
+
+// summarise puts what was kept from Anam, the judgement that named nothing and the
+// carried fields in the report.
+func (b *recBuild) summarise() {
 	for _, f := range b.order {
 		if f.Kept != nil {
 			b.rr.Kept = append(b.rr.Kept, *f.Kept)
@@ -86,15 +117,6 @@ func (b *recBuild) finish() error {
 	slices.SortFunc(b.rep.Carried, func(x, y Carried) int {
 		return cmp.Or(strings.Compare(x.Type, y.Type), strings.Compare(x.Field, y.Field))
 	})
-	b.rep.Records = b.rr
-	if len(b.lines) == 0 {
-		return nil
-	}
-	b.rel = path.Join(b.in.Session[:10], "workbench-"+b.in.Session+"-"+SourceRecords+".jsonl")
-	b.bytes = b.render()
-	sum := sha256.Sum256(b.bytes)
-	b.rep.Files = append(b.rep.Files, FileReport{Source: SourceRecords, Path: b.rel, Lines: len(b.lines), Bytes: len(b.bytes), SHA256: hex.EncodeToString(sum[:])})
-	return nil
 }
 
 // render writes the file as the analysis file is written: a header of // lines

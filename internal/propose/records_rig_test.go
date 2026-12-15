@@ -231,21 +231,3 @@ func factOf(rep *Report, id string) FactReport {
 	}
 	return FactReport{}
 }
-
-func eventsByKind(t *testing.T, b *recBuild, kind string) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for _, l := range b.lines {
-		if l.typ != TypeEvent {
-			continue
-		}
-		var m map[string]any
-		if err := json.Unmarshal(l.payload, &m); err != nil {
-			t.Fatal(err)
-		}
-		if m["kind"] == kind {
-			out = append(out, m)
-		}
-	}
-	return out
-}

@@ -137,9 +137,6 @@ func TestTheFileHasTheAnalysisFilesHeaderAndIsTheRecordsSource(t *testing.T) {
 	for _, l := range b.lines {
 		types = append(types, l.typ)
 	}
-	if !slices.IsSorted(types) && types[0] != TypeFlight {
-		t.Errorf("%v", types)
-	}
 	if types[0] != TypeFlight {
 		t.Errorf("the first line is %s", types[0])
 	}

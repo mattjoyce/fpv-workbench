@@ -179,59 +179,61 @@ func findSession(ctx context.Context, rec Record, dataRoot, id, kind string, dea
 			byID[p.ID] = e.Payload
 		}
 	}
-	switch kind {
-	case "event":
-		if raw, ok := byID[id]; ok {
-			var p struct {
-				FlightID string `json:"flight_id"`
-			}
-			_ = json.Unmarshal(raw, &p)
-			id = p.FlightID
-			kind = "flight"
+	if name, ok := sessionOnAnam(byID, id, kind); ok {
+		return name, nil
+	}
+	return sessionByDate(dataRoot, id, deadline)
+}
+
+// sessionOnAnam reads a session from what Anam holds of the id: an event's flight's
+// session, a flight's own, or the folder a placement's target was read from.
+func sessionOnAnam(byID map[string]json.RawMessage, id, kind string) (string, bool) {
+	if kind == "event" {
+		var p struct {
+			FlightID string `json:"flight_id"`
 		}
-		fallthrough
-	case "flight":
-		if kind == "flight" {
-			if raw, ok := byID[id]; ok {
-				var p struct {
-					SessionID string `json:"session_id"`
-				}
-				if json.Unmarshal(raw, &p) == nil && strings.HasPrefix(p.SessionID, "session:") {
-					return strings.TrimPrefix(p.SessionID, "session:"), nil
-				}
-			}
-		}
-	case "placement":
-		parts := strings.Split(id, "|")
-		if raw, ok := byID[parts[2]]; ok {
-			var p struct {
-				SessionID string `json:"session_id"`
-				Path      string `json:"path"`
-				File      struct {
-					Path string `json:"path"`
-				} `json:"file"`
-			}
-			if json.Unmarshal(raw, &p) == nil {
-				if strings.HasPrefix(p.SessionID, "session:") {
-					return strings.TrimPrefix(p.SessionID, "session:"), nil
-				}
-				for _, path := range []string{p.File.Path, p.Path} {
-					if m := sessionInPath.FindStringSubmatch(path); m != nil {
-						return m[1], nil
-					}
-				}
-			}
+		if raw, ok := byID[id]; ok && json.Unmarshal(raw, &p) == nil {
+			id, kind = p.FlightID, "flight"
 		}
 	}
-	// Not on Anam under this id: the date in the id names the folder, when only
-	// one has it.
-	date := ""
-	if m := regexp.MustCompile(`^(?:event|flight):(\d{4}-\d{2}-\d{2})-`).FindStringSubmatch(id); m != nil {
-		date = m[1]
+	if kind == "placement" {
+		id = strings.Split(id, "|")[2]
 	}
-	if date == "" {
+	raw, ok := byID[id]
+	if !ok {
+		return "", false
+	}
+	var p struct {
+		SessionID string `json:"session_id"`
+		Path      string `json:"path"`
+		File      struct {
+			Path string `json:"path"`
+		} `json:"file"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return "", false
+	}
+	if name, ok := strings.CutPrefix(p.SessionID, "session:"); ok && name != "" {
+		return name, true
+	}
+	for _, path := range []string{p.File.Path, p.Path} {
+		if m := sessionInPath.FindStringSubmatch(path); m != nil {
+			return m[1], true
+		}
+	}
+	return "", false
+}
+
+var idDate = regexp.MustCompile(`^(?:event|flight):(\d{4}-\d{2}-\d{2})-`)
+
+// sessionByDate is the one folder of the data root whose name begins with the
+// date in an id that Anam does not hold.
+func sessionByDate(dataRoot, id string, deadline time.Duration) (string, error) {
+	m := idDate.FindStringSubmatch(id)
+	if m == nil {
 		return "", fmt.Errorf("%w: %s is not on Anam and names no date, so say which session it is of with --session", ErrUsage, id)
 	}
+	date := m[1]
 	dirs, err := config.Within("list flights", deadline, func() ([]os.DirEntry, error) { return os.ReadDir(filepath.Join(dataRoot, "flights")) })
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotAnswering, err)
@@ -267,7 +269,7 @@ func (b *recBuild) explain(p *Proposal, id string, rep *ExplainReport) error {
 			if n.ID == id {
 				rep.Status = "left"
 				rep.OnAnam = b.liveRaw(TypeEvent, id)
-				rep.Why = append(rep.Why, fmt.Sprintf("Anam holds this %s, and the detector finds nothing within %.1f s of its log and offset now, so the proposal does not touch it. A retraction is Matt's to make, not the workbench's.", n.Kind, MatchToleranceS))
+				rep.Why = append(rep.Why, fmt.Sprintf("Anam holds this %s, and the detector finds nothing it can propose within %.1f s of its log and offset now (or it finds one and holds it: see the held list), so the proposal does not touch it. A retraction is Matt's to make, not the workbench's.", n.Kind, MatchToleranceS))
 				return nil
 			}
 		}
@@ -370,11 +372,10 @@ func (b *recBuild) explainFlight(f *recFact, rep *ExplainReport) {
 	}
 }
 
-// explainPlacement says what is behind an analysis.placement of the analysis
-// proposal: the fit, the bars it was held to and what the line would do.
-func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) error {
-	var line []byte
-	sc := bufio.NewScanner(bytes.NewReader(p.Bytes))
+// placementLine is the payload of an analysis.placement line of the analysis
+// file, or nil.
+func placementLine(file []byte, id string) json.RawMessage {
+	sc := bufio.NewScanner(bytes.NewReader(file))
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		var env struct {
@@ -388,9 +389,16 @@ func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) e
 			ID string `json:"id"`
 		}
 		if json.Unmarshal(env.Payload, &q) == nil && q.ID == id {
-			line = env.Payload
+			return env.Payload
 		}
 	}
+	return nil
+}
+
+// explainPlacement says what is behind an analysis.placement of the analysis
+// proposal: the fit, the bars it was held to and what the line would do.
+func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) error {
+	line := placementLine(p.Bytes, id)
 	parts := strings.Split(id, "|")
 	rep.Target, rep.Reference = parts[2], parts[5]
 	method := parts[6]
@@ -405,7 +413,26 @@ func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) e
 			rep.OnAnam = e.Payload
 		}
 	}
-	found := false
+	found := b.explainFit(rep, method)
+	if bar, ok := Bars[method]; ok {
+		rep.Bar = &bar
+	}
+	if line == nil && !found {
+		return fmt.Errorf("%w: neither the proposal nor align holds the placement %s for this session", ErrNotFound, id)
+	}
+	if line == nil {
+		rep.Status = "held"
+		if rep.Verdict != nil {
+			rep.Reason = rep.Verdict.Reason
+		}
+		rep.Why = append(rep.Why, "It is not a line of the analysis file: see the report's held list.")
+	}
+	return nil
+}
+
+// explainFit finds the placement of the target by the method in align's report,
+// a log's or a clip's, and says what the bars make of it.
+func (b *recBuild) explainFit(rep *ExplainReport, method string) (found bool) {
 	for _, res := range b.in.Align.Results {
 		for _, pl := range res.Placements {
 			if boxID(pl.SHA256, pl.Log) == rep.Target && pl.Method == method {
@@ -427,20 +454,7 @@ func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) e
 			}
 		}
 	}
-	if bar, ok := Bars[method]; ok {
-		rep.Bar = &bar
-	}
-	if line == nil && !found {
-		return fmt.Errorf("%w: neither the proposal nor align holds the placement %s for this session", ErrNotFound, id)
-	}
-	if line == nil {
-		rep.Status = "held"
-		if rep.Verdict != nil {
-			rep.Reason = rep.Verdict.Reason
-		}
-		rep.Why = append(rep.Why, "It is not a line of the analysis file: see the report's held list.")
-	}
-	return nil
+	return found
 }
 
 func floatText(v *float64) string {
