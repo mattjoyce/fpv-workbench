@@ -16,19 +16,15 @@ var bbOutput = []string{"t", "thr", "roll", "pitch", "yaw", "v", "a", "g", "z", 
 // thinBlackbox follows Python's float bins and plain running sums. Times are
 // added from this request's fact, never cached with the evidence series.
 func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
+	if err := checkColumns(l); err != nil {
+		return nil, err
+	}
 	clock, ok := l.Column("time_us")
 	if !ok {
 		return nil, errors.New("blackbox has no clock")
 	}
-	cols := map[string]traces.Column{}
-	for key, name := range bbColumns {
-		c, ok := l.Column(name)
-		if !ok {
-			return nil, fmt.Errorf("blackbox has no %s", name)
-		}
-		cols[key] = c
-	}
-	if err := checkColumns(l); err != nil {
+	cols, err := blackboxColumns(l)
+	if err != nil {
 		return nil, err
 	}
 	out := map[string]any{"id": id}
@@ -36,36 +32,11 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	for _, key := range bbOutput {
 		series[key] = []float64{}
 	}
+	state := blackboxBin{sums: map[string]float64{}}
 	var first int64
 	haveFirst := false
-	cur, count := 0, 0
-	sums := map[string]float64{}
-	peak := float64(0)
-	flush := func() {
-		if count == 0 {
-			return
-		}
-		n := float64(count)
-		series["t"] = append(series["t"], wire.Round(instant(at)+float64(cur)*0.04, 3))
-		for _, key := range []string{"thr", "roll", "pitch", "yaw", "gr", "gp", "gy", "mot"} {
-			series[key] = append(series[key], math.RoundToEven(sums[key]/n))
-		}
-		for _, key := range []string{"v", "a"} {
-			series[key] = append(series[key], wire.Round(sums[key]/n, 2))
-		}
-		series["g"] = append(series["g"], wire.Round(peak, 2))
-		series["z"] = append(series["z"], wire.Round(sums["az"]/n/2048, 2))
-	}
 	for row := range l.Rows {
-		values := map[string]float64{}
-		valid := true
-		for key, c := range cols {
-			if c.Data[row] == traces.Missing {
-				valid = false
-				break
-			}
-			values[key] = float64(c.Data[row]) / math.Pow10(c.Decimals)
-		}
+		values, valid := blackboxValues(cols, row)
 		if !valid {
 			continue
 		}
@@ -74,27 +45,71 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 			haveFirst = true
 		}
 		bin := int(float64(clock.Data[row]-first) / 1e6 / 0.04)
-		if count > 0 && bin != cur {
-			flush()
-			count = 0
-			sums = map[string]float64{}
-			peak = 0
+		if state.count > 0 && bin != state.bin {
+			state.flush(series, at)
+			state = blackboxBin{sums: map[string]float64{}}
 		}
-		cur = bin
-		count++
-		for key, value := range values {
-			sums[key] += value
-		}
-		sums["mot"] += (values["m0"] + values["m1"] + values["m2"] + values["m3"]) / 4
-		ax, ay, az := values["ax"], values["ay"], values["az"]
-		squared := float64(ax*ax) + float64(ay*ay) + float64(az*az)
-		peak = math.Max(peak, math.Sqrt(squared)/2048)
+		state.bin = bin
+		state.add(values)
 	}
-	flush()
+	state.flush(series, at)
 	for _, key := range bbOutput {
 		out[key] = series[key]
 	}
 	return out, nil
+}
+func blackboxColumns(l traces.Log) (map[string]traces.Column, error) {
+	cols := map[string]traces.Column{}
+	for key, name := range bbColumns {
+		c, ok := l.Column(name)
+		if !ok {
+			return nil, fmt.Errorf("blackbox has no %s", name)
+		}
+		cols[key] = c
+	}
+	return cols, nil
+}
+func blackboxValues(cols map[string]traces.Column, row int) (map[string]float64, bool) {
+	values := map[string]float64{}
+	for key, c := range cols {
+		if c.Data[row] == traces.Missing {
+			return nil, false
+		}
+		values[key] = float64(c.Data[row]) / math.Pow10(c.Decimals)
+	}
+	return values, true
+}
+
+type blackboxBin struct {
+	bin, count int
+	sums       map[string]float64
+	peak       float64
+}
+
+func (b *blackboxBin) add(values map[string]float64) {
+	b.count++
+	for key, value := range values {
+		b.sums[key] += value
+	}
+	b.sums["mot"] += (values["m0"] + values["m1"] + values["m2"] + values["m3"]) / 4
+	ax, ay, az := values["ax"], values["ay"], values["az"]
+	squared := float64(ax*ax) + float64(ay*ay) + float64(az*az)
+	b.peak = math.Max(b.peak, math.Sqrt(squared)/2048)
+}
+func (b *blackboxBin) flush(series map[string][]float64, at string) {
+	if b.count == 0 {
+		return
+	}
+	n := float64(b.count)
+	series["t"] = append(series["t"], wire.Round(instant(at)+float64(b.bin)*0.04, 3))
+	for _, key := range []string{"thr", "roll", "pitch", "yaw", "gr", "gp", "gy", "mot"} {
+		series[key] = append(series[key], math.RoundToEven(b.sums[key]/n))
+	}
+	for _, key := range []string{"v", "a"} {
+		series[key] = append(series[key], wire.Round(b.sums[key]/n, 2))
+	}
+	series["g"] = append(series["g"], wire.Round(b.peak, 2))
+	series["z"] = append(series["z"], wire.Round(b.sums["az"]/n/2048, 2))
 }
 func radioSeries(id, at string, l traces.Log) (map[string]any, error) {
 	if err := checkColumns(l); err != nil {

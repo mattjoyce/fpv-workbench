@@ -148,3 +148,7 @@ Prepare the oracle with a fresh telemetry cache and run extract for 12-12,
 to trigger an uncached Python remux. Run it only on the coordinator's data
 machine, with the other media workers idle. The card keeps the browser checklist
 and full gate open until the coordinator records them.
+
+For live MP4 checks, also set `FPV_WORKBENCH_PARITY_ORACLE_CACHE` to the isolated
+oracle's prepared `work/explorer-cache` directory. Video parity compares stream
+metadata, decoded frame counts and duration exactly.

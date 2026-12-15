@@ -26,16 +26,22 @@ func problem(code int, message string) error { return httpError{code, errors.New
 
 func boundary(log *slog.Logger, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := h(w, r); err != nil {
+		tracked := &response{ResponseWriter: w}
+		if err := h(tracked, r); err != nil {
 			code := http.StatusInternalServerError
 			var he httpError
 			if errors.As(err, &he) {
 				code = he.code
 			}
-			if code >= 500 {
+			if code >= 500 || tracked.started {
 				log.Error("HTTP request failed", "path", r.URL.Path, "error", err)
 			}
-			_ = sendJSON(w, r, code, map[string]string{"error": err.Error()})
+			if tracked.started {
+				return
+			}
+			if err := sendJSON(tracked, r, code, map[string]string{"error": err.Error()}); err != nil {
+				log.Error("HTTP error response failed", "error", err)
+			}
 		}
 	}
 }
@@ -115,3 +121,12 @@ func (s *server) handler() http.Handler {
 		return problem(404, "not found")
 	})
 }
+
+// response prevents a failed stream from starting a second response.
+type response struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *response) WriteHeader(code int)        { w.started = true; w.ResponseWriter.WriteHeader(code) }
+func (w *response) Write(b []byte) (int, error) { w.started = true; return w.ResponseWriter.Write(b) }

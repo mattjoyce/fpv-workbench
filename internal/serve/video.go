@@ -20,6 +20,9 @@ func remuxKey(f fact, tools Tools) (resolver.Key, error) {
 }
 func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 	v := s.views.value.Load()
+	if v.Snap == nil {
+		return errors.New("Anam not answering")
+	}
 	parts := strings.Split(r.URL.Path, "/")
 	hex := parts[len(parts)-1]
 	if !recordingHex.MatchString(hex) {
@@ -51,6 +54,9 @@ func (s *server) cachedVideo(w http.ResponseWriter, r *http.Request, key resolve
 		return false, err
 	}
 	if m.Result == "failed" {
+		if m.Retryable {
+			return false, nil
+		}
 		return true, errors.New(m.Reason)
 	}
 	if m.OutputSHA256 == "" {

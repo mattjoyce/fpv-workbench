@@ -43,6 +43,9 @@ func (s *server) hasCSV(f fact, tools Tools) (bool, error) {
 }
 func (s *server) telemetry(w http.ResponseWriter, r *http.Request, typ string) error {
 	v := s.views.value.Load()
+	if v.Snap == nil {
+		return errors.New("Anam not answering")
+	}
 	id, err := queryID(r)
 	if err != nil {
 		return err

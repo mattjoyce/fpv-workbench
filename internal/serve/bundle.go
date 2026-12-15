@@ -24,93 +24,115 @@ func sessionList(s *Snapshot) (map[string]any, error) {
 	}
 	return map[string]any{"w": s.W, "sessions": out}, nil
 }
+
+type bundleFacts struct {
+	site                                                            any
+	flights, events, recordings, blackbox, radio, findings, weather []fact
+}
+
 func bundle(s *Snapshot, id string, hasCSV func(fact) (bool, error)) (map[string]any, error) {
 	session, ok := s.find(typeSession, id)
 	if !ok {
 		return nil, errors.New("unknown session")
 	}
-	var site any
-	var siteID string
-	if f, ok := s.find(typeSite, session.SiteID); ok {
-		site = f.object()
-		siteID = f.ID
-	}
-	flights := selectFacts(s.facts[typeFlight], func(f fact) bool { return f.SessionID == id })
-	sortAt(flights)
-	fids, recIDs, armIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, f := range flights {
-		fids[f.ID] = true
-		for _, r := range f.Recordings {
-			recIDs[r.RecordingID] = true
-		}
-		for _, a := range f.Arms {
-			armIDs[a.LogID] = true
+	// Python's session dictionary keeps the last payload of a repeated id.
+	for _, f := range s.facts[typeSession] {
+		if f.ID == id {
+			session = f
 		}
 	}
-	events := selectFacts(s.facts[typeEvent], func(f fact) bool { return fids[f.FlightID] })
-	sortAt(events)
-	recs := selectFacts(s.facts[typeRecording], func(f fact) bool { return f.SessionID == id })
-	recs = append(recs, selectFacts(s.facts[typeRecording], func(f fact) bool { return f.SessionID != id && recIDs[f.ID] })...)
-	bb := selectFacts(s.facts[typeBlackbox], func(f fact) bool { return armIDs[f.ID] })
+	joined := joinBundle(s, session)
+	blackbox := timedObjects(joined.blackbox, "start")
+	for i, f := range joined.blackbox {
+		exists, err := hasCSV(f)
+		if err != nil {
+			return nil, err
+		}
+		blackbox[i]["has_csv"] = exists
+	}
+	return map[string]any{"w": s.W, "session": session.object(), "site": joined.site,
+		"flights": timedObjects(joined.flights, "flight"), "events": timedObjects(joined.events, "event"),
+		"recordings": timedObjects(joined.recordings, "recording"), "blackbox": blackbox,
+		"radio": timedObjects(joined.radio, "start"), "findings": objects(joined.findings),
+		"weather": objects(joined.weather), "markers": nil, "folder": bundleFolder(joined.recordings, joined.blackbox)}, nil
+}
+func joinBundle(s *Snapshot, session fact) bundleFacts {
+	b := bundleFacts{}
+	site, ok := s.find(typeSite, session.SiteID)
+	if ok {
+		b.site = site.object()
+	}
+	b.flights = selectFacts(s.facts[typeFlight], func(f fact) bool { return f.SessionID == session.ID })
+	sortAt(b.flights)
+	flights, recs, arms := bundleLinks(b.flights)
+	b.events = selectFacts(s.facts[typeEvent], func(f fact) bool { return flights[f.FlightID] })
+	sortAt(b.events)
+	b.recordings = selectFacts(s.facts[typeRecording], func(f fact) bool { return f.SessionID == session.ID })
+	b.recordings = append(b.recordings, selectFacts(s.facts[typeRecording], func(f fact) bool { return f.SessionID != session.ID && recs[f.ID] })...)
+	b.blackbox = selectFacts(s.facts[typeBlackbox], func(f fact) bool { return arms[f.ID] })
 	start, end := instant(session.At), instant(session.end())
-	radio := selectFacts(s.facts[typeRadio], func(f fact) bool {
-		return instant(f.At) >= start-600 && instant(f.At) <= end+600 && (f.Context == nil || *f.Context == "flight")
+	b.radio = selectFacts(s.facts[typeRadio], func(f fact) bool {
+		return instant(f.At) >= start-600 && instant(f.At) <= end+600 && (!f.contextPresent || (f.Context != nil && *f.Context == "flight"))
 	})
-	findings := selectFacts(s.facts[typeFinding], func(f fact) bool {
-		for _, about := range f.About {
-			if about == id || fids[about] {
+	b.findings = selectFacts(s.facts[typeFinding], func(f fact) bool {
+		for _, id := range f.About {
+			if id == session.ID || flights[id] {
 				return true
 			}
 		}
 		return false
 	})
-	weather := selectFacts(s.facts[typeWeather], func(f fact) bool {
-		return siteID != "" && f.SiteID == siteID && instant(f.Time) >= start-4200 && instant(f.Time) <= end+600
+	b.weather = selectFacts(s.facts[typeWeather], func(f fact) bool {
+		return ok && f.SiteID == site.ID && instant(f.Time) >= start-4200 && instant(f.Time) <= end+600
 	})
-	flightObjects := objects(flights)
-	for i, f := range flights {
-		flightObjects[i]["start"] = instant(f.At)
-		flightObjects[i]["end"] = instant(f.end())
-	}
-	eventObjects := objects(events)
-	for i, f := range events {
-		eventObjects[i]["t"] = instant(f.At)
-	}
-	recObjects := objects(recs)
-	for i, f := range recs {
-		recObjects[i]["start"] = instant(f.At)
-		_, hex, _ := strings.Cut(f.ID, ":")
-		recObjects[i]["url"] = "/video/" + hex
-	}
-	bbObjects := objects(bb)
-	for i, f := range bb {
-		exists, err := hasCSV(f)
-		if err != nil {
-			return nil, err
+	return b
+}
+func bundleLinks(flights []fact) (map[string]bool, map[string]bool, map[string]bool) {
+	ids, recs, arms := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, f := range flights {
+		ids[f.ID] = true
+		for _, r := range f.Recordings {
+			recs[r.RecordingID] = true
 		}
-		bbObjects[i]["start"] = instant(f.At)
-		bbObjects[i]["has_csv"] = exists
+		for _, a := range f.Arms {
+			arms[a.LogID] = true
+		}
 	}
-	radioObjects := objects(radio)
-	for i, f := range radio {
-		radioObjects[i]["start"] = instant(f.At)
+	return ids, recs, arms
+}
+func timedObjects(facts []fact, kind string) []map[string]any {
+	out := objects(facts)
+	for i, f := range facts {
+		key := "start"
+		if kind == "event" {
+			key = "t"
+		}
+		out[i][key] = instant(f.At)
+		switch kind {
+		case "flight":
+			out[i]["end"] = instant(f.end())
+		case "recording":
+			_, hex, _ := strings.Cut(f.ID, ":")
+			out[i]["url"] = "/video/" + hex
+		}
 	}
-	var folder any
+	return out
+}
+func bundleFolder(recs, blackbox []fact) any {
 	paths := []string{}
 	for _, f := range recs {
 		paths = append(paths, f.Path)
 	}
-	for _, f := range bb {
+	for _, f := range blackbox {
 		paths = append(paths, f.File.Path)
 	}
 	for _, p := range paths {
 		parts := strings.Split(p, "/")
 		if len(parts) > 2 && parts[0] == "flights" && parts[1] != "" {
-			folder = strings.Join(parts[:2], "/")
-			break
+			return strings.Join(parts[:2], "/")
 		}
 	}
-	return map[string]any{"w": s.W, "session": session.object(), "site": site, "flights": flightObjects, "events": eventObjects, "recordings": recObjects, "blackbox": bbObjects, "radio": radioObjects, "findings": objects(findings), "weather": objects(weather), "markers": nil, "folder": folder}, nil
+	return nil
 }
 func selectFacts(all []fact, keep func(fact) bool) []fact {
 	out := []fact{}

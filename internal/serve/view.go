@@ -31,7 +31,8 @@ type Snapshot struct {
 	facts  map[string][]fact
 }
 type fact struct {
-	raw json.RawMessage
+	contextPresent bool
+	raw            json.RawMessage
 	fields
 }
 type fields struct {
@@ -85,7 +86,12 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 		if e.Type == typeWeather && f.Time == "" {
 			return nil, fmt.Errorf("weather payload has no time")
 		}
-		s.facts[e.Type] = append(s.facts[e.Type], fact{raw: slices.Clone(e.Payload), fields: f})
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(e.Payload, &keys); err != nil {
+			return nil, err
+		}
+		_, contextPresent := keys["context"]
+		s.facts[e.Type] = append(s.facts[e.Type], fact{raw: slices.Clone(e.Payload), fields: f, contextPresent: contextPresent})
 	}
 	return s, nil
 }

@@ -41,8 +41,13 @@ func TestCachedVideoRangesAndValidators(t *testing.T) {
 		if w.Code != c.code || (c.body != "" && w.Body.String() != c.body) || w.Header().Get("Content-Range") != c.contentRange {
 			t.Errorf("%s %d %s %s", c.span, w.Code, w.Body.String(), w.Header().Get("Content-Range"))
 		}
-		if w.Header().Get("ETag") != `"`+m.OutputSHA256+`"` || w.Header().Get("Last-Modified") != "" {
-			t.Fatal("validators")
+		wantETag := `"` + m.OutputSHA256 + `"`
+		if c.code == 416 {
+			// ServeContent clears representation headers on range errors.
+			wantETag = ""
+		}
+		if w.Header().Get("ETag") != wantETag || w.Header().Get("Last-Modified") != "" {
+			t.Fatalf("validators for %q status %d: ETag %q, Last-Modified %q", c.span, w.Code, w.Header().Get("ETag"), w.Header().Get("Last-Modified"))
 		}
 	}
 	for _, method := range []string{"GET", "HEAD"} {
@@ -50,7 +55,7 @@ func TestCachedVideoRangesAndValidators(t *testing.T) {
 		r.Header.Set("If-None-Match", `"`+m.OutputSHA256+`"`)
 		w := httptest.NewRecorder()
 		srv.handler().ServeHTTP(w, r)
-		if w.Code != 304 || w.Body.Len() != 0 {
+		if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != `"`+m.OutputSHA256+`"` || w.Header().Get("Last-Modified") != "" {
 			t.Fatalf("conditional %d", w.Code)
 		}
 	}
