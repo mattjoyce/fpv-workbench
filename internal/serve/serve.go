@@ -23,7 +23,11 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	ln, err := net.Listen("tcp", cfg.ListenAddress)
+	address, err := resolveListen(cfg.ListenAddress)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
