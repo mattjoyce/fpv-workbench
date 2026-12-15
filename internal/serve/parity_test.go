@@ -170,7 +170,12 @@ func TestLiveParity(t *testing.T) {
 				_, _ = sameW("/api/session?id=" + url.QueryEscape(av["session"].(map[string]any)["id"].(string)))
 				ac, ab, _ := fetch(ours.URL, route+url.QueryEscape(id))
 				bc, bb, _ := fetch(oracle, route+url.QueryEscape(id))
+				// Only a 12-06 radio log may be missing from Go's cache, and only with
+				// the radio log's own answer. Any other 404 is a failure.
 				if group == "radio" && date == "2026-12-06" && ac == 404 && bc == 200 {
+					if string(ab) != `{"error":"no radio log"}` {
+						t.Fatalf("%s 404 body %s", id, ab)
+					}
 					radioDifferences++
 					continue
 				}
@@ -195,6 +200,11 @@ func TestLiveParity(t *testing.T) {
 		if date == "2026-12-12" {
 			t.Run("cached video", func(t *testing.T) { liveVideos(t, cfg, &srv, av) })
 		}
+	}
+	// The seven 12-06 radio logs are the only ones whose sources lie outside the
+	// evidence folder. Fewer than seven misses is fine once they are extracted.
+	if radioDifferences > 7 {
+		t.Fatalf("%d 12-06 radio misses, at most 7 are documented", radioDifferences)
 	}
 	t.Logf("blackbox %d, radio exact %d, documented 12-06 radio misses %d", bbCount, txCount, radioDifferences)
 }
