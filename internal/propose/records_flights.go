@@ -274,9 +274,8 @@ func (b *recBuild) addFlight(rp *recPack) error {
 
 // carryFlightParts lets a flight Anam holds keep what a person gave its arms and
 // what this run did not measure of them: an arm keeps its role and inference, and
-// an arm or a recording stays only when its log was not read in this run,
-// since a log that was not read this time is not
-// one that left.
+// an arm or a recording stays only when its log was not read in this run.
+// A log not read this time is not one that left.
 func (b *recBuild) carryFlightParts(id string, fl *Flight, live, f fields) {
 	var held []FlightArm
 	_ = json.Unmarshal(live["arms"], &held)

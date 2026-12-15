@@ -31,18 +31,15 @@ type RecordsReport struct {
 	// NotFound lists the events Anam holds for this session that the detector does
 	// not find now. They are left as they are: a retraction is Matt's to make.
 	NotFound []NotFound `json:"not_found"`
-	// NeedsOK lists the facts where the session file's words change what would
-	// be on Anam: a title or summary, new or replacing a default.
-	// Review Q4 lets measured facts and events marked inferred go to Anam as they
-	// surface, and asks for Matt's word first on a judged title or summary in his
-	// name. The records file names each of them in a `// needs-ok:` header line, and
-	// the submitter refuses the file without a flag that says Matt agreed.
+	// NeedsOK lists facts whose title, detail or summary the session file changes,
+	// and flights whose outcome or note it changes. Each has a needs-ok header.
+	// The submitter's approval flag is a tripwire, not proof that Matt agreed.
 	NeedsOK []string `json:"needs_ok"`
 	// Conflicts are the session file's words that differ from what a person wrote on
 	// Anam. Anam's stand and the session file's are not applied.
 	Conflicts []Conflict `json:"conflicts"`
 	// HeldOnAnam are the events Anam holds that the detector finds and holds back
-	// for want of a placement, or a log on the record. They are not "not found".
+	// for want of a placement or a log. Unmatched events that name no log are also held.
 	HeldOnAnam []HeldOnAnam `json:"held_on_anam"`
 	// StaleFile is the path of a records file left from an earlier run, when this run
 	// writes no records file (it had no lines, or the write failed). It is left as it

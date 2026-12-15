@@ -825,3 +825,17 @@ func TestAFlightsOutcomeOrNoteAloneNeedsApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestAReadArmWhosePlacementIsHeldIsNotCarriedIntoItsOldFlight(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	first, _ := r.must()
+	r.holdsRecords(first)
+	r.log2.Method = align.MethodFirstRow
+	b, _ := r.must()
+	f := payloads(t, b)[flightID]
+	arms, _ := f["arms"].([]any)
+	if len(arms) != 1 || f["armed_s"] != 60.0 || f["armed_s_complete"] != false || f["ended_at"] != stamp(recStart+60_000, "+11:00") {
+		t.Errorf("flight with a read but held arm %v", f)
+	}
+}
