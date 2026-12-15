@@ -25,12 +25,13 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
 // directory is looked up on PATH.
 var defaults = map[string]string{
+	"listen_address": "tailnet:8810", "anam_refresh": "20s",
 	"job_timeout": "10m", "worker_restarts": "3", "worker_restart_window": "1m",
 	"blackbox_decode": "blackbox_decode", "ffmpeg": "ffmpeg", "ffprobe": "ffprobe",
 }
@@ -49,6 +50,7 @@ type Config struct {
 	TokenFile           string
 	CacheDir            string
 	ListenAddress       string
+	AnamRefresh         time.Duration
 	JobTimeout          time.Duration
 	WorkerRestarts      int
 	WorkerRestartWindow time.Duration
@@ -308,13 +310,15 @@ func (c *Config) set(key, value string) error {
 		c.FFmpeg = value
 	case "ffprobe":
 		c.FFprobe = value
-	case "job_timeout", "worker_restart_window":
+	case "job_timeout", "worker_restart_window", "anam_refresh":
 		d, err := time.ParseDuration(value)
 		if err != nil || d <= 0 {
 			return errors.New(key + " must be a positive duration")
 		}
 		if key == "job_timeout" {
 			c.JobTimeout = d
+		} else if key == "anam_refresh" {
+			c.AnamRefresh = d
 		} else {
 			c.WorkerRestartWindow = d
 		}
