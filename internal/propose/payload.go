@@ -226,9 +226,10 @@ type Placement struct {
 	RatePPM          wire.Num `json:"rate_ppm,omitzero"`
 }
 
-// ClipPlacementVersion is the first version of analysis.placement that has a
-// field for a clip's clock rate. Clip placements are written only when the live
-// definition is at least this version, and otherwise reported and not written.
+// ClipPlacementVersion is the version of analysis.placement that has a field for
+// a clip's clock rate, and the one clip placements are written under. A live
+// definition of version 1 has no such field, and a later one is a shape this
+// code has not been written for, so under either they are reported and not written.
 const ClipPlacementVersion = 2
 
 // The statuses of a placement.

@@ -2,6 +2,7 @@ package propose
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -97,40 +98,45 @@ func TestTheDraftIsTheLiveVersion1PlusThreeOptionalMustUnderstandFields(t *testi
 			t.Errorf("schema %s changed", k)
 		}
 	}
-	// The placed branch is as it was, and the unplaced one refuses the rate too.
+	// The placed branch is as it was, and the unplaced one refuses the three new
+	// fields as well. It does not refuse correlation or residual_us, which version
+	// 1 allowed beside unplaced, so a version 1 payload that carries one stays valid.
 	b1, b2 := s1["oneOf"].([]any), s2["oneOf"].([]any)
 	if !reflect.DeepEqual(b1[0], b2[0]) {
 		t.Error("the placed branch changed")
 	}
 	un := sub(b2[1].(map[string]any), "properties")
-	if un["rate_ppm"] != false {
-		t.Errorf("unplaced allows a rate: %v", un["rate_ppm"])
+	for _, k := range newFields {
+		if un[k] != false {
+			t.Errorf("unplaced allows %s: %v", k, un[k])
+		}
+		delete(un, k)
 	}
-	delete(un, "rate_ppm")
 	if !reflect.DeepEqual(b1[1], b2[1]) {
-		t.Error("the unplaced branch changed besides the rate")
+		t.Error("the unplaced branch changed besides the new fields")
 	}
-	// Each new field says it must be understood, in the schema's words and in the
-	// handling block, the one place Anam lets a type declare what its readers must do.
+	// Only the rate must be understood: the others can be left unread without a
+	// reader getting a placement wrong. It is declared in the handling block, the one
+	// place Anam lets a type declare what its readers must do, as a JSON Pointer like
+	// identity_key, and in the rate's description.
 	h1, h2 := sub(live, "handling"), sub(d, "handling")
 	if h1["label"] != h2["label"] || !strings.HasPrefix(h2["guidance"].(string), h1["guidance"].(string)) {
 		t.Error("the label or the version 1 guidance changed")
 	}
-	var must []string
-	for _, f := range h2["must_understand"].([]any) {
-		must = append(must, f.(string))
-	}
-	slices.Sort(must)
-	if !reflect.DeepEqual(must, newFields) {
-		t.Errorf("must_understand is %v", must)
+	if !reflect.DeepEqual(h2["must_understand"], []any{"/rate_ppm"}) {
+		t.Errorf("must_understand is %v", h2["must_understand"])
 	}
 	for _, k := range newFields {
-		if !strings.HasPrefix(sub(p2, k)["description"].(string), "Must be understood") {
-			t.Errorf("%s does not say it must be understood", k)
+		says := strings.HasPrefix(sub(p2, k)["description"].(string), "Must be understood")
+		if says != (k == "rate_ppm") {
+			t.Errorf("%s: says it must be understood is %v", k, says)
 		}
 		if slices.Contains(s2["required"].([]any), any(k)) {
 			t.Errorf("%s is required, and every field of version 2 is optional", k)
 		}
+	}
+	if !strings.Contains(sub(p2, "residual_px")["description"].(string), "160 pixels wide") {
+		t.Error("residual_px does not name the width of the analysis picture")
 	}
 }
 
@@ -162,21 +168,56 @@ func TestThePlacementPayloadAndTheDraftNameTheSameFields(t *testing.T) {
 	}
 }
 
-// Every placement that version 1 allowed is a version 2 placement, so the log
-// placements Anam holds are valid under the new definition, and unchanged in bytes.
-func TestEveryVersion1PlacementIsAVersion2PlacementAndStaysTheSameBytes(t *testing.T) {
-	t.Parallel()
-	old, now := newRig(t), newRig(t).v2()
-	a, b := old.mustPropose(), now.mustPropose()
-	logOld, logNow := find(t, a, TypePlacement)[0], find(t, b, TypePlacement)[0]
-	if !reflect.DeepEqual(logOld, logNow) {
-		t.Fatalf("the log placement is not the same under the two definitions:\n%v\n%v", logOld, logNow)
-	}
-	for _, f := range newFields {
-		if _, ok := logNow[f]; ok {
-			t.Errorf("a log placement carries %s, which would supersede what Anam holds", f)
+// The log lines, as canonical hashes, that a proposal sends: everything but the
+// clip's recording and its placements.
+func logHashes(p *Proposal) map[string]string {
+	out := map[string]string{}
+	for _, l := range lines(p) {
+		if l.typ != TypeRecording && !strings.Contains(l.id, "|media.recording|") {
+			out[l.typ+" "+l.id] = l.hash
 		}
 	}
+	return out
+}
+
+// A throttle-fit log and a pack-power-on log each give the same canonical hash
+// under version 1 and under version 2, so Anam sees the placements it holds as
+// the same statement.
+func TestTheLogPlacementsHaveTheSameCanonicalHashesUnderBothVersions(t *testing.T) {
+	t.Parallel()
+	for name, packPowerOn := range map[string]bool{"throttle-fit": false, "pack-power-on": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			old, now := newRig(t), newRig(t).v2()
+			for _, r := range []*rig{old, now} {
+				if packPowerOn {
+					pl := &r.report.Results[1].Placements[0]
+					pl.Method, pl.UncertaintyMs, pl.ResidualUs, pl.SticksResidualUs, pl.Correlation = align.MethodPackPowerOn, i64(28), nil, f64(35.3), f64(0.981)
+				}
+			}
+			a, b := logHashes(old.mustPropose()), logHashes(now.mustPropose())
+			if len(a) < 3 || !reflect.DeepEqual(a, b) {
+				t.Fatalf("the hashes differ under the two versions:\n%v\n%v", a, b)
+			}
+			p := find(t, now.mustPropose(), TypePlacement)[0]
+			if p["method"] != map[bool]string{false: align.MethodThrottle, true: align.MethodPackPowerOn}[packPowerOn] {
+				t.Fatalf("%v", p)
+			}
+			for _, f := range newFields {
+				if _, ok := p[f]; ok {
+					t.Errorf("a log placement carries %s, which would supersede what Anam holds", f)
+				}
+			}
+		})
+	}
+}
+
+// Every placement that version 1 allowed is a version 2 placement, so the log
+// placements Anam holds are valid under the new definition.
+func TestEveryVersion1PlacementIsAVersion2Placement(t *testing.T) {
+	t.Parallel()
+	old, now := newRig(t), newRig(t).v2()
+	a := old.mustPropose()
 	// The pack-power-on and the retired shapes too, each checked against version 2.
 	d, err := compile(mustDef(t, now.record, TypePlacement))
 	if err != nil {
@@ -223,18 +264,31 @@ func TestVersion2RefusesWhatItIsMeantToRefuse(t *testing.T) {
 	if err := d.check(id, []byte(good)); err != nil {
 		t.Fatalf("a clip placement is refused: %v", err)
 	}
+	// A clip whose rate was assumed has no rate, and an unplaced placement may carry
+	// the correlation and the throttle residual that version 1 let it carry.
 	for name, p := range map[string]string{
-		"an unplaced clip with a rate":      head + `"status":"unplaced","reason":"below-threshold","rate_ppm":1000}`,
-		"a rate beyond ten per cent":        head + `"status":"placed","offset_ms":1,"rate_ppm":100001}`,
-		"a rate that is not a number":       head + `"status":"placed","offset_ms":1,"rate_ppm":"1000"}`,
-		"a negative picture residual":       head + `"status":"placed","offset_ms":1,"residual_px":-0.1}`,
-		"a negative sticks residual":        head + `"status":"placed","offset_ms":1,"sticks_residual_us":-1.0}`,
-		"a field that nobody declared":      head + `"status":"placed","offset_ms":1,"clip_rate":1.001}`,
-		"a placed clip with no offset":      head + `"status":"placed","rate_ppm":1000}`,
-		"a placed clip with a reason":       head + `"status":"placed","offset_ms":1,"reason":"x"}`,
-		"an unplaced clip with an offset":   head + `"status":"unplaced","reason":"below-threshold","offset_ms":1}`,
-		"an unplaced clip with no reason":   head + `"status":"unplaced"}`,
-		"an unplaced clip with uncertainty": head + `"status":"unplaced","reason":"x","uncertainty_ms":1}`,
+		"a clip with no rate":                       head + `"status":"placed","offset_ms":-245097,"uncertainty_ms":40,"correlation":0.93,"residual_px":0.2}`,
+		"an unplaced clip with a correlation":       head + `"status":"unplaced","reason":"below-threshold","correlation":0.5}`,
+		"an unplaced clip with a throttle residual": head + `"status":"unplaced","reason":"below-threshold","residual_us":5.0}`,
+	} {
+		if err := d.check(id, []byte(p)); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+	for name, p := range map[string]string{
+		"an unplaced clip with a picture residual": head + `"status":"unplaced","reason":"below-threshold","residual_px":0.2}`,
+		"an unplaced clip with a sticks residual":  head + `"status":"unplaced","reason":"below-threshold","sticks_residual_us":2.0}`,
+		"an unplaced clip with a rate":             head + `"status":"unplaced","reason":"below-threshold","rate_ppm":1000}`,
+		"a rate beyond ten per cent":               head + `"status":"placed","offset_ms":1,"rate_ppm":100001}`,
+		"a rate that is not a number":              head + `"status":"placed","offset_ms":1,"rate_ppm":"1000"}`,
+		"a negative picture residual":              head + `"status":"placed","offset_ms":1,"residual_px":-0.1}`,
+		"a negative sticks residual":               head + `"status":"placed","offset_ms":1,"sticks_residual_us":-1.0}`,
+		"a field that nobody declared":             head + `"status":"placed","offset_ms":1,"clip_rate":1.001}`,
+		"a placed clip with no offset":             head + `"status":"placed","rate_ppm":1000}`,
+		"a placed clip with a reason":              head + `"status":"placed","offset_ms":1,"reason":"x"}`,
+		"an unplaced clip with an offset":          head + `"status":"unplaced","reason":"below-threshold","offset_ms":1}`,
+		"an unplaced clip with no reason":          head + `"status":"unplaced"}`,
+		"an unplaced clip with uncertainty":        head + `"status":"unplaced","reason":"x","uncertainty_ms":1}`,
 	} {
 		if err := d.check(id, []byte(p)); err == nil {
 			t.Errorf("%s was admitted", name)
@@ -284,7 +338,7 @@ func TestAClipPlacementIsWrittenWithItsRateWhenVersion2IsLive(t *testing.T) {
 	if ls := lines(p); ls[3].typ != TypeRecording || ls[4].typ != TypePlacement {
 		t.Fatalf("a clip's placement does not follow its recording: %s then %s", ls[3].typ, ls[4].typ)
 	}
-	if c := p.Report.ClipPlacements; len(c) != 1 || c[0].Status != "written, and the recording's time rests on it" {
+	if c := p.Report.ClipPlacements; len(c) != 1 || c[0].Status != "proposed, and the recording's time rests on it" {
 		t.Fatalf("%+v", c)
 	}
 	if !strings.Contains(string(p.Bytes), "analysis.placement v2") {
@@ -335,7 +389,7 @@ func TestEveryClipPlacementThatClearsTheBarsIsWritten(t *testing.T) {
 	for _, c := range p.Report.ClipPlacements {
 		status = append(status, c.Reference+": "+c.Status)
 	}
-	want := []string{"bblog:48f9da638566/1: written, and the recording's time rests on it", "bblog:48f9da638566/2: written"}
+	want := []string{"bblog:48f9da638566/1: proposed, and the recording's time rests on it", "bblog:48f9da638566/2: proposed"}
 	if !reflect.DeepEqual(status, want) {
 		t.Fatalf("%q", status)
 	}
@@ -459,6 +513,10 @@ func TestAClipGoneFromTheFolderIsRetiredAsEvidenceMissing(t *testing.T) {
 	if !p.Report.OK {
 		t.Fatal(p.Report.Error)
 	}
+	// The clip's synced time on Anam rested on that placement, and says so.
+	if st := p.Report.StaleSynced; len(st) != 1 || st[0].ID != "rec:0ca407426c1e" || st[0].Why != "its placement is retired as evidence-missing" {
+		t.Fatalf("%+v", st)
+	}
 }
 
 func TestAClipThatFailedToReadKeepsItsPlacementsAndTheyAreListedAsNotJudged(t *testing.T) {
@@ -499,5 +557,155 @@ func TestAHeldClipPlacementIsReportedAndNotWritten(t *testing.T) {
 	}
 	if len(held) != 1 || !strings.Contains(held[0], ReasonBelowThreshold) {
 		t.Fatalf("%q", held)
+	}
+}
+
+// The fit is not bit-identical across machines. A new fit that agrees with the
+// placement Anam holds, within its uncertainty and the bar's tolerances, gives the
+// held placement back, so a run on another machine is a no-op and not a supersession.
+func TestAClipPlacementAnamHoldsStandsWhenTheNewFitAgreesWithinItsUncertainty(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	first := r.mustPropose()
+	r.record.holds(first)
+	cp := &r.report.Results[2].ClipPlacements[0]
+	cp.OffsetMs += 12
+	cp.StartMs += 12
+	cp.UncertaintyMs, cp.ChainUncertaintyMs = 42, i64(52)
+	cp.Correlation -= 0.004
+	cp.ResidualPx += 0.01
+	p := r.mustPropose()
+	for _, typ := range Types {
+		if c := counts(p, typ); c != (Counts{Unchanged: counts(first, typ).New}) {
+			t.Errorf("%s: %+v", typ, c)
+		}
+	}
+	if string(p.Bytes) != string(first.Bytes) {
+		t.Fatal("the bytes moved")
+	}
+	var kept int
+	for _, f := range factsOf(p, TypePlacement) {
+		if f.Kept != "" {
+			kept++
+			if !strings.Contains(f.ID, "rec:0ca407426c1e") || !strings.Contains(f.Kept, "held placement stands") {
+				t.Errorf("%+v", f)
+			}
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("%d placements kept", kept)
+	}
+	if c := p.Report.ClipPlacements; len(c) != 1 || c[0].Status != "proposed, and the recording's time rests on it, as Anam holds it" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// Any one of the measures beyond its tolerance is a new statement, and is sent.
+// The recording's time then follows the placement it names.
+func TestAClipPlacementThatDisagreesIsSupersededAndTheRecordingFollowsIt(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*align.ClipPlacement){
+		"the offset beyond the held uncertainty":    func(c *align.ClipPlacement) { c.OffsetMs += 41; c.StartMs += 41 },
+		"the uncertainty much tighter":              func(c *align.ClipPlacement) { c.UncertaintyMs, c.ChainUncertaintyMs = 20, i64(30) },
+		"the correlation beyond its tolerance":      func(c *align.ClipPlacement) { c.Correlation -= 0.02 },
+		"the picture residual beyond its tolerance": func(c *align.ClipPlacement) { c.ResidualPx += 0.05 },
+		"the rate another":                          func(c *align.ClipPlacement) { c.ClipRate = 1 },
+		"the rate no longer measured":               func(c *align.ClipPlacement) { c.ClipRateBasis = align.BasisAssumed },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t).v2()
+			first := r.mustPropose()
+			r.record.holds(first)
+			cp := &r.report.Results[2].ClipPlacements[0]
+			wasStart := cp.StartMs
+			change(cp)
+			p := r.mustPropose()
+			if c := counts(p, TypePlacement); c.Supersede != 1 || c.New != 0 {
+				t.Fatalf("%+v", c)
+			}
+			for _, f := range factsOf(p, TypePlacement) {
+				if f.Kept != "" {
+					t.Errorf("a placement was kept: %+v", f)
+				}
+			}
+			// The recording's time is the start of the placement it names, as sent.
+			rec := find(t, p, TypeRecording)[0]
+			want := stamp(cp.StartMs, "+11:00")
+			if rec["at"] != want {
+				t.Errorf("the recording is at %v and its placement puts it at %s (was %d ms, now %d)", rec["at"], want, wasStart, cp.StartMs)
+			}
+		})
+	}
+}
+
+// A placement that stands and a recording whose window moved: the recording is
+// sent again with the time that the held placement gives, which is the time it holds.
+func TestAKeptPlacementAndAMovedWindowKeepTheRecordingsTimeConsistent(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	first := r.mustPropose()
+	r.record.holds(first)
+	cp := &r.report.Results[2].ClipPlacements[0]
+	cp.ReferenceUncertaintyMs, cp.ChainUncertaintyMs = i64(40), i64(80) // the log's own bound is wider now
+	p := r.mustPropose()
+	if c := counts(p, TypePlacement); c.Supersede != 0 || c.New != 0 {
+		t.Fatalf("%+v", c)
+	}
+	rec := recordingOf(t, p)
+	if rec.Outcome != OutcomeSupersede {
+		t.Fatalf("%+v", rec)
+	}
+	for _, ch := range rec.Changes {
+		if ch.Path == "/at" {
+			t.Errorf("the time moved though the placement it names did not: %+v", ch)
+		}
+	}
+}
+
+// A rate that rests on the container's word, and not the data, is left out.
+func TestAClipWhoseRateWasAssumedHasNoRate(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	r.report.Results[2].ClipPlacements[0].ClipRateBasis = align.BasisAssumed
+	p := r.mustPropose()
+	clip := find(t, p, TypePlacement)[1]
+	if _, ok := clip["rate_ppm"]; ok {
+		t.Fatalf("an assumed rate was sent: %v", clip)
+	}
+	// The one inherited from the same recorder's settled clips is measured.
+	r.report.Results[2].ClipPlacements[0].ClipRateBasis = align.BasisSession
+	if clip := find(t, r.mustPropose(), TypePlacement)[1]; clip["rate_ppm"] != 1001.0 {
+		t.Fatalf("%v", clip)
+	}
+}
+
+// A version this code has not been written for is not guessed at.
+func TestAVersionThatIsNeitherOneNorTwoWritesNoClipPlacement(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	r.record.defs[TypePlacement] = strings.Replace(r.record.defs[TypePlacement], `"definition_version": 2`, `"definition_version": 3`, 1)
+	p := r.mustPropose()
+	if n := len(find(t, p, TypePlacement)); n != 1 {
+		t.Fatalf("%d placements", n)
+	}
+	if c := p.Report.ClipPlacements; len(c) != 1 || !strings.Contains(c[0].Status, "version 3, which this producer does not know") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// The report does not say a placement is proposed before its recording is made,
+// or when the recording could not be.
+func TestTheReportDoesNotSayProposedForAClipWhoseContainerCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	r.in.Probe = fakeProbe{err: errors.New("ffprobe stopped")}
+	p, err := r.propose()
+	if !errors.Is(err, ErrIncomplete) {
+		t.Fatal(err)
+	}
+	if c := p.Report.ClipPlacements; len(c) != 1 || !strings.HasPrefix(c[0].Status, "not proposed") {
+		t.Fatalf("%+v", c)
 	}
 }
