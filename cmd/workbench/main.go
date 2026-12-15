@@ -66,6 +66,7 @@ func exitCode(err error) int {
 
 const usage = `usage: workbench <command>
 
+  serve [--config file]    serve the explorer
   version                  print the version
   doctor [--json]          check every dependency: data root, Anam and its token,
                            ffmpeg, ffprobe and blackbox_decode with versions, the cache
@@ -111,6 +112,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
+	}
+	if args[0] == "serve" {
+		return serveCommand(ctx, args[1:], stderr)
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)

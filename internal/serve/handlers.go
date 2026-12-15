@@ -1,0 +1,84 @@
+package serve
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
+)
+
+type handler func(http.ResponseWriter, *http.Request) error
+
+type httpError struct {
+	code int
+	err  error
+}
+
+func (e httpError) Error() string            { return e.err.Error() }
+func (e httpError) Unwrap() error            { return e.err }
+func problem(code int, message string) error { return httpError{code, errors.New(message)} }
+
+func boundary(log *slog.Logger, h handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := h(w, r); err != nil {
+			code := http.StatusInternalServerError
+			var he httpError
+			if errors.As(err, &he) {
+				code = he.code
+			}
+			if code >= 500 {
+				log.Error("HTTP request failed", "path", r.URL.Path, "error", err)
+			}
+			_ = sendJSON(w, r, code, map[string]string{"error": err.Error()})
+		}
+	}
+}
+func sendJSON(w http.ResponseWriter, r *http.Request, code int, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return send(w, r, code, "application/json", b)
+}
+func send(w http.ResponseWriter, r *http.Request, code int, kind string, b []byte) error {
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(code)
+	if r.Method == http.MethodHead {
+		return nil
+	}
+	_, err := w.Write(b)
+	return err
+}
+func staticFile(w http.ResponseWriter, r *http.Request) error {
+	name := strings.TrimPrefix(r.URL.Path, "/static/")
+	if r.URL.Path == "/" {
+		name = "index.html"
+	}
+	b, err := static.Files.ReadFile(name)
+	if err != nil || strings.Contains(name, "/") {
+		return problem(404, "not found")
+	}
+	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css"}[name]
+	if kind == "" {
+		return problem(404, "not found")
+	}
+	return send(w, r, 200, kind, b)
+}
+func newHandler(log *slog.Logger) http.Handler {
+	return boundary(log, func(w http.ResponseWriter, r *http.Request) error {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			return problem(405, "method not allowed")
+		}
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/static/") {
+			return staticFile(w, r)
+		}
+		return problem(404, "not found")
+	})
+}
