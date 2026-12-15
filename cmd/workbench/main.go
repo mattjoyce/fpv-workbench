@@ -40,7 +40,7 @@ func main() {
 // failed in a valid report, belongs to the job commands.
 const (
 	exitUsage      = 2 // usage or config
-	exitDependency = 3 // data root, Anam, a tool, or the heavy slot is not answering
+	exitDependency = 3 // data root, Anam, a tool, the heavy slot or the listen address is not answering, or a run timed out
 )
 
 // exitError carries the exit code for an error the command already explained.
@@ -59,7 +59,7 @@ func exitCode(err error) int {
 		return 0
 	case errors.As(err, &coded):
 		return coded.code
-	case errors.Is(err, serve.ErrTailnet), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
 	}
 	return exitUsage

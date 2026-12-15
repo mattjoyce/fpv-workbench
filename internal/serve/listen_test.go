@@ -36,3 +36,15 @@ func TestTailnetSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestNoTailnetAddressIsErrTailnet(t *testing.T) {
+	t.Parallel()
+	for name, interfaces := range map[string]func() ([]netip.Addr, error){
+		"none":   func() ([]netip.Addr, error) { return nil, nil },
+		"failed": func() ([]netip.Addr, error) { return nil, errors.New("invented") },
+	} {
+		if _, err := resolveListen("tailnet:8810", interfaces); !errors.Is(err, ErrTailnet) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

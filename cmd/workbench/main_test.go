@@ -11,6 +11,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/serve"
 )
 
 func TestRunPrintsVersion(t *testing.T) {
@@ -54,6 +55,9 @@ func TestExitCodes(t *testing.T) {
 		{jobs.ErrWedged, 3},
 		{jobs.ErrDown, 3},
 		{fmt.Errorf("extract: %w", jobs.ErrDown), 3},
+		{fmt.Errorf("serve: %w", serve.ErrTailnet), 3},
+		{fmt.Errorf("serve: %w: address in use", serve.ErrListen), 3},
+		{fmt.Errorf("serve: %w: context deadline exceeded", serve.ErrShutdown), 3},
 	} {
 		if got := exitCode(tc.err); got != tc.want {
 			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)

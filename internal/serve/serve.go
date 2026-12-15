@@ -4,9 +4,11 @@ package serve
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
@@ -14,8 +16,21 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
-// Options supplies the process log.
-type Options struct{ Log *slog.Logger }
+// ErrListen means the explorer could not bind its address or stopped serving.
+var ErrListen = errors.New("cannot serve")
+
+// ErrShutdown means requests were still running when the time to stop ended.
+var ErrShutdown = errors.New("did not stop in time")
+
+// shutdownGrace is how long requests have to finish after the context ends.
+const shutdownGrace = 5 * time.Second
+
+// Options supplies the process log. Addresses lists the machine's interface
+// addresses for a "tailnet" listen address, and is the real list when nil.
+type Options struct {
+	Log       *slog.Logger
+	Addresses func() ([]netip.Addr, error)
+}
 
 // Run listens until ctx ends, then gives HTTP requests five seconds to stop.
 func Run(ctx context.Context, cfg config.Config, opts Options) error {
@@ -23,13 +38,13 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	address, err := resolveListen(cfg.ListenAddress)
+	address, err := resolveListen(cfg.ListenAddress, opts.Addresses)
 	if err != nil {
 		return err
 	}
 	ln, err := net.Listen("tcp", address)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrListen, err)
 	}
 	store, err := jobs.Open(cfg.CacheDir)
 	if err != nil {
@@ -58,28 +73,28 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		defer close(done)
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
-	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler())
+	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler(), shutdownGrace)
 	cancel()
 	<-done
 	return err
 }
-func runHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
+func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Duration) error {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
 	case err := <-done:
-		return err
+		return fmt.Errorf("%w: %w", ErrListen, err)
 	case <-ctx.Done():
 	}
-	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stop, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	err := srv.Shutdown(stop)
-	if err != nil {
-		err = errors.Join(err, srv.Close())
+	var err error
+	if e := srv.Shutdown(stop); e != nil {
+		err = errors.Join(fmt.Errorf("%w: %w", ErrShutdown, e), srv.Close())
 	}
 	if serveErr := <-done; !errors.Is(serveErr, http.ErrServerClosed) {
-		err = errors.Join(err, serveErr)
+		err = errors.Join(err, fmt.Errorf("%w: %w", ErrListen, serveErr))
 	}
 	return err
 }

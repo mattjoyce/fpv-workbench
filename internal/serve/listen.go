@@ -40,7 +40,7 @@ func listenAddress(address string, addresses []netip.Addr) (string, error) {
 	}
 	return "", ErrTailnet
 }
-func resolveListen(address string) (string, error) {
+func resolveListen(address string, interfaces func() ([]netip.Addr, error)) (string, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return "", err
@@ -48,9 +48,19 @@ func resolveListen(address string) (string, error) {
 	if host != "tailnet" {
 		return listenAddress(address, nil)
 	}
-	all, err := net.InterfaceAddrs()
+	if interfaces == nil {
+		interfaces = machineAddresses
+	}
+	ips, err := interfaces()
 	if err != nil {
 		return "", fmt.Errorf("%w: cannot list interface addresses", ErrTailnet)
+	}
+	return listenAddress(address, ips)
+}
+func machineAddresses() ([]netip.Addr, error) {
+	all, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
 	}
 	ips := []netip.Addr{}
 	for _, a := range all {
@@ -58,5 +68,5 @@ func resolveListen(address string) (string, error) {
 			ips = append(ips, p.Addr())
 		}
 	}
-	return listenAddress(address, ips)
+	return ips, nil
 }
