@@ -70,7 +70,7 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 			continue
 		}
 		var f fields
-		if err := json.Unmarshal(e.Payload, &f); err != nil || f.ID == "" {
+		if err := json.Unmarshal(e.Payload, &f); err != nil || !f.hasJoinFields(e.Type) {
 			return nil, fmt.Errorf("%s payload has no usable fields", e.Type)
 		}
 		for _, stamp := range []string{f.At, f.EndedAt, f.Time} {
@@ -80,20 +80,33 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 				}
 			}
 		}
-		if e.Type != typeSite && e.Type != typeFinding && e.Type != typeWeather && f.At == "" {
-			return nil, fmt.Errorf("%s payload has no at", e.Type)
-		}
-		if e.Type == typeWeather && f.Time == "" {
-			return nil, fmt.Errorf("weather payload has no time")
-		}
 		var keys map[string]json.RawMessage
 		if err := json.Unmarshal(e.Payload, &keys); err != nil {
 			return nil, err
+		}
+		if keys == nil {
+			return nil, fmt.Errorf("%s payload is not an object", e.Type)
 		}
 		_, contextPresent := keys["context"]
 		s.facts[e.Type] = append(s.facts[e.Type], fact{raw: slices.Clone(e.Payload), fields: f, contextPresent: contextPresent})
 	}
 	return s, nil
+}
+
+func (f fields) hasJoinFields(typ string) bool {
+	switch typ {
+	case typeWeather:
+		return f.Time != "" && f.SiteID != ""
+	case typeEvent:
+		return f.At != "" && f.FlightID != ""
+	case typeFinding:
+		// An absent about list has no matches, just as an empty list does.
+		return true
+	case typeSite:
+		return f.ID != ""
+	default:
+		return f.ID != "" && f.At != ""
+	}
 }
 func (s *Snapshot) find(typ, id string) (fact, bool) {
 	if s != nil {

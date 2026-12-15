@@ -46,3 +46,36 @@ func TestSnapshotIncludesEndorsed(t *testing.T) {
 		t.Fatal("endorsed not live")
 	}
 }
+
+func TestSnapshotRequiresOnlyJoinFields(t *testing.T) {
+	t.Parallel()
+	for _, e := range []anam.Entry{
+		entry(typeWeather, `{"site_id":"site:test","time":"2026-01-02T09:00:00+11:00"}`),
+		entry(typeEvent, `{"flight_id":"flight:test","at":"2026-01-02T10:00:00+11:00"}`),
+		entry(typeFinding, `{"about":["session:test"]}`),
+	} {
+		t.Run(e.Type, func(t *testing.T) {
+			t.Parallel()
+			s, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{e}}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.facts[e.Type]) != 1 {
+				t.Fatal("lost payload without unused id")
+			}
+		})
+	}
+}
+
+func TestSnapshotRejectsMissingWeatherJoinFields(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{"time":"2026-01-02T09:00:00+11:00"}`,
+		`{"site_id":"site:test"}`,
+		`{"site_id":"site:test","time":"bad"}`,
+	} {
+		if _, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{entry(typeWeather, raw)}}, time.Now()); err == nil {
+			t.Errorf("accepted weather without usable join fields %s", raw)
+		}
+	}
+}

@@ -114,7 +114,6 @@
   ],
   "weather": [
     {
-      "id": "weather:test",
       "site_id": "site:test",
       "time": "2026-01-02T09:00:00+11:00",
       "temperature_c": 20
