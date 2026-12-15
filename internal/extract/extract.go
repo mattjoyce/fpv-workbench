@@ -57,6 +57,14 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 	return KeyFor(DecodeJob, digest, toolVersion)
 }
 
+// TraceKey is the cache key of the traces of a file of the given kind
+// (traces.KindBlackbox, traces.KindRadio or traces.KindVideo), made from the
+// digest of its bytes and, for a blackbox log or a clip, the version of the
+// tool that reads it. Traces.Read builds its key the same way. A reader that
+// holds its own store, as serve does, names an entry by kind with it and not
+// by job.
+func TraceKey(kind, digest, toolVersion string) resolver.Key { return cacheKey(kind, digest, toolVersion) }
+
 func decodeVersion() string { return fmt.Sprintf("4-m%d", blackbox.ModeTableRevision) }
 
 // Statuses of one result.

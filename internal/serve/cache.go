@@ -13,14 +13,14 @@ import (
 )
 
 func telemetryKey(f fact, typ string, tools Tools) (resolver.Key, error) {
-	job := extract.RadioJob
+	kind := traces.KindRadio
 	if typ == typeBlackbox {
-		job = extract.DecodeJob
+		kind = traces.KindBlackbox
 		if tools.Decoder.Version == "" {
 			return resolver.Key{}, errors.New("decoder unavailable")
 		}
 	}
-	k := extract.KeyFor(job, f.File.SHA256, tools.Decoder.Version)
+	k := extract.TraceKey(kind, f.File.SHA256, tools.Decoder.Version)
 	_, err := k.Path()
 	return k, err
 }
