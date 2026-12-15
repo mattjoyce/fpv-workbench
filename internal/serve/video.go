@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
@@ -46,27 +47,8 @@ func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 // cachedVideo reads small manifests and streams an open descriptor. It never
 // hashes an output, reads the share or takes the worker's heavy slot.
 func (s *server) cachedVideo(w http.ResponseWriter, r *http.Request, key resolver.Key) (bool, error) {
-	m, err := s.store.Lookup(key)
-	if cacheMissing(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if m.Result == "failed" {
-		if m.Retryable {
-			return false, nil
-		}
-		return true, errors.New(m.Reason)
-	}
-	if m.OutputSHA256 == "" {
-		return false, nil
-	}
-	f, err := s.store.OpenOutput(key)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+	f, m, err := s.openVideo(key)
+	if f == nil || err != nil {
 		return false, err
 	}
 	defer func() {
@@ -74,15 +56,41 @@ func (s *server) cachedVideo(w http.ResponseWriter, r *http.Request, key resolve
 			s.log.Error("video close failed", "error", err)
 		}
 	}()
-	info, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	if info.Size() != m.OutputBytes {
-		return false, nil
-	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("ETag", `"`+m.OutputSHA256+`"`)
 	http.ServeContent(w, r, "clip.mp4", time.Time{}, f)
 	return true, nil
+}
+
+// openVideo opens a made clip without hashing it. A nil file with a nil error
+// is a miss. A failure that will not change is returned as an error.
+func (s *server) openVideo(key resolver.Key) (*os.File, jobs.Manifest, error) {
+	m, err := s.store.Lookup(key)
+	if cacheMissing(err) {
+		return nil, m, nil
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	if m.Result == "failed" {
+		if m.Retryable {
+			return nil, m, nil
+		}
+		return nil, m, errors.New(m.Reason)
+	}
+	if m.OutputSHA256 == "" {
+		return nil, m, nil
+	}
+	f, err := s.store.OpenOutput(key)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, m, nil
+	}
+	if err != nil {
+		return nil, m, err
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() != m.OutputBytes {
+		return nil, m, errors.Join(err, f.Close())
+	}
+	return f, m, nil
 }

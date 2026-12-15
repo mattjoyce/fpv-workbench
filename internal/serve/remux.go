@@ -32,8 +32,44 @@ func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key r
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.JobTimeout)
 	defer cancel()
+	// The first request for a clip makes it. Others wait for that to end and
+	// then read it, so none of them reaches the queue to find the output made
+	// and hash it all while holding the heavy slot. The making is not tied to
+	// the first client, who may leave while the queue still owns the job.
+	err = s.makes.do(ctx, key, func() error {
+		own, stop := context.WithTimeout(context.WithoutCancel(r.Context()), s.cfg.JobTimeout)
+		defer stop()
+		return s.make(own, f, key, tool)
+	})
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return problem(503, "job worker unavailable")
+	}
+	if err != nil {
+		return err
+	}
+	hit, err := s.cachedVideo(w, r, key)
+	if err != nil {
+		return err
+	}
+	if !hit {
+		return errors.New("remux output unavailable")
+	}
+	return nil
+}
+
+// make asks the queue for a clip until it is made. It reads the cache before
+// each attempt, which costs no heavy slot and no hash, since another process
+// or an earlier attempt may have made it.
+func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) error {
 	job := jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error { return s.remux(ctx, f, tool, out) }}
 	for {
+		made, _, err := s.openVideo(key)
+		if made != nil {
+			return made.Close()
+		}
+		if err != nil {
+			return err
+		}
 		m, err := s.queue.Do(ctx, job, false)
 		if errors.Is(err, jobs.ErrBusy) {
 			timer := time.NewTimer(2 * time.Second)
@@ -53,13 +89,6 @@ func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key r
 		}
 		if m.Result != "ok" {
 			return errors.New(m.Reason)
-		}
-		hit, err := s.cachedVideo(w, r, key)
-		if err != nil {
-			return err
-		}
-		if !hit {
-			return errors.New("remux output unavailable")
 		}
 		return nil
 	}

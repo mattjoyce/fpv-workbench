@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -82,12 +83,21 @@ func newHandler(log *slog.Logger) http.Handler {
 	return (&server{log: log, views: newHolder()}).handler()
 }
 
+// jobQueue is the part of the worker queue the handlers use.
+type jobQueue interface {
+	Do(context.Context, jobs.Job, bool) (jobs.Manifest, error)
+	Down() bool
+}
+
 type server struct {
 	store *jobs.Store
-	queue *jobs.Queue
+	queue jobQueue
 	cfg   config.Config
 	log   *slog.Logger
 	views *holder
+	// makes coalesces cache misses, so a clip that is being made is made and
+	// then read once, not queued again by each request that asks for it.
+	makes flights
 }
 
 func (s *server) handler() http.Handler {
