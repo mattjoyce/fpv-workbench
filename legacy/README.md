@@ -1,6 +1,6 @@
 # Legacy tool references
 
-These are reference copies for the Go ports. The workbench does not build, gate or run them. The live copies stay in fpv until each port passes parity. The radio and blackbox matcher retires at 3.1, the flight event detector at 4.1 and the explorer at 5.2. Other tools retire with their ports.
+These are reference copies for the Go ports. The workbench does not build, gate or run them. The live copies stay in fpv until each port passes parity. The radio and blackbox matcher retires at 3.1 and the flight event detector at 4.1. The explorer was retired at 5.2 and its copies here are deleted; the table keeps where they came from. Other tools retire with their ports.
 
 ## Sources
 

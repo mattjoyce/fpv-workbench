@@ -1,12 +1,14 @@
 # HTTP API version 1
 
 Version 1 is the Python explorer's API as it stood at fpv commit 4df4e28
-(`legacy/explorer/server.py`). `workbench serve` answers it unchanged, and the
+(`explorer/server.py` in fpv's history; the explorer was retired in rung 5.2).
+`workbench serve` answers it unchanged, and the
 embedded page is its one client. The paths carry no version. `/api/v1/...` is
 the same handlers under another name. A change to a route or a shape is a new
 version, in its own rung.
 
-Line numbers are into `legacy/explorer/server.py` unless a file is named.
+Line numbers are into `explorer/server.py` at fpv commit 4df4e28 unless a file
+is named.
 
 ## Conventions
 
@@ -19,7 +21,7 @@ Line numbers are into `legacy/explorer/server.py` unless a file is named.
   from the fact's ISO 8601 text with its offset (54-55). In Go this is
   `float64(t.UnixMicro()) / 1e6`.
 - An error is `{"error": "<text>"}`. The text is for people. The page reads
-  only the status (`legacy/explorer/static/app.js:88`).
+  only the status (`explorer/static/app.js:88` at fpv 4df4e28).
 - Query parameters. The last value of a repeated name wins, and an empty value
   counts as missing (252).
 
