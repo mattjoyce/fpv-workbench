@@ -77,7 +77,8 @@ const usage = `usage: workbench <command>
   cache show [--json]      show the size, entries and failures of the cache
   cache prune              remove cache entries (--all or --older-than), JSON report on stdout
   extract <session>        decode blackbox logs and parse radio logs into the cache
-                           (JSON report on stdout, --retry reruns cached failures)
+                           (JSON report on stdout, --retry reruns cached failures,
+                           --no-video extracts logs only)
   align <session>          place blackbox logs on the radio clock by throttle fit and find
                            the packs (JSON report on stdout; reads the cache extract filled)
   events <session>         find the session's crashes, knocks, pulls, turtles, blocked arms
