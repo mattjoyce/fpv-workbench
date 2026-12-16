@@ -85,8 +85,9 @@ func TestBlackboxSkipsRowsWithMissingOrNonNumericCells(t *testing.T) {
 	if got, want := floats(t, out, "v"), []float64{4.1, 3}; !slices.Equal(got, want) {
 		t.Fatalf("v = %v, want %v", got, want)
 	}
-	// The second bin starts 0.04 s after the first usable row, not the bad one.
-	if got := floats(t, out, "t"); len(got) != 2 || math.Abs(got[1]-got[0]-0.04) > 0.0001 {
+	// The first usable row starts bin zero at the fact's exact start time.
+	wantStart := float64(time.Date(2026, 1, 1, 23, 0, 0, 0, time.UTC).Unix())
+	if got := floats(t, out, "t"); len(got) != 2 || got[0] != wantStart || math.Abs(got[1]-got[0]-0.04) > 0.0001 {
 		t.Fatalf("t = %v", got)
 	}
 }
