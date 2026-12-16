@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -30,10 +31,11 @@ func main() {
 	go func() { <-ctx.Done(); stop() }()
 	err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
-	if err != nil && !errors.Is(err, flag.ErrHelp) {
+	code := exitCode(err)
+	if code != 0 {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
 	}
-	os.Exit(exitCode(err))
+	os.Exit(code)
 }
 
 // Exit codes from the CLI contract in docs/ARCHITECTURE.md. Code 1, some jobs
@@ -61,6 +63,8 @@ func exitCode(err error) int {
 		return coded.code
 	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
+	case errors.Is(err, context.Canceled), errors.Is(err, http.ErrServerClosed):
+		return 0
 	}
 	return exitUsage
 }

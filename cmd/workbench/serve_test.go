@@ -35,6 +35,16 @@ func TestServeExitsThreeWithoutATailnetAddress(t *testing.T) {
 	}
 }
 
+func TestServeCancelledContextExitsZero(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := serveWith(ctx, []string{"--config", serveConfig(t, "127.0.0.1:8810")}, io.Discard, serve.Options{})
+	if code := exitCode(err); err != nil || code != 0 {
+		t.Fatalf("cancelled serve exited %d: %v", code, err)
+	}
+}
+
 func TestServeExitsThreeWhenItCannotListen(t *testing.T) {
 	t.Parallel()
 	taken, err := net.Listen("tcp", "127.0.0.1:0")

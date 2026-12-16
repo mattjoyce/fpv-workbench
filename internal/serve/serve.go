@@ -34,6 +34,9 @@ type Options struct {
 
 // Run listens until ctx ends, then gives HTTP requests five seconds to stop.
 func Run(ctx context.Context, cfg config.Config, opts Options) error {
+	if ctx.Err() != nil {
+		return nil
+	}
 	log := opts.Log
 	if log == nil {
 		log = slog.Default()
@@ -84,6 +87,9 @@ func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Du
 	go func() { done <- srv.Serve(ln) }()
 	select {
 	case err := <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
 		return fmt.Errorf("%w: %w", ErrListen, err)
 	case <-ctx.Done():
 	}

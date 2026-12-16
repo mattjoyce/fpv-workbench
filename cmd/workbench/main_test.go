@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -48,6 +50,10 @@ func TestExitCodes(t *testing.T) {
 		{nil, 0},
 		{flag.ErrHelp, 0},
 		{fmt.Errorf("wrapped: %w", flag.ErrHelp), 0},
+		{context.Canceled, 0},
+		{fmt.Errorf("serve: %w", context.Canceled), 0},
+		{http.ErrServerClosed, 0},
+		{fmt.Errorf("serve: %w", http.ErrServerClosed), 0},
 		{errors.New("usage"), 2},
 		{exitError{3, errors.New("a dependency")}, 3},
 		{wrapped, 3},
@@ -58,6 +64,9 @@ func TestExitCodes(t *testing.T) {
 		{fmt.Errorf("serve: %w", serve.ErrTailnet), 3},
 		{fmt.Errorf("serve: %w: address in use", serve.ErrListen), 3},
 		{fmt.Errorf("serve: %w: context deadline exceeded", serve.ErrShutdown), 3},
+		{errors.Join(serve.ErrListen, http.ErrServerClosed), 3},
+		{errors.Join(serve.ErrShutdown, context.Canceled), 3},
+		{exitError{3, context.Canceled}, 3},
 	} {
 		if got := exitCode(tc.err); got != tc.want {
 			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)
