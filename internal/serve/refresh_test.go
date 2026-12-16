@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
@@ -148,6 +150,63 @@ func TestToolRetriesFailuresUntilSuccess(t *testing.T) {
 			if calls != 3 || cached != recovered {
 				t.Fatalf("successful check was not cached, calls %d, tool %+v", calls, cached)
 			}
+		})
+	}
+}
+
+func TestToolLogsOnlyAvailabilityChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, banner string
+		version      func(context.Context, string) (string, string, error)
+	}{
+		{"decoder", "Blackbox flight log decoder (invented)", blackbox.Version},
+		{"ffmpeg", "ffmpeg version invented", video.Version},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), tc.name)
+			var logs bytes.Buffer
+			r := refresher{log: slog.New(slog.NewTextHandler(&logs, nil))}
+			phrase := tc.name + " unavailable"
+			var state Tool
+			check := func(missing bool, failures, recoveries int) {
+				t.Helper()
+				state = r.tool(context.Background(), path, state, tc.version, phrase)
+				if missing {
+					if state.Problem != phrase || state.Path != "" || state.Version != "" {
+						t.Fatalf("missing tool: %+v", state)
+					}
+				} else if state.Problem != "" || state.Path != path || state.Version == "" {
+					t.Fatalf("available tool: %+v", state)
+				}
+				if got := strings.Count(logs.String(), phrase); got != failures {
+					t.Fatalf("failure logs %d, want %d: %s", got, failures, &logs)
+				}
+				if got := strings.Count(logs.String(), "tool available"); got != recoveries {
+					t.Fatalf("recovery logs %d, want %d: %s", got, recoveries, &logs)
+				}
+			}
+			install := func() {
+				t.Helper()
+				script := "#!/bin/sh\nprintf '%s\\n' '" + tc.banner + "'\n"
+				if err := os.WriteFile(path, []byte(script), 0o700); err != nil { //nolint:gosec,nolintlint // Executable test script in a temporary directory.
+					t.Fatal(err)
+				}
+			}
+			check(true, 1, 0)
+			check(true, 1, 0)
+			install()
+			check(false, 1, 1)
+			check(false, 1, 1)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			check(true, 2, 1)
+			check(true, 2, 1)
+			install()
+			check(false, 2, 2)
+			check(false, 2, 2)
 		})
 	}
 }

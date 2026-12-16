@@ -140,8 +140,13 @@ func (r *refresher) tool(ctx context.Context, name string, old Tool, version fun
 	}
 	path, v, err := version(ctx, name)
 	if err != nil {
-		r.log.Error(phrase, "error", err)
+		if old.Problem == "" {
+			r.log.Error(phrase, "error", err)
+		}
 		return Tool{Problem: phrase, stamp: stamp}
+	}
+	if old.Problem != "" {
+		r.log.Info("tool available", "tool", name)
 	}
 	return Tool{Path: path, Version: v, stamp: stamp}
 }
