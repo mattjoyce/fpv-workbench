@@ -115,11 +115,12 @@ func clockBins(times []int64, ticks int64) ([]int, error) {
 	previous := times[0]
 	for i, t := range times {
 		// Bound allocations to 2^20 seconds (over twelve days) even for a damaged
-		// clock. Compare before subtraction so an int64 overflow cannot wrap.
-		if t < previous || uint64(t)-uint64(times[0]) >= uint64(ticks)*(1<<20) {
+		// clock. A negative elapsed value also catches signed subtraction overflow.
+		elapsed := t - times[0]
+		if t < previous || elapsed < 0 || elapsed/ticks >= 1<<20 {
 			return nil, errors.New("lanes clock decreases or exceeds twelve days")
 		}
-		bins[i] = int((t - times[0]) / ticks)
+		bins[i] = int(elapsed / ticks)
 		previous = t
 	}
 	return bins, nil

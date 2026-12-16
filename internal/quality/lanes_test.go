@@ -2,6 +2,7 @@ package quality
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 
@@ -62,6 +63,7 @@ func TestEmptyAndInvalidLogs(t *testing.T) {
 		{"absent column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}}, false},
 		{"unknown kind", "video", nil, true},
 		{"decreasing clock", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{10, 0}}}, true},
+		{"overflow", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{-1, math.MaxInt64}}}, true},
 		{"huge gap", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0, 1 << 62}}}, true},
 		{"short column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}, {Name: "rqly"}}, true},
 	} {

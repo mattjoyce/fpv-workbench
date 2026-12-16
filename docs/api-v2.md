@@ -61,4 +61,4 @@ nonmatching validator returns 200. HEAD has the same headers without a body.
 | 500 | No snapshot, invalid cached clock or trace, or a cache I/O failure |
 
 Repeated query parameters use the last value. Errors are `{"error":"text"}`.
-Failures are returned to the HTTP boundary for one log entry there.
+Unexpected failures are logged once at the HTTP boundary.
