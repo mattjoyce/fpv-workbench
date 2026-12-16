@@ -77,6 +77,16 @@ func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) 
 		job.Release = func() { close(released) }
 		m, err := s.queue.Do(ctx, job, false)
 		<-released
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			made, _, openErr := s.openVideo(key)
+			if made != nil {
+				return made.Close()
+			}
+			if openErr != nil {
+				return openErr
+			}
+			return problem(503, "job worker unavailable")
+		}
 		if errors.Is(err, jobs.ErrBusy) {
 			timer := time.NewTimer(2 * time.Second)
 			select {
@@ -87,7 +97,7 @@ func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) 
 				continue
 			}
 		}
-		if errors.Is(err, jobs.ErrWedged) || errors.Is(err, jobs.ErrDown) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, jobs.ErrWedged) || errors.Is(err, jobs.ErrDown) {
 			return problem(503, "job worker unavailable")
 		}
 		if err != nil {
