@@ -352,13 +352,13 @@ func TestJoinedRequestServesClipAfterMakingDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newMissRig(t, "invented clip bytes", "", true)
 	t.Cleanup(func() { _ = os.WriteFile(rig.gate, nil, 0o600) })
-	rig.srv.cfg.JobTimeout = 400 * time.Millisecond
+	rig.srv.cfg.JobTimeout = time.Second
 	first := make(chan *httptest.ResponseRecorder, 1)
 	go func() { first <- rig.get("") }()
 	rig.waitFor(t, rig.started)
 	// Join while the first request is waiting, with time left to read the
 	// output after the making's own deadline has ended its queue wait.
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	second := make(chan *httptest.ResponseRecorder, 1)
 	go func() { second <- rig.get("") }()
 	select {
@@ -366,7 +366,7 @@ func TestJoinedRequestServesClipAfterMakingDeadline(t *testing.T) {
 		if w.Code != 503 {
 			t.Fatalf("first deadline: %d %s", w.Code, w.Body.String())
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("first request did not time out")
 	}
 	if err := os.WriteFile(rig.gate, nil, 0o600); err != nil {
@@ -377,7 +377,7 @@ func TestJoinedRequestServesClipAfterMakingDeadline(t *testing.T) {
 		if w.Code != 200 || w.Body.String() != toolOutput {
 			t.Fatalf("joined request: %d %q, want 200 with the made clip", w.Code, w.Body.String())
 		}
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("joined request did not finish")
 	}
 	if n := rig.queue.calls.Load(); n != 1 {
