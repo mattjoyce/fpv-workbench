@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -298,6 +299,9 @@ func (c *Config) set(key, value string) error {
 	case "cache_dir":
 		c.CacheDir = value
 	case "listen_address":
+		if err := validListen(value); err != nil {
+			return fmt.Errorf("listen_address: %w", err)
+		}
 		c.ListenAddress = value
 	case "blackbox_decode":
 		c.BlackboxDecode = value
@@ -385,4 +389,20 @@ func options(flags map[string]string) yamlconfig.ResolveOptions {
 		}
 	}
 	return opts
+}
+
+// validListen checks the address has a host, or "tailnet", and a port, so
+// config check refuses what serve could not listen on.
+func validListen(value string) error {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return errors.New(`must be host:port, such as "tailnet:8810"`)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return errors.New("port must be a number from 1 to 65535")
+	}
+	if host == "" {
+		return errors.New(`needs a host, or "tailnet" for the machine's tailnet address`)
+	}
+	return nil
 }
