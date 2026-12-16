@@ -97,6 +97,9 @@ func (r *refresher) refresh(ctx context.Context) {
 		all, err = r.reader.Facets(readCtx, facetTypes...)
 		if err == nil {
 			next.Snap, err = buildSnapshot(all, time.Now())
+			if err == nil && len(next.Snap.skipped) > 0 {
+				r.log.Warn("Anam facts skipped", "skipped_facts", next.Snap.skipped)
+			}
 		}
 	}
 	now := time.Now()
@@ -146,9 +149,11 @@ func (h *holder) status() map[string]any {
 	v := h.value.Load()
 	var w any
 	var age any
+	skipped := map[string]int{}
 	if v.Snap != nil {
 		w = v.Snap.W
+		skipped = v.Snap.skipped
 		age = time.Since(v.CheckedAt).Seconds()
 	}
-	return map[string]any{"w": w, "age_s": age, "checked_at": v.CheckedAt, "anam": v.Anam, "tools": v.Tools}
+	return map[string]any{"w": w, "age_s": age, "checked_at": v.CheckedAt, "anam": v.Anam, "tools": v.Tools, "skipped_facts": skipped}
 }

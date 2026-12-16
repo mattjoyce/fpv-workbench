@@ -11,7 +11,7 @@ import (
 func entry(typ, raw string) anam.Entry {
 	return anam.Entry{Type: typ, Status: "admitted", Payload: json.RawMessage(raw)}
 }
-func TestSnapshotOwnsPayloadsAndRejectsPoison(t *testing.T) {
+func TestSnapshotOwnsPayloadsAndSkipsUnusableFacts(t *testing.T) {
 	t.Parallel()
 	e := entry(typeSession, `{"id":"session:test","at":"2026-01-02T10:00:00+11:00","note":{"x":1}}`)
 	s, err := buildSnapshot(anam.Facets{W: 9, Entries: []anam.Entry{e}}, time.Now())
@@ -28,9 +28,9 @@ func TestSnapshotOwnsPayloadsAndRejectsPoison(t *testing.T) {
 	if f.object()["note"].(map[string]any)["x"] != float64(1) {
 		t.Fatal("object aliases snapshot")
 	}
-	for _, raw := range []string{`null`, `[]`, `{}`, `{"id":"x","at":"bad"}`, `{"id":3}`, `{"id":"x","arms":[1]}`} {
-		if _, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{entry(typeSession, raw)}}, time.Now()); err == nil {
-			t.Errorf("accepted %s", raw)
+	for _, raw := range []string{`null`, `[]`, `{}`, `{"id":3}`, `{"id":"x","arms":[1]}`} {
+		if got, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{entry(typeSession, raw)}}, time.Now()); err != nil || len(got.facts[typeSession]) != 0 || got.skipped[typeSession] != 1 {
+			t.Errorf("skip %s: %+v, %v", raw, got, err)
 		}
 	}
 }
@@ -67,15 +67,26 @@ func TestSnapshotRequiresOnlyJoinFields(t *testing.T) {
 	}
 }
 
-func TestSnapshotRejectsMissingWeatherJoinFields(t *testing.T) {
+func TestSnapshotSkipsMissingWeatherJoinFields(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		`{"time":"2026-01-02T09:00:00+11:00"}`,
 		`{"site_id":"site:test"}`,
-		`{"site_id":"site:test","time":"bad"}`,
 	} {
-		if _, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{entry(typeWeather, raw)}}, time.Now()); err == nil {
-			t.Errorf("accepted weather without usable join fields %s", raw)
+		if got, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{entry(typeWeather, raw)}}, time.Now()); err != nil || got.skipped[typeWeather] != 1 || len(got.facts[typeWeather]) != 0 {
+			t.Errorf("skip weather %s: %+v, %v", raw, got, err)
+		}
+	}
+}
+
+func TestSnapshotRejectsInvalidTime(t *testing.T) {
+	t.Parallel()
+	for _, e := range []anam.Entry{
+		entry(typeSession, `{"id":"x","at":"bad"}`),
+		entry(typeWeather, `{"site_id":"site:test","time":"bad"}`),
+	} {
+		if _, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{e}}, time.Now()); err == nil {
+			t.Errorf("accepted %s", e.Payload)
 		}
 	}
 }

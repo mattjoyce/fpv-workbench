@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +24,7 @@ import (
 func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 	t.Parallel()
 	var down, poison atomic.Bool
+	var logs bytes.Buffer
 	var watermark atomic.Uint64
 	watermark.Store(9)
 	var reads atomic.Int32
@@ -38,6 +42,14 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 		}
 		reads.Add(1)
 		entries := []anam.Entry{}
+		if watermark.Load() == 10 && !poison.Load() {
+			switch r.URL.Query().Get("type") {
+			case typeWeather:
+				entries = append(entries, entry(typeWeather, `{"time":"2026-01-02T09:00:00+11:00"}`))
+			case typeEvent:
+				entries = append(entries, entry(typeEvent, `{"at":"2026-01-02T10:00:00+11:00"}`), entry(typeEvent, `[]`))
+			}
+		}
 		if r.URL.Query().Get("type") == typeSession {
 			raw := `{"id":"session:test","at":"2026-01-02T10:00:00+11:00"}`
 			if poison.Load() {
@@ -58,7 +70,7 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 	}
 	defer client.Close()
 	h := newHolder()
-	r := refresher{views: h, reader: anam.NewReader(client), client: client, cfg: config.Config{BlackboxDecode: "absent-decoder", FFmpeg: "absent-ffmpeg"}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r := refresher{views: h, reader: anam.NewReader(client), client: client, cfg: config.Config{BlackboxDecode: "absent-decoder", FFmpeg: "absent-ffmpeg"}, log: slog.New(slog.NewTextHandler(&logs, nil))}
 	r.refresh(context.Background())
 	first := h.value.Load()
 	if first.Snap == nil || first.Snap.W != 9 || !first.Anam.Answering {
@@ -87,9 +99,18 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 		t.Fatal("poison replaced snapshot")
 	}
 	poison.Store(false)
+	logs.Reset()
 	r.refresh(context.Background())
 	if v := h.value.Load(); v.Snap.W != 10 || !v.Anam.Answering {
 		t.Fatalf("recovery %+v", v)
+	}
+	if got := strings.Count(logs.String(), "Anam facts skipped"); got != 1 {
+		t.Fatalf("skip summaries %d: %s", got, &logs)
+	}
+	checkSkippedStatus(t, h, map[string]int{typeWeather: 1, typeEvent: 2})
+	r.refresh(context.Background())
+	if got := strings.Count(logs.String(), "Anam facts skipped"); got != 1 {
+		t.Fatalf("unchanged snapshot logged skips again: %s", &logs)
 	}
 }
 
@@ -140,4 +161,55 @@ func localServer(t *testing.T, h http.Handler) *httptest.Server {
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h}}
 	srv.Start()
 	return srv
+}
+
+func checkSkippedStatus(t *testing.T, h *holder, want map[string]int) {
+	t.Helper()
+	srv := server{views: h, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, path := range []string{"/api/status", "/api/v1/status"} {
+		w := httptest.NewRecorder()
+		srv.handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		var got struct {
+			Skipped map[string]int `json:"skipped_facts"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 200 || !reflect.DeepEqual(got.Skipped, want) {
+			t.Fatalf("status %d %s, want %v", w.Code, w.Body.String(), want)
+		}
+	}
+}
+
+func TestSkippedFactsBelongToPublishedSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newHolder()
+	checkSkippedStatus(t, h, map[string]int{})
+	all := anam.Facets{W: 12, Entries: []anam.Entry{
+		entry(typeSession, `{"id":"good","at":"2026-01-02T10:00:00+11:00"}`),
+		entry(typeEvent, `{"at":"2026-01-02T10:00:00+11:00"}`),
+		entry(typeWeather, `{"time":"2026-01-02T10:00:00+11:00"}`),
+	}}
+	want := map[string]int{typeEvent: 1, typeWeather: 1}
+	for _, typ := range facetTypes {
+		for _, raw := range []string{`null`, `[]`, `42`, `"text"`} {
+			all.Entries = append(all.Entries, entry(typ, raw))
+			want[typ]++
+		}
+	}
+	dead := entry(typeEvent, `null`)
+	dead.Status = "retracted"
+	all.Entries = append(all.Entries, dead)
+	snap, err := buildSnapshot(all, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.facts[typeSession]) != 1 || len(snap.facts[typeEvent]) != 0 {
+		t.Fatalf("facts: %v", snap.facts)
+	}
+	h.value.Store(&View{Snap: snap})
+	checkSkippedStatus(t, h, want)
+	clean := snapshotOf(t, map[string][]string{})
+	h.value.Store(&View{Snap: clean})
+	checkSkippedStatus(t, h, map[string]int{})
 }

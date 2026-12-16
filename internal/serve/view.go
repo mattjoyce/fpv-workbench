@@ -26,9 +26,10 @@ var facetTypes = []string{typeSession, typeSite, typeFlight, typeEvent, typeReco
 // Snapshot keeps raw payloads and join fields from one complete Anam read.
 // Its contents are private and are never edited after construction.
 type Snapshot struct {
-	W      uint64
-	ReadAt time.Time
-	facts  map[string][]fact
+	W       uint64
+	ReadAt  time.Time
+	facts   map[string][]fact
+	skipped map[string]int
 }
 type fact struct {
 	contextPresent bool
@@ -61,7 +62,7 @@ type fields struct {
 }
 
 func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
-	s := &Snapshot{W: all.W, ReadAt: now, facts: make(map[string][]fact)}
+	s := &Snapshot{W: all.W, ReadAt: now, facts: make(map[string][]fact), skipped: make(map[string]int)}
 	for _, e := range all.Entries {
 		if !slices.Contains(facetTypes, e.Type) {
 			return nil, fmt.Errorf("unexpected facet type")
@@ -69,9 +70,15 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 		if !e.Live() {
 			continue
 		}
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(e.Payload, &keys); err != nil || keys == nil {
+			s.skipped[e.Type]++
+			continue
+		}
 		var f fields
 		if err := json.Unmarshal(e.Payload, &f); err != nil || !f.hasJoinFields(e.Type) {
-			return nil, fmt.Errorf("%s payload has no usable fields", e.Type)
+			s.skipped[e.Type]++
+			continue
 		}
 		for _, stamp := range []string{f.At, f.EndedAt, f.Time} {
 			if stamp != "" {
@@ -79,13 +86,6 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 					return nil, fmt.Errorf("%s payload has an unusable time", e.Type)
 				}
 			}
-		}
-		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(e.Payload, &keys); err != nil {
-			return nil, err
-		}
-		if keys == nil {
-			return nil, fmt.Errorf("%s payload is not an object", e.Type)
 		}
 		_, contextPresent := keys["context"]
 		s.facts[e.Type] = append(s.facts[e.Type], fact{raw: slices.Clone(e.Payload), fields: f, contextPresent: contextPresent})
