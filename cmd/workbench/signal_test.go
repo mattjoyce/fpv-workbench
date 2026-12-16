@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +31,69 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func TestServeSignalsExitZero(t *testing.T) {
+	t.Parallel()
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+			probe, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Skipf("loopback unavailable: %v", err)
+			}
+			address := probe.Addr().String()
+			if err := probe.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dir, cache := t.TempDir(), filepath.Join(t.TempDir(), "cache") // the cache must stay out of data_root
+			cfg := filepath.Join(dir, "config.yaml")
+			writeFixture(t, cfg, fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: http://127.0.0.1:1\ntoken_file: %s\nlisten_address: %s\nblackbox_decode: absent-decoder\nffmpeg: absent-ffmpeg\n", dir, cache, filepath.Join(dir, "absent.token"), address))
+			cmd := exec.Command(os.Args[0])
+			cmd.Env = append(os.Environ(), "WORKBENCH_AS_MAIN=serve --config "+cfg)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			stopped := make(chan struct{})
+			var exitErr error
+			go func() { exitErr = cmd.Wait(); close(stopped) }()
+			t.Cleanup(func() { _ = cmd.Process.Kill(); <-stopped })
+			client := &http.Client{Timeout: 200 * time.Millisecond, Transport: &http.Transport{Proxy: nil}}
+			defer client.CloseIdleConnections()
+			ready := false
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				response, err := client.Get("http://" + address + "/api/status")
+				if err == nil {
+					_ = response.Body.Close()
+					if response.StatusCode == http.StatusOK {
+						ready = true
+						break
+					}
+				}
+				select {
+				case <-stopped:
+					t.Fatalf("serve stopped before readiness: %v\n%s", exitErr, &stderr)
+				default:
+				}
+			}
+			if !ready {
+				t.Fatal("serve never became ready")
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-stopped:
+				if exitErr != nil {
+					t.Fatalf("normal serve stop: %v\n%s", exitErr, &stderr)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("serve did not stop after signal")
+			}
+		})
+	}
 }
 
 // A signal stops the workbench and the tool it started, and leaves nothing that

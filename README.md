@@ -68,3 +68,87 @@ Use the patched Go toolchain named in `go.mod`, or a newer patched release. Clon
 ## Licence
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+## Serve the explorer
+
+`workbench serve --config path/to/config.yaml` embeds today's explorer page.
+The [version 1 contract](docs/api-v1.md) documents its routes and known limits.
+The bare `/api/` paths and `/api/v1/` aliases use the same handlers. `/api/status`
+reports W, seconds since Anam last confirmed it, Anam's state, tool availability
+and whether the heavy worker is down. The unchanged page shows W only. Its age
+and outage display wait for the page change after parity.
+
+The default address is `tailnet:8810`. Serve requires one IPv4 address in the
+Tailscale CGNAT range and exits 3 if none or several are found. It never falls
+back to all interfaces. The example config uses a loopback address for local
+development. Keep the old origin when replacing Python so pasted links resolve.
+
+`anam_refresh` defaults to `20s`. Each interval probes Anam's W and reads every
+live facet only when W changes. Admitted and endorsed facts are shown. A failed
+refresh keeps the last complete snapshot. Without a first snapshot, data routes
+report an error while the page and status route stay available. Anam's error
+text never becomes the public status phrase.
+
+Run `workbench extract <session>` first for telemetry. A telemetry request never
+starts a decode. The 12-06 radio files outside the session's evidence folder are
+not extracted, so that session's seven radio charts differ from Python until
+ingest supplies those files. Serve reads evidence and Anam and writes only its
+local cache.
+
+A clip's first GET or HEAD copies and verifies the source, then remuxes it through
+the one heavy worker. ffmpeg copies video and makes AAC audio. A busy slot is
+retried every two seconds, bounded by `job_timeout`. The first open can take
+minutes. Cached MP4 reads and byte ranges take no slot, hash no output and read
+no share. Cached reads keep working when the worker is down. Restart serve by
+hand after its worker restart budget is exhausted.
+
+An ffmpeg failure on the input stays cached until its content or tool key
+changes. Serve has no retry flag. Environment failures remain retryable through
+the job queue. Each clip can add about 400 MB to local disk. Check `workbench
+doctor` before warming clips and use `workbench cache prune` as needed. Pruning
+uses entry age, not the last time a clip was played.
+
+The page treats clip time as rate 1 and can drift by about 0.3 s on a five minute
+NTSC clip. This version keeps Python's behaviour. It does not read
+`analysis.placement`. A later reader must enforce known versions and fields.
+
+### Run on the ThinkPad
+
+Build and install the binary at `~/.local/bin/workbench`, place the machine
+config at `~/.config/fpv-workbench/config.yaml`, and install
+[the user unit](deploy/systemd/fpv-workbench-serve.service) at
+`~/.config/systemd/user/fpv-workbench-serve.service`. Give tool paths in the config
+if the unit's PATH does not contain ffmpeg or blackbox_decode.
+
+```sh
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now fpv-workbench-serve
+journalctl --user -u fpv-workbench-serve
+```
+
+Linger brings serve back after reboot without a login. A user unit cannot be
+ordered after tailscaled. The unit retries every five seconds if tailnet binding
+or the data root is unavailable. Confirm the paths and systemd support on the
+machine before installation. Shutdown gives HTTP five seconds, then stops the
+queue and its tool process group, then closes the cache.
+
+### Verify parity
+
+CI uses an invented record in `internal/serve/testdata/v1`. Regenerate the Python
+goldens with `bun scripts/serve-oracle.ts`. It creates its own scratch tree and
+HOME under the ignored cache directory and uses only a dummy token. A sandbox
+that refuses loopback can use `--offline` to call the same Python functions
+without HTTP. Neither mode reads a real token or any flight evidence.
+
+The live parity test skips unless `FPV_WORKBENCH_PARITY_ORACLE` names the isolated
+Python oracle URL and `FPV_WORKBENCH_CONFIG` names a reachable machine config.
+Prepare the oracle with a fresh telemetry cache and run extract for 12-12,
+12-11 and 12-06 first. The live test only reads cached Python video. It refuses
+to trigger an uncached Python remux. Run it only on the coordinator's data
+machine, with the other media workers idle. The card keeps the browser checklist
+and full gate open until the coordinator records them.
+
+For live MP4 checks, also set `FPV_WORKBENCH_PARITY_ORACLE_CACHE` to the isolated
+oracle's prepared `work/explorer-cache` directory. Video parity compares stream
+metadata, decoded frame counts and duration exactly.

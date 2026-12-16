@@ -16,6 +16,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/serve"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -29,17 +30,18 @@ func main() {
 	go func() { <-ctx.Done(); stop() }()
 	err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
-	if err != nil && !errors.Is(err, flag.ErrHelp) {
+	code := exitCode(err)
+	if code != 0 {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
 	}
-	os.Exit(exitCode(err))
+	os.Exit(code)
 }
 
 // Exit codes from the CLI contract in docs/ARCHITECTURE.md. Code 1, some jobs
 // failed in a valid report, belongs to the job commands.
 const (
 	exitUsage      = 2 // usage or config
-	exitDependency = 3 // data root, Anam, a tool, or the heavy slot is not answering
+	exitDependency = 3 // data root, Anam, a tool, the heavy slot or the listen address is not answering, or a run timed out
 )
 
 // exitError carries the exit code for an error the command already explained.
@@ -58,7 +60,7 @@ func exitCode(err error) int {
 		return 0
 	case errors.As(err, &coded):
 		return coded.code
-	case errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
 	}
 	return exitUsage
@@ -66,6 +68,7 @@ func exitCode(err error) int {
 
 const usage = `usage: workbench <command>
 
+  serve [--config file]    serve the explorer
   version                  print the version
   doctor [--json]          check every dependency: data root, Anam and its token,
                            ffmpeg, ffprobe and blackbox_decode with versions, the cache
@@ -75,7 +78,8 @@ const usage = `usage: workbench <command>
   cache show [--json]      show the size, entries and failures of the cache
   cache prune              remove cache entries (--all or --older-than), JSON report on stdout
   extract <session>        decode blackbox logs and parse radio logs into the cache
-                           (JSON report on stdout, --retry reruns cached failures)
+                           (JSON report on stdout, --retry reruns cached failures,
+                           --no-video extracts logs only)
   align <session>          place blackbox logs on the radio clock by throttle fit and find
                            the packs (JSON report on stdout; reads the cache extract filled)
   events <session>         find the session's crashes, knocks, pulls, turtles, blocked arms
@@ -111,6 +115,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
 		return configCheck(args[2:], stdout, stderr)
+	}
+	if args[0] == "serve" {
+		return serveCommand(ctx, args[1:], stderr)
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)

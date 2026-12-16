@@ -27,4 +27,14 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Test the clip code against real ffmpeg
-        run: go test -race -count=1 ./internal/video ./internal/align ./internal/extract
+        run: go test -race -count=1 ./internal/video ./internal/align ./internal/extract ./internal/serve
+
+  page-lint:
+    name: page lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: biomejs/setup-biome@v2
+        with:
+          version: "2.3.11"
+      - run: biome lint --error-on-warnings internal/serve/static

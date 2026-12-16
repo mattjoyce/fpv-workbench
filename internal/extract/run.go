@@ -170,12 +170,5 @@ func parseRadio(rel string, st *staged, out *os.File) error {
 // workDir makes an empty scratch directory on the cache's disk. The job holds
 // the heavy slot, so any directory left in tmp by a killed run is garbage.
 func (e *extractor) workDir() (string, error) {
-	tmp := filepath.Join(e.cfg.CacheDir, "tmp")
-	if err := os.RemoveAll(tmp); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return "", err
-	}
-	return os.MkdirTemp(tmp, "decode-")
+	return jobs.Scratch(e.cfg.CacheDir)
 }

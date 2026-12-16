@@ -12,8 +12,12 @@ token_file: ~/.config/secrets/anam_fpv/reader.token
 # A relative path here is relative to this file; ~/ is your home directory.
 cache_dir: ~/.cache/fpv-workbench
 
-# Host and port for the explorer.
+# Host and port for the explorer. Omit for tailnet:8810.
+# tailnet selects this machine's one tailnet IPv4 address.
 listen_address: 127.0.0.1:8810
+
+# Probe Anam at this interval and read the record when W changes.
+anam_refresh: 20s
 
 # Maximum runtime per job and worker restart budget.
 job_timeout: 10m

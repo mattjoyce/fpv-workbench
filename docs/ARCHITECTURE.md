@@ -92,6 +92,35 @@ Every alignment produces a placement: the file, its start on the radio clock, th
 | Cache disk full | the write fails | nothing partial (rename on success), job `failed`, `doctor` shows space, `workbench cache` prunes | the caller |
 | `serve` itself crashes | systemd | restarted from nothing; all its state is rebuildable | a systemd user unit on the ThinkPad (rung 5.1) |
 
+## Serve and its refresh policy
+
+Serve holds one immutable view in an atomic pointer. The view carries a snapshot
+at one W, the last confirmation time, Anam's answering state and the tool
+versions used for cache keys. Each handler loads the pointer once. A bundle
+decodes fresh objects from raw payloads and never edits the snapshot. The reader
+asks for the nine types the Python explorer uses, including sites and weather.
+It does not read analysis.placement.
+
+The named policy is anam_refresh, default 20s. At start and each interval it
+probes /v1/status. An unchanged W confirms the held snapshot. A changed W reads
+every live facet at one pinned W under a 30 second deadline. A failure keeps
+the old snapshot and the first failure time. /api/status reports the age since
+confirmation, Anam's state, tool availability and the worker state. Tool versions
+are probed at start and when a binary's size or modification time changes.
+
+Telemetry reads verified cache traces with extract's keys and starts no job.
+It adds placement times from the request's snapshot. Cached video reads only
+small manifests and an open output descriptor. It checks size, adds the output
+digest as an ETag and serves standard byte ranges without a hash or heavy slot.
+A miss copies and verifies the clip on local disk, then runs the remux through
+the supervised queue. A busy slot is retried every two seconds up to job_timeout.
+
+The default bind is tailnet:8810 and requires one tailnet IPv4 address. There
+is no fallback. The systemd user unit retries after five seconds, with linger
+required for reboot without a login. Shutdown allows five seconds for HTTP,
+then closes the queue and the store. The unchanged page still shows only W.
+Its age and outage display wait for the agreed page change after parity.
+
 ## Contracts
 
 Each is a message between two parts that change at different times, so each carries a version and has one owner.
@@ -104,7 +133,7 @@ Each is a message between two parts that change at different times, so each carr
 | Cache entries | one workbench version and the next | workbench | path `<cache>/v<n>/<job>/...`; a manifest per entry (source sha256, job version, tool versions, result) |
 | Trace files | `extract` and the commands that read its output (`align`, `serve`) | workbench | `schema` field in the file header, `workbench.traces/1` |
 | Placements | `align` and the commands that read them (`propose`, `explain`, `serve`) | workbench | `schema` field in each placement, `workbench.placement/3`; the report that carries them is `workbench.align/1` |
-| HTTP API | `serve` and the page | workbench | `/api/v<n>`; version 1 is today's Python routes and shapes (rung 5.1) |
+| HTTP API | `serve` and the page | workbench | [Version 1](api-v1.md) keeps the bare Python routes, with `/api/v1/` aliases |
 | Links in the URL hash | the page and every note a link was pasted into | workbench | none; old forms keep resolving |
 
 **The CLI report.** Stdout is one JSON document; logs go to stderr. It names the schema, the session and the workbench version, and lists one result per job (`ok`, `failed` or `skipped`, with a reason and whether a retry could help). The exit code is 0 when every job is ok, 1 when some jobs failed and the report is still valid, 2 for usage or a config that will not load, and 3 when a dependency is not answering (data root, Anam, a tool), including a config whose file or data root did not answer or whose cache could not be proved to lie outside the data root. A run with both failed and skipped jobs exits 3, since the dependency has to be fixed first.
