@@ -87,7 +87,25 @@ function showRefs(text) { const el = $("refs"); el.hidden = false; el.querySelec
 // ------------------------------------------------------------------ load
 async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: ${r.status}`); return r.json(); }
 
+// Anam's W and how old it is, from /api/status every 10 s (card 5.1).
+let ST = null;
+const ago = (s) => (s < 120 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
+const clock = (iso) => new Date(iso).toLocaleTimeString("en-AU", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+function showW() {
+  if (!B) return;
+  let text = `Anam W ${B.w}`;
+  if (ST?.down) text = `workbench not answering, showing W ${B.w}`;
+  else if (ST && !ST.anam.answering) text = `Anam not answering since ${clock(ST.anam.since)}, showing W ${B.w}`;
+  else if (ST && ST.w != null) text += `, checked ${ago(ST.age_s)} ago${ST.w !== B.w ? `, W ${ST.w} is newer: reload` : ""}`;
+  $("w").textContent = text;
+}
+async function pollStatus() {
+  try { ST = await getJSON("/api/status"); } catch { ST = { down: true }; }
+  showW();
+}
+
 async function init() {
+  pollStatus(); setInterval(pollStatus, 10000);
   const { sessions } = await getJSON("/api/sessions");
   const sel = $("session");
   for (const s of sessions) {
@@ -108,7 +126,7 @@ async function openSession(sid, tParam) {
   B = await getJSON(`/api/session?id=${encodeURIComponent(sid)}`);
   B.recordings.sort((a, b) => a.start - b.start);
   B.events.forEach((e) => (e.label = evLabel(e)));
-  $("w").textContent = `Anam W ${B.w}`;
+  showW();
   pack = null; rec = null; video.removeAttribute("src"); video.load();
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.recordings[0]?.start ?? Date.parse(B.session.at) / 1000));

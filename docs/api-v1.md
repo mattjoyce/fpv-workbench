@@ -206,4 +206,5 @@ that is not RFC 3339, or with payloads that are not JSON objects are skipped. On
 the object is empty before the first snapshot and when no facts were skipped.
 Counts belong to the snapshot's W and survive a failed refresh with that snapshot.
 One summary is logged when a refresh builds a snapshot with skipped facts.
-The version 1 page does not call this route.
+The page calls this route every 10 seconds and shows W, how long ago it was
+checked, and when Anam or the workbench is not answering.

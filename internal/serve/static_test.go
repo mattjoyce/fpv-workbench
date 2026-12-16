@@ -11,11 +11,13 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
 )
 
-func TestPageIsUnchanged(t *testing.T) {
+// TestPageIsPinned catches an unplanned change to the embedded page. app.js
+// differs from today's page only by the W and Anam status line (card 5.1).
+func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css":    "32ba30b7f41cf16ca786c9b3996dd963b2e9dd7b0c56ac5cee3e97f47561b994",
-		"app.js":     "7d8c27941d89a27d4978e3c50705403ec4184ccb2269547d0ee18704bfe3de9e",
+		"app.js":     "ee7da317a004f23e060d4c501e9fc01b392c572d9a000877ca2a20b3d1c5c4f9",
 		"index.html": "282841638497f2a6a851f952df5a0fcd193088ea6a1a1eac27e684bf9aea7a92"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {

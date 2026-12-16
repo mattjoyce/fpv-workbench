@@ -121,7 +121,11 @@ func TestLiveParity(t *testing.T) {
 	for _, path := range []string{"/", "/static/app.js", "/static/app.css"} {
 		ac, ab, ah := fetch(ours.URL, path)
 		bc, bb, bh := fetch(oracle, path)
-		if ac != bc || !bytes.Equal(ab, bb) || ah.Get("Content-Type") != bh.Get("Content-Type") {
+		// app.js adds the W and Anam status line the card asks for, so only
+		// its status and type are compared. Byte parity of the unchanged
+		// page was shown at fe7aa65.
+		sameBytes := path == "/static/app.js" || bytes.Equal(ab, bb)
+		if ac != bc || !sameBytes || ah.Get("Content-Type") != bh.Get("Content-Type") {
 			t.Errorf("page differs at %s", path)
 		}
 	}
