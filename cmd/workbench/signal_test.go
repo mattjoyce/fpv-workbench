@@ -46,9 +46,9 @@ func TestServeSignalsExitZero(t *testing.T) {
 			if err := probe.Close(); err != nil {
 				t.Fatal(err)
 			}
-			dir := t.TempDir()
+			dir, cache := t.TempDir(), filepath.Join(t.TempDir(), "cache") // the cache must stay out of data_root
 			cfg := filepath.Join(dir, "config.yaml")
-			writeFixture(t, cfg, fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: http://127.0.0.1:1\ntoken_file: %s\nlisten_address: %s\nblackbox_decode: absent-decoder\nffmpeg: absent-ffmpeg\n", dir, filepath.Join(dir, "cache"), filepath.Join(dir, "absent.token"), address))
+			writeFixture(t, cfg, fmt.Sprintf("data_root: %s\ncache_dir: %s\nanam_url: http://127.0.0.1:1\ntoken_file: %s\nlisten_address: %s\nblackbox_decode: absent-decoder\nffmpeg: absent-ffmpeg\n", dir, cache, filepath.Join(dir, "absent.token"), address))
 			cmd := exec.Command(os.Args[0])
 			cmd.Env = append(os.Environ(), "WORKBENCH_AS_MAIN=serve --config "+cfg)
 			var stderr bytes.Buffer
