@@ -11,14 +11,15 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
 )
 
-// TestPageIsPinned catches an unplanned change to the embedded page. app.js
-// differs from today's page only by the W and Anam status line (card 5.1).
+// TestPageIsPinned catches an unplanned change to the embedded page. Rung 6.1
+// adds cache-only heat strips alongside the version 1 explorer.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "32ba30b7f41cf16ca786c9b3996dd963b2e9dd7b0c56ac5cee3e97f47561b994",
-		"app.js":     "ee7da317a004f23e060d4c501e9fc01b392c572d9a000877ca2a20b3d1c5c4f9",
-		"index.html": "282841638497f2a6a851f952df5a0fcd193088ea6a1a1eac27e684bf9aea7a92"} {
+		"app.css":    "e68118874b05deaff6d1aeea86dd90616873e7161ef34aa1b429b055fec59f05",
+		"app.js":     "3c8f25928d3d1fa599a339edb7b39b964e8e333e010793f298fb003c28d1615f",
+		"lanes.js":   "520a54ebcfeb48ae115ebb8e191c4ed9f70796299b556e87c90e901bd6c10efd",
+		"index.html": "5d42cb1eeb5dcef28eb17ff7064720ba2790cc176626579efecf15ffd9286310"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -31,7 +32,7 @@ func TestPageIsPinned(t *testing.T) {
 func TestStaticRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHandler(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/../embed.go": 404, "/missing": 404} {
+	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/../embed.go": 404, "/missing": 404} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code {
