@@ -133,22 +133,9 @@ or the data root is unavailable. Confirm the paths and systemd support on the
 machine before installation. Shutdown gives HTTP five seconds, then stops the
 queue and its tool process group, then closes the cache.
 
-### Verify parity
+### Parity
 
-CI uses an invented record in `internal/serve/testdata/v1`. Regenerate the Python
-goldens with `bun scripts/serve-oracle.ts`. It creates its own scratch tree and
-HOME under the ignored cache directory and uses only a dummy token. A sandbox
-that refuses loopback can use `--offline` to call the same Python functions
-without HTTP. Neither mode reads a real token or any flight evidence.
-
-The live parity test skips unless `FPV_WORKBENCH_PARITY_ORACLE` names the isolated
-Python oracle URL and `FPV_WORKBENCH_CONFIG` names a reachable machine config.
-Prepare the oracle with a fresh telemetry cache and run extract for 12-12,
-12-11 and 12-06 first. The live test only reads cached Python video. It refuses
-to trigger an uncached Python remux. Run it only on the coordinator's data
-machine, with the other media workers idle. The card keeps the browser checklist
-and full gate open until the coordinator records them.
-
-For live MP4 checks, also set `FPV_WORKBENCH_PARITY_ORACLE_CACHE` to the isolated
-oracle's prepared `work/explorer-cache` directory. Video parity compares stream
-metadata, decoded frame counts and duration exactly.
+The Python explorer is gone (rung 5.2). Its API is the version 1 contract in
+`docs/api-v1.md`, and CI checks `workbench serve` against the goldens in
+`internal/serve/testdata/v1`, made from the Python explorer before it was
+retired. Live parity with it was shown on 12-12, 12-11 and 12-06 (card 5.1).
