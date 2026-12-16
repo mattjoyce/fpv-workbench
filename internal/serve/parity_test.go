@@ -132,6 +132,12 @@ func TestLiveParity(t *testing.T) {
 			t.Errorf("%s Go %d Python %d", path, a, b)
 		}
 	}
+	knownRadioMisses := map[string]bool{
+		"txlog:fe1d9f8e359b": true, "txlog:98f50d4be137": true,
+		"txlog:3c7487a94070": true, "txlog:653d5a7e53f3": true,
+		"txlog:2fccbfa051a6": true, "txlog:382d49f6fd7c": true,
+		"txlog:5f2c0b0d41f8": true,
+	}
 	bbCount, txCount, radioDifferences := 0, 0, 0
 	for i, date := range []string{"2026-12-12", "2026-12-11", "2026-12-06"} {
 		id := ""
@@ -172,7 +178,7 @@ func TestLiveParity(t *testing.T) {
 				bc, bb, _ := fetch(oracle, route+url.QueryEscape(id))
 				// Only a 12-06 radio log may be missing from Go's cache, and only with
 				// the radio log's own answer. Any other 404 is a failure.
-				if group == "radio" && date == "2026-12-06" && ac == 404 && bc == 200 {
+				if group == "radio" && date == "2026-12-06" && knownRadioMisses[id] && ac == 404 && bc == 200 {
 					if string(ab) != `{"error":"no radio log"}` {
 						t.Fatalf("%s 404 body %s", id, ab)
 					}
@@ -201,8 +207,9 @@ func TestLiveParity(t *testing.T) {
 			t.Run("cached video", func(t *testing.T) { liveVideos(t, cfg, &srv, av) })
 		}
 	}
-	// The seven 12-06 radio logs are the only ones whose sources lie outside the
-	// evidence folder. Fewer than seven misses is fine once they are extracted.
+	// These seven 12-06 radio logs have sources outside evidence, as does the
+	// 12-05 log txlog:b8801d8cf373, outside the sessions checked here.
+	// Fewer than seven misses is fine once they are extracted.
 	if radioDifferences > 7 {
 		t.Fatalf("%d 12-06 radio misses, at most 7 are documented", radioDifferences)
 	}
