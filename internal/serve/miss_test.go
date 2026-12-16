@@ -246,3 +246,51 @@ func TestOutputOfTheWrongSizeIsNotServed(t *testing.T) {
 		t.Fatalf("served %d %q", w.Code, w.Body.String())
 	}
 }
+
+func TestRemuxOutlivesFirstClient(t *testing.T) {
+	t.Parallel()
+	rig := newMissRig(t, "invented clip bytes", "", true)
+	t.Cleanup(func() { _ = os.WriteFile(rig.gate, nil, 0o600) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := httptest.NewRecorder()
+	firstDone := make(chan struct{})
+	go func() {
+		rig.srv.handler().ServeHTTP(first, httptest.NewRequest("GET", "/video/cccccccccccc", nil).WithContext(ctx))
+		close(firstDone)
+	}()
+	rig.waitFor(t, rig.started)
+	cancel()
+	select {
+	case <-firstDone:
+		if first.Code != 503 {
+			t.Fatalf("cancelled client: %d %s", first.Code, first.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled client kept waiting")
+	}
+	secondDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { secondDone <- rig.get("") }()
+	select {
+	case w := <-secondDone:
+		t.Fatalf("second request finished before the clip: %d %s", w.Code, w.Body.String())
+	case <-time.After(300 * time.Millisecond):
+	}
+	if n := rig.queue.calls.Load(); n != 1 {
+		t.Errorf("%d queue calls while the first job still runs, want 1", n)
+	}
+	if err := os.WriteFile(rig.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case w := <-secondDone:
+		if w.Code != 200 || w.Body.String() != toolOutput {
+			t.Fatalf("second client: %d %q", w.Code, w.Body.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("clip did not complete for the second client")
+	}
+	if n := rig.toolRuns(t); n != 1 {
+		t.Fatalf("tool ran %d times, want 1", n)
+	}
+}
