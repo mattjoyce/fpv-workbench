@@ -294,3 +294,56 @@ func TestRemuxOutlivesFirstClient(t *testing.T) {
 		t.Fatalf("tool ran %d times, want 1", n)
 	}
 }
+
+func TestTimedOutMakingKeepsTheRunningJobCoalesced(t *testing.T) {
+	t.Parallel()
+	rig := newMissRig(t, "invented clip bytes", "", true)
+	t.Cleanup(func() { _ = os.WriteFile(rig.gate, nil, 0o600) })
+	rig.srv.cfg.JobTimeout = 100 * time.Millisecond
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- rig.get("") }()
+	rig.waitFor(t, rig.started)
+	select {
+	case w := <-first:
+		if w.Code != 503 {
+			t.Fatalf("first deadline: %d %s", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first request did not time out")
+	}
+	// The queue's job still owns its output and is held at the tool gate.
+	// A new request must wait on that making, never call Do and later hash
+	// the finished output while holding the heavy slot.
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() { second <- rig.get("") }()
+	select {
+	case w := <-second:
+		if w.Code != 503 {
+			t.Fatalf("second deadline: %d %s", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second request did not time out")
+	}
+	if n := rig.queue.calls.Load(); n != 1 {
+		t.Errorf("running job reached the queue %d times, want 1", n)
+	}
+	if err := os.WriteFile(rig.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := rig.srv.views.value.Load()
+	key, err := remuxKey(v.Snap.facts[typeRecording][0], v.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := key.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.waitFor(t, filepath.Join(rig.cache, entry, "manifest.json"))
+	if w := rig.get(""); w.Code != 200 || w.Body.String() != toolOutput {
+		t.Fatalf("completed clip: %d %q", w.Code, w.Body.String())
+	}
+	if n := rig.queue.calls.Load(); n != 1 {
+		t.Fatalf("completed clip queued again: %d calls", n)
+	}
+}

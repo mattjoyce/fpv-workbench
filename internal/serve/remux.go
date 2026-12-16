@@ -70,7 +70,13 @@ func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) 
 		if err != nil {
 			return err
 		}
+		// A caller's deadline can end Do while the queue still owns the job.
+		// Keep the making registered until the queue releases that ownership,
+		// so another request cannot queue it and hash its output under the slot.
+		released := make(chan struct{})
+		job.Release = func() { close(released) }
 		m, err := s.queue.Do(ctx, job, false)
+		<-released
 		if errors.Is(err, jobs.ErrBusy) {
 			timer := time.NewTimer(2 * time.Second)
 			select {
