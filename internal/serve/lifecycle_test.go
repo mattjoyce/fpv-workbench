@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -19,7 +20,7 @@ func TestHTTPShutsDownOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- runHTTP(ctx, ln, http.NotFoundHandler(), time.Second) }()
+	go func() { done <- runHTTP(ctx, ln, http.NotFoundHandler(), time.Second, slog.New(slog.DiscardHandler)) }()
 	cancel()
 	select {
 	case err := <-done:
@@ -35,7 +36,7 @@ func TestHTTPServerClosedIsNormalStop(t *testing.T) {
 	t.Parallel()
 	ln := newMemoryListener()
 	ln.acceptErr = http.ErrServerClosed
-	if err := runHTTP(context.Background(), ln, http.NotFoundHandler(), time.Second); err != nil {
+	if err := runHTTP(context.Background(), ln, http.NotFoundHandler(), time.Second, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("normal Serve completion: %v", err)
 	}
 }
@@ -58,7 +59,7 @@ func TestHTTPStopsCleanlyWithActiveClient(t *testing.T) {
 			close(started)
 			<-release
 			w.WriteHeader(http.StatusNoContent)
-		}), time.Second)
+		}), time.Second, slog.New(slog.DiscardHandler))
 	}()
 	response := make(chan error, 1)
 	go func() {
@@ -90,40 +91,6 @@ func TestHTTPStopsCleanlyWithActiveClient(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("client did not finish")
-	}
-}
-
-func TestShutdownTimeoutIsNotAUsageError(t *testing.T) {
-	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Skipf("loopback unavailable: %v", err)
-	}
-	started, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
-	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		close(started)
-		<-release
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- runHTTP(ctx, ln, h, 50*time.Millisecond) }()
-	go func() {
-		resp, err := http.Get("http://" + ln.Addr().String() + "/")
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	<-started
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrShutdown) {
-			t.Fatalf("got %v, want ErrShutdown", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("shutdown stalled")
 	}
 }
 

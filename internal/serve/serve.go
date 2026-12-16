@@ -19,7 +19,7 @@ import (
 // ErrListen means the explorer could not bind its address or stopped serving.
 var ErrListen = errors.New("cannot serve")
 
-// ErrShutdown means requests were still running when the time to stop ended.
+// ErrShutdown means open requests could not be closed when the time to stop ended.
 var ErrShutdown = errors.New("did not stop in time")
 
 // shutdownGrace is how long requests have to finish after the context ends.
@@ -76,13 +76,20 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		defer close(done)
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
-	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler(), shutdownGrace)
+	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler(), shutdownGrace, log)
 	cancel()
 	<-done
 	return err
 }
-func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Duration) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+
+// runHTTP serves until ctx ends. Request contexts end with ctx, so a request
+// waiting on a clip or a slot stops at once. A request that ignores its
+// context is closed after grace, and that is still a normal stop. Only a
+// failure to close or to serve is an error.
+func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Duration, log *slog.Logger) error {
+	base, stopRequests := context.WithCancel(context.Background())
+	defer stopRequests()
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, BaseContext: func(net.Listener) context.Context { return base }}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	select {
@@ -93,11 +100,16 @@ func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Du
 		return fmt.Errorf("%w: %w", ErrListen, err)
 	case <-ctx.Done():
 	}
+	stopRequests()
 	stop, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	var err error
 	if e := srv.Shutdown(stop); e != nil {
-		err = errors.Join(fmt.Errorf("%w: %w", ErrShutdown, e), srv.Close())
+		if c := srv.Close(); c != nil {
+			err = fmt.Errorf("%w: %w", ErrShutdown, errors.Join(e, c))
+		} else {
+			log.Warn("closed requests still open when the stop grace ended", "grace", grace)
+		}
 	}
 	if serveErr := <-done; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, fmt.Errorf("%w: %w", ErrListen, serveErr))

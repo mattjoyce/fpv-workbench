@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -119,41 +120,55 @@ func TestHTTPLifecycleErrorsWrapCauses(t *testing.T) {
 		cause := errors.New("accept failed")
 		ln := newMemoryListener()
 		ln.acceptErr = cause
-		err := runHTTP(context.Background(), ln, http.NotFoundHandler(), time.Second)
+		err := runHTTP(context.Background(), ln, http.NotFoundHandler(), time.Second, slog.New(slog.DiscardHandler))
 		if !errors.Is(err, ErrListen) || !errors.Is(err, cause) {
 			t.Fatalf("Serve error lost its causes: %v", err)
 		}
 	})
-	t.Run("shutdown", func(t *testing.T) {
-		t.Parallel()
-		ln := newMemoryListener()
-		client, conn := net.Pipe()
-		defer func() { _ = client.Close() }()
-		ln.connections <- conn
-		started, release := make(chan struct{}), make(chan struct{})
-		defer close(release)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			done <- runHTTP(ctx, ln, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(started); <-release }), 20*time.Millisecond)
-		}()
-		go func() { _, _ = io.WriteString(client, "GET / HTTP/1.1\r\nHost: memory\r\n\r\n") }()
-		select {
-		case <-started:
-		case <-time.After(time.Second):
-			t.Fatal("HTTP handler never started")
-		}
-		cancel()
-		select {
-		case err := <-done:
-			if !errors.Is(err, ErrShutdown) || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("Shutdown error lost its causes: %v", err)
+	// A stop with requests still open is a normal stop: a request waiting on
+	// its context ends at once, and one that ignores it is closed after grace.
+	for _, tc := range []struct {
+		name  string
+		grace time.Duration
+		wait  func(*http.Request, <-chan struct{})
+	}{
+		{"waiting request", 10 * time.Second, func(r *http.Request, _ <-chan struct{}) { <-r.Context().Done() }},
+		{"request ignoring its context", 20 * time.Millisecond, func(_ *http.Request, release <-chan struct{}) { <-release }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ln := newMemoryListener()
+			client, conn := net.Pipe()
+			defer func() { _ = client.Close() }()
+			ln.connections <- conn
+			started, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- runHTTP(ctx, ln, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { close(started); tc.wait(r, release) }), tc.grace, slog.New(slog.DiscardHandler))
+			}()
+			go func() {
+				_, _ = io.WriteString(client, "GET / HTTP/1.1\r\nHost: memory\r\n\r\n")
+				_, _ = io.Copy(io.Discard, client)
+			}()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("HTTP handler never started")
 			}
-		case <-time.After(time.Second):
-			t.Fatal("shutdown did not return")
-		}
-	})
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("normal stop with a request open: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("stop did not return")
+			}
+		})
+	}
 }
 
 func TestHasCSVRequiresOutputDigest(t *testing.T) {
