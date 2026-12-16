@@ -79,14 +79,18 @@ func TestSnapshotSkipsMissingWeatherJoinFields(t *testing.T) {
 	}
 }
 
-func TestSnapshotRejectsInvalidTime(t *testing.T) {
+func TestSnapshotSkipsInvalidTime(t *testing.T) {
 	t.Parallel()
-	for _, e := range []anam.Entry{
+	good := entry(typeSession, `{"id":"session:good","at":"2026-01-02T03:04:05Z"}`)
+	snap, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{
+		good,
 		entry(typeSession, `{"id":"x","at":"bad"}`),
 		entry(typeWeather, `{"site_id":"site:test","time":"bad"}`),
-	} {
-		if _, err := buildSnapshot(anam.Facets{Entries: []anam.Entry{e}}, time.Now()); err == nil {
-			t.Errorf("accepted %s", e.Payload)
-		}
+	}}, time.Now())
+	if err != nil {
+		t.Fatalf("one bad time failed the snapshot: %v", err)
+	}
+	if len(snap.facts[typeSession]) != 1 || snap.skipped[typeSession] != 1 || snap.skipped[typeWeather] != 1 {
+		t.Fatalf("facts %v skipped %v", snap.facts, snap.skipped)
 	}
 }

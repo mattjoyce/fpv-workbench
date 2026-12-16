@@ -80,17 +80,26 @@ func buildSnapshot(all anam.Facets, now time.Time) (*Snapshot, error) {
 			s.skipped[e.Type]++
 			continue
 		}
-		for _, stamp := range []string{f.At, f.EndedAt, f.Time} {
-			if stamp != "" {
-				if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
-					return nil, fmt.Errorf("%s payload has an unusable time", e.Type)
-				}
-			}
+		if !f.timesParse() {
+			s.skipped[e.Type]++
+			continue
 		}
 		_, contextPresent := keys["context"]
 		s.facts[e.Type] = append(s.facts[e.Type], fact{raw: slices.Clone(e.Payload), fields: f, contextPresent: contextPresent})
 	}
 	return s, nil
+}
+
+// timesParse says whether every time the fact carries can be read.
+func (f fields) timesParse() bool {
+	for _, stamp := range []string{f.At, f.EndedAt, f.Time} {
+		if stamp != "" {
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (f fields) hasJoinFields(typ string) bool {

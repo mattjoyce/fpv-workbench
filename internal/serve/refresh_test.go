@@ -53,11 +53,13 @@ func TestRefreshRetainsSnapshotThenRecovers(t *testing.T) {
 			}
 		}
 		if r.URL.Query().Get("type") == typeSession {
-			raw := `{"id":"session:test","at":"2026-01-02T10:00:00+11:00"}`
+			typ := typeSession
 			if poison.Load() {
-				raw = `{"id":"bad","at":"oops"}`
+				// A bad fact is skipped, but a facet of a type the explorer
+				// does not read fails the whole snapshot.
+				typ = "invented.unknown"
 			}
-			entries = append(entries, entry(typeSession, raw))
+			entries = append(entries, entry(typ, `{"id":"session:test","at":"2026-01-02T10:00:00+11:00"}`))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"w": watermark.Load(), "entries": entries})
 	}))

@@ -201,8 +201,8 @@ page at `/`, and a session id that still resolves.
 `GET /api/status` reports the snapshot's W, its age, whether Anam is answering
 and whether the heavy worker is up. `skipped_facts` is an object mapping fact
 types to the number of live facts skipped when building the published snapshot.
-Facts without required join fields, with unusable field shapes, or with payloads
-that are not JSON objects are skipped. Only types with nonzero counts appear;
+Facts without required join fields, with unusable field shapes, with a time
+that is not RFC 3339, or with payloads that are not JSON objects are skipped. Only types with nonzero counts appear;
 the object is empty before the first snapshot and when no facts were skipped.
 Counts belong to the snapshot's W and survive a failed refresh with that snapshot.
 One summary is logged when a refresh builds a snapshot with skipped facts.
