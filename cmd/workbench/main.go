@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -63,8 +62,6 @@ func exitCode(err error) int {
 		return coded.code
 	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
 		return exitDependency
-	case errors.Is(err, context.Canceled), errors.Is(err, http.ErrServerClosed):
-		return 0
 	}
 	return exitUsage
 }
