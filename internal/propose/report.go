@@ -196,7 +196,8 @@ func (b *build) validate() error {
 	var bad []string
 	for _, l := range b.lines {
 		if err := b.defs[l.typ].check(l.id, l.payload); err != nil {
-			bad = append(bad, err.Error())
+			message := err.Error()
+			bad = append(bad, message)
 		}
 	}
 	if len(bad) > 0 {

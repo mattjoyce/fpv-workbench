@@ -579,3 +579,73 @@ func TestSessionName(t *testing.T) {
 		}
 	}
 }
+
+func TestTracesVerificationFailuresAreNotMissing(t *testing.T) {
+	t.Parallel()
+	for _, damage := range []string{"manifest", "output", "unreadable", "no digest"} {
+		t.Run(damage, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, fakedecoder.Options{Logs: []fakedecoder.Log{okLog(6)}})
+			if r := w.run(Options{}); r.ExitCode() != 0 {
+				t.Fatal(r)
+			}
+			folder, err := session.ReadFolder(w.root, w.session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr, err := OpenTracesReader(w.cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tr.Close() }()
+			for _, ev := range folder.Evidence() {
+				kind, _ := Kind(ev)
+				if kind != traces.KindRadio {
+					continue
+				}
+				digest, err := tr.Digest(t.Context(), ev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, err := TraceKey(kind, digest, "").Path()
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(w.cfg.CacheDir, entry)
+				switch damage {
+				case "manifest":
+					write(t, filepath.Join(dir, "manifest.json"), "{")
+				case "output":
+					write(t, filepath.Join(dir, "output"), "replaced")
+				case "unreadable":
+					if err := os.Remove(filepath.Join(dir, "output")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(dir, "output"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				case "no digest":
+					raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var m jobs.Manifest
+					if err := json.Unmarshal(raw, &m); err != nil {
+						t.Fatal(err)
+					}
+					m.OutputSHA256 = ""
+					raw, err = json.Marshal(m)
+					if err != nil {
+						t.Fatal(err)
+					}
+					write(t, filepath.Join(dir, "manifest.json"), string(raw))
+				}
+				if _, err := tr.Read(t.Context(), ev); !errors.Is(err, ErrCache) || errors.Is(err, ErrNotExtracted) || errors.Is(err, ErrUnverified) != (damage != "unreadable") {
+					t.Fatalf("cache failure must permit retry, not missing-input fallback: %v", err)
+				}
+				return
+			}
+			t.Fatal("no radio evidence")
+		})
+	}
+}

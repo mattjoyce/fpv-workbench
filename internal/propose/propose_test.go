@@ -25,8 +25,8 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/writer"
 )
 
-// fakeRecord is an invented Anam: the live manifests of the four types (cut
-// from the daemon at W 453) and the facts it is told it holds.
+// fakeRecord is an invented Anam with the existing manifest cuts from W 453,
+// the video quality v1 catalog snapshot, and the facts it is told it holds.
 type fakeRecord struct {
 	defs    map[string]string // type -> manifest text, so a test can break one
 	entries []anam.Entry
@@ -38,7 +38,8 @@ func newRecord(t *testing.T) *fakeRecord {
 	t.Helper()
 	r := &fakeRecord{defs: map[string]string{}}
 	for _, typ := range Types {
-		raw, err := os.ReadFile(filepath.Join("testdata", "definitions", typ+".json"))
+		file := filepath.Join("testdata", "definitions", typ+".json")
+		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,6 +157,13 @@ func (f fakeTraces) Read(_ context.Context, ev session.Evidence) (traces.File, e
 		return t, nil
 	}
 	return traces.File{}, errors.New("no traces for " + ev.Path)
+}
+
+func (f fakeTraces) ReadPicture(_ context.Context, ev session.Evidence) (traces.File, error) {
+	if p, ok := f[ev.Path+"/picture-stats"]; ok {
+		return p, nil
+	}
+	return traces.File{}, extract.ErrNotExtracted
 }
 
 // decoderLabel is the label of a decoder built from a checkout at 49e18ca, which
@@ -324,7 +332,7 @@ func TestAFirstProposalIsNewAndAProposalAgainstItsOwnSubmissionChangesNothing(t 
 	// is the SHA-256 of its canonical payload, and a second proposal changes nothing.
 	r.record.holds(first)
 	second := r.mustPropose()
-	for _, typ := range Types {
+	for _, typ := range []string{TypeRadio, TypeBlackbox, TypeRecording, TypePlacement} {
 		if c := counts(second, typ); c != (Counts{Unchanged: 1}) {
 			t.Errorf("%s: %+v", typ, c)
 		}
@@ -447,7 +455,7 @@ func TestAnUnplacedClipIsReportedWithItsReasonAndHasNoFact(t *testing.T) {
 	r.report.Results[2] = align.Result{Job: align.VideoJob, File: clipPath, SHA256: clipSHA, Status: align.StatusOK,
 		Clip: &align.ClipSummary{Outcome: "unplaced", Reason: "no-pack-connected", Detail: "flat picture"}}
 	p := r.mustPropose()
-	if len(find(t, p, TypeRecording)) != 0 || len(p.Report.Held) != 1 || p.Report.Held[0].Reason != "no-pack-connected" {
+	if len(find(t, p, TypeRecording)) != 0 || len(heldFor(p, "no-pack-connected")) != 1 {
 		t.Fatalf("%+v", p.Report.Held)
 	}
 }
@@ -745,7 +753,7 @@ func TestFlightsAndEventsThatNameASupersededFactAreListedToResend(t *testing.T) 
 // encoder instead of by wire (review 3.3 H1).
 func TestNoPayloadTypeHasAFloat(t *testing.T) {
 	t.Parallel()
-	for _, v := range []any{Blackbox{}, Radio{}, Recording{}, Placement{}} {
+	for _, v := range []any{Blackbox{}, Radio{}, Recording{}, Placement{}, VideoQuality{}} {
 		if err := wire.NoFloats(reflect.TypeOf(v)); err != nil {
 			t.Error(err)
 		}

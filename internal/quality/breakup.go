@@ -271,12 +271,14 @@ func signatures(f Frame, b *Baseline, p Params) signature {
 	}
 	s := signature{frozen: f.DiffPrev != nil && *f.DiffPrev <= p.FrozenMax}
 	if b != nil {
-		excess := f.HFExc > b.HFExc.Median+p.MADMultiplier*b.HFExc.MAD
-		chroma := f.ChromaHF > b.ChromaHF.Median+p.ChromaMADMultiplier*b.ChromaHF.MAD
+		// Explicit product rounding prevents fused multiply-add from moving exact
+		// threshold equality between arm64 and amd64.
+		excess := f.HFExc > b.HFExc.Median+float64(p.MADMultiplier*b.HFExc.MAD)
+		chroma := f.ChromaHF > b.ChromaHF.Median+float64(p.ChromaMADMultiplier*b.ChromaHF.MAD)
 		lowMatch := f.Match != nil && *f.Match < p.MatchMax
 		s.colourLoss = f.Sat < p.ColourRatio*b.Sat.Median
 		s.colourNoise = chroma && excess && lowMatch
-		s.tearing = f.RowJit > b.RowJit.Median+p.TearingMADMultiplier*b.RowJit.MAD && lowMatch
+		s.tearing = f.RowJit > b.RowJit.Median+float64(p.TearingMADMultiplier*b.RowJit.MAD) && lowMatch
 		s.snow = excess && lowMatch
 	}
 	return s

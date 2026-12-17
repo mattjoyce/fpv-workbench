@@ -325,3 +325,27 @@ func TestZeroSaturationBaselineNote(t *testing.T) {
 		t.Fatal(q)
 	}
 }
+
+func TestSignatureThresholdProductsRoundBeforeAdding(t *testing.T) {
+	t.Parallel()
+	p := DefaultParams()
+	p.MADMultiplier = 3
+	spread := Spread{Median: 0.3, MAD: 0.1}
+	// The fused result is 0.6, one representable value below the separate sum.
+	threshold := spread.Median + float64(p.MADMultiplier*spread.MAD)
+	if math.FMA(p.MADMultiplier, spread.MAD, spread.Median) >= threshold {
+		t.Fatal("test requires different fused rounding")
+	}
+	b := &Baseline{Sat: Spread{Median: 20}, RowJit: spread, HFExc: spread, ChromaHF: spread}
+	c := madeClip("clip", 1)
+	f := c.Frames[0]
+	f.Match = number(0.01)
+	f.RowJit, f.HFExc, f.ChromaHF = threshold, threshold, threshold
+	if got := signatures(f, b, p); got.any() {
+		t.Fatalf("threshold equality flagged %+v", got)
+	}
+	f.RowJit, f.HFExc, f.ChromaHF = math.Nextafter(threshold, math.Inf(1)), math.Nextafter(threshold, math.Inf(1)), math.Nextafter(threshold, math.Inf(1))
+	if got := signatures(f, b, p); !got.tearing || !got.snow || !got.colourNoise {
+		t.Fatalf("above threshold not flagged %+v", got)
+	}
+}

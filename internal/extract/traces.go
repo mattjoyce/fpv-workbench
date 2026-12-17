@@ -25,11 +25,14 @@ var ErrNotExtracted = errors.New("no cached traces; run extract first")
 // cache key of a blackbox log cannot be built.
 var ErrNoDecoder = errors.New("blackbox_decode is not available")
 
-// ErrCache means the cache could not be read: the disk refused or failed an open
-// or a read, which says nothing of the entry. A reader that meets it cannot say
-// whether the file is extracted, and treats the cache as a dependency that
-// failed.
+// ErrCache means a cache read or verification failed. Readers report the
+// dependency failure so callers can retry or rebuild the derived entry.
 var ErrCache = errors.New("the cache could not be read")
+
+// ErrUnverified distinguishes an unusable derived entry from missing input or
+// disk I/O. It accompanies ErrCache so proposals retry rather than invent a
+// lower bound, while align can keep requesting an extract rebuild.
+var ErrUnverified = errors.New("cached traces failed verification")
 
 // ErrNoFFmpeg means ffmpeg, named in the config, did not answer, so the cache key
 // of a clip cannot be built.
@@ -155,8 +158,10 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 	key := cacheKey(kind, digest, version)
 	m, err := t.store.Lookup(key)
 	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, jobs.ErrDamaged):
+	case errors.Is(err, fs.ErrNotExist):
 		return traces.File{}, ErrNotExtracted
+	case errors.Is(err, jobs.ErrDamaged):
+		return traces.File{}, fmt.Errorf("%w: %w: %w", ErrCache, ErrUnverified, err)
 	case err != nil:
 		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	case m.Result != StatusOK:
@@ -168,9 +173,9 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 	data, err := t.store.ReadVerified(key)
 	switch {
 	case errors.Is(err, jobs.ErrNoOutputDigest):
-		return traces.File{}, fmt.Errorf("%w: the cache entry is older and records no output digest", ErrNotExtracted)
+		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is older and records no output digest: %w", ErrCache, ErrUnverified, err)
 	case errors.Is(err, jobs.ErrDamaged):
-		return traces.File{}, fmt.Errorf("%w: the cache entry is damaged or its output is not the recorded one", ErrNotExtracted)
+		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is damaged or its output is not the recorded one: %w", ErrCache, ErrUnverified, err)
 	case err != nil:
 		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	}

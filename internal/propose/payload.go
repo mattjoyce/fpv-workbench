@@ -6,7 +6,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
-// The payload types are the fields of the four Anam types the workbench sends.
+// The payload types are the fields of the Anam types the workbench sends.
 // A payload holds no float: every number is a wire.Num, spelled once as Python's
 // repr of the value rounded to its scale (review 3.3 H1 and Q1, Matt, 2026-12-13), and a
 // test fails on any float32 or float64 reachable from these types. A field that
@@ -21,14 +21,15 @@ const Source = "fpv-analysis"
 
 // The Anam types.
 const (
-	TypeBlackbox  = "activity.flight.betaflight"
-	TypeRadio     = "activity.flight.edgetx"
-	TypeRecording = "media.recording"
-	TypePlacement = "analysis.placement"
+	TypeBlackbox     = "activity.flight.betaflight"
+	TypeRadio        = "activity.flight.edgetx"
+	TypeRecording    = "media.recording"
+	TypePlacement    = "analysis.placement"
+	TypeVideoQuality = "media.video-quality"
 )
 
 // Types lists what the workbench sends, in the order a file lists them.
-var Types = []string{TypeRadio, TypeBlackbox, TypeRecording, TypePlacement}
+var Types = []string{TypeRadio, TypeBlackbox, TypeRecording, TypePlacement, TypeVideoQuality}
 
 // FileRef names an evidence file by its bytes.
 type FileRef struct {

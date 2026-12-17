@@ -247,7 +247,7 @@ func (w *worker) read(file string) (traces.File, bool) {
 	}
 	f, err := w.tr.Read(w.ctx, ev)
 	if err != nil {
-		if errors.Is(err, extract.ErrNotExtracted) {
+		if errors.Is(err, extract.ErrNotExtracted) || errors.Is(err, extract.ErrUnverified) {
 			w.skip(exitUsage, file, 0, err.Error()+"; run `workbench extract` on the session first", false)
 			return traces.File{}, false
 		}
