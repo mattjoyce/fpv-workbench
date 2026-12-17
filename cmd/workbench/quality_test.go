@@ -176,7 +176,7 @@ func TestQualityCommandOfflineReadOnly(t *testing.T) {
 			if r.Schema != quality.ReportSchema || r.Params != quality.DefaultParams() {
 				t.Fatal(r)
 			}
-			if tc.picture && !tc.failed && (len(r.Clips) != 1 || r.Clips[0].Seconds[0].Colour != 17.0/60) {
+			if tc.picture && !tc.failed && (len(r.Clips) != 1 || r.Clips[0].Seconds[0].ColourLoss != 17.0/60) {
 				t.Fatal(r.Clips)
 			}
 		})
