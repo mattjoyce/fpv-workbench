@@ -596,7 +596,7 @@
  ],
  "note": "Labels by eye for 65 seconds of 12-12, drawn blind to the measures by a Sonnet agent from four frames per second at 0.1, 0.35, 0.6 and 0.85 s. Seconds were picked per clip as the three lowest saturation, three highest sharpness, two lowest match, five at random, and VID00002 100 to 103 (Matt's note, colour loss and snow for 17 frames at 101.6 s). Matt handed confirmation to Claude on 2026-12-17. Claude checked VID00002 101 and one full-static still by eye. Full static (severity 3, four bad frames) is the receiver with no signal and is graded as no-picture, not snow.",
  "eye_checked_by_claude": {
-  "checked": "2026-12-17, stills at +0.2 s and +0.7 s",
+  "checked": "2026-12-17, landed stills at +0.2 s and +0.7 s; mid-flight stills at +0.25 s and +0.75 s",
   "why": "Opus review: whole-clip replay flagged long runs of breakup on unlabelled seconds",
   "labels": [
    {
@@ -619,6 +619,119 @@
     "to": 244,
     "label": "mixed",
     "note": "frame at 244.2 s shows rainbow breakup top left; 244.7 s clean"
+   },
+   {
+    "file": "VID00003.mov",
+    "from": 61,
+    "to": 64,
+    "label": "clean",
+    "note": "crash flip then STATS screen on the ground; no link damage seen"
+   },
+   {
+    "file": "VID00003.mov",
+    "from": 113,
+    "to": 113,
+    "label": "clean",
+    "note": "landed STATS screen; no link damage seen"
+   },
+   {
+    "file": "VID00003.mov",
+    "from": 166,
+    "to": 166,
+    "label": "clean",
+    "note": "landed STATS screen; no link damage seen"
+   },
+   {
+    "file": "VID00004.mov",
+    "from": 298,
+    "to": 299,
+    "label": "clean",
+    "note": "STATS screen; no link damage seen"
+   },
+   {
+    "file": "VID00004.mov",
+    "from": 300,
+    "to": 300,
+    "label": "mixed",
+    "note": "one frame at 300.2 s shows brief rainbow damage; a one-frame second is under the three-frame bar, so the expected state is clean",
+    "expected_state": "clean"
+   },
+   {
+    "file": "VID00004.mov",
+    "from": 301,
+    "to": 301,
+    "label": "clean",
+    "note": "STATS screen; no link damage seen"
+   },
+   {
+    "file": "VID00005.mov",
+    "from": 87,
+    "to": 87,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00005.mov",
+    "from": 133,
+    "to": 133,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00005.mov",
+    "from": 166,
+    "to": 166,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00005.mov",
+    "from": 246,
+    "to": 246,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00006.mov",
+    "from": 76,
+    "to": 76,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00006.mov",
+    "from": 158,
+    "to": 158,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00006.mov",
+    "from": 258,
+    "to": 258,
+    "label": "clean",
+    "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s"
+   },
+   {
+    "file": "VID00006.mov",
+    "from": 140,
+    "to": 140,
+    "label": "mixed",
+    "note": "clear purple rainbow breakup over trees in the +0.25 s frame; damage seen in the two-frame eye check"
+   },
+   {
+    "file": "VID00005.mov",
+    "from": 30,
+    "to": 30,
+    "label": "borderline",
+    "note": "mild purple chroma cast in the +0.75 s frame; borderline damage from the two-frame eye check, no confident state expectation"
+   },
+   {
+    "file": "VID00006.mov",
+    "from": 27,
+    "to": 27,
+    "label": "borderline",
+    "note": "green sky tint in the +0.25 s frame, probably camera colour; borderline from the two-frame eye check, no confident state expectation"
    }
   ]
  }
