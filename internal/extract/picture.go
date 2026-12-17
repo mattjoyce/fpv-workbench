@@ -32,6 +32,7 @@ func (e *extractor) measurePicture(ctx context.Context, rel string, st *staged, 
 func pictureLog(ctx context.Context, tools video.Tools, name string) (traces.Log, error) {
 	var l traces.Log
 	var previous []byte
+	var previousCb, previousCr []byte
 	var measureErr error
 	info, frames, err := video.StreamYUV(ctx, tools, name, func(info video.Info, b []byte) {
 		if measureErr != nil {
@@ -47,11 +48,20 @@ func pictureLog(ctx context.Context, tools video.Tools, name string) (traces.Log
 			measureErr = err
 			return
 		}
+		s.ChromaBurst, err = picture.ChromaBurst(f, previous, previousCb, previousCr)
+		if err != nil {
+			measureErr = err
+			return
+		}
 		picture.Append(&l, int64(l.Rows)*1_000_000*int64(info.FPSDen)/int64(info.FPSNum), s)
 		if previous == nil {
 			previous = make([]byte, ysize)
+			previousCb = make([]byte, csize)
+			previousCr = make([]byte, csize)
 		}
 		copy(previous, f.Y)
+		copy(previousCb, f.Cb)
+		copy(previousCr, f.Cr)
 	})
 	if err != nil {
 		return traces.Log{}, err

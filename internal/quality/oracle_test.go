@@ -9,21 +9,34 @@ import (
 	"strconv"
 	"testing"
 
+	picturestats "github.com/mattjoyce/fpv-workbench/internal/picture"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-type oracleLabel struct {
-	File          string
-	Second        int
+type oracleCorrection struct {
 	Label         string
-	Severity      int
-	FramesBad     int    `json:"frames_bad"`
 	ExpectedState string `json:"expected_state"`
 }
 
+type oracleReview struct {
+	Status string
+}
+
+type oracleLabel struct {
+	FlaggedFrameReview *oracleReview `json:"flagged_frame_review"`
+	Correction         *oracleCorrection
+	File               string
+	Second             int
+	Label              string
+	Severity           int
+	FramesBad          int    `json:"frames_bad"`
+	ExpectedState      string `json:"expected_state"`
+}
+
 type oracleBaseline struct {
-	Params Params
-	Clips  map[string]struct{ Baseline *Baseline }
+	PictureVersion string `json:"picture_version"`
+	Params         Params
+	Clips          map[string]struct{ Baseline *Baseline }
 }
 
 func readOracleJSON(t *testing.T, path string, out any) {
@@ -73,10 +86,11 @@ func replayOracleLog(t *testing.T, l traces.Log, b *Baseline) Second {
 		}
 	}
 	out := binBreakup(c, b, DefaultParams())
-	if len(out) != 1 {
-		t.Fatalf("fixture second has %d bins", len(out))
+	target, err := strconv.Atoi(l.Info["target_bin"])
+	if err != nil || target < 0 || target >= len(out) {
+		t.Fatalf("fixture target %q outside %d bins", l.Info["target_bin"], len(out))
 	}
-	return out[0]
+	return out[target]
 }
 
 func TestLabelledSecondsOracle(t *testing.T) {
@@ -85,39 +99,45 @@ func TestLabelledSecondsOracle(t *testing.T) {
 		Labels []oracleLabel
 		Eye    struct {
 			Labels []struct {
-				File          string
-				From, To      int
-				Label         string
-				ExpectedState string `json:"expected_state"`
+				Correction         *oracleCorrection
+				FlaggedFrameReview *oracleReview `json:"flagged_frame_review"`
+				File               string
+				From, To           int
+				Label              string
+				ExpectedState      string `json:"expected_state"`
 			}
 		} `json:"eye_checked_by_claude"`
 	}
 	readOracleJSON(t, "testdata/labels-2026-12-12.json", &oracle)
 	var references oracleBaseline
 	readOracleJSON(t, "testdata/labelled-baselines-2026-12-12.json", &references)
+	if references.PictureVersion != picturestats.Version {
+		t.Fatal("picture version changed, regenerate the full-cache oracle")
+	}
 	if !reflect.DeepEqual(references.Params, DefaultParams()) {
 		t.Fatal("changed params require a full-cache baseline replay and a new held-out evaluation")
 	}
 	for _, r := range oracle.Eye.Labels {
 		for n := r.From; n <= r.To; n++ {
-			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label, ExpectedState: r.ExpectedState})
+			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label, ExpectedState: r.ExpectedState, Correction: r.Correction, FlaggedFrameReview: r.FlaggedFrameReview})
 		}
 	}
 	labels := map[string]oracleLabel{}
 	for _, l := range oracle.Labels {
+		if l.Correction != nil {
+			l.Label = l.Correction.Label
+			l.ExpectedState = l.Correction.ExpectedState
+		}
 		labels[fmt.Sprintf("%s/%d", l.File, l.Second)] = l
 	}
 	// These are asserted failures, not skips. A resolved miss must be removed
 	// explicitly. The existing whole-frame measures dilute narrow RF bands.
 	misses := map[string]string{
 		"VID00002.mov/77":  "clean scene has excess HF and low match, twelve snow flags; whole-frame texture ambiguity",
-		"VID00002.mov/100": "thin band fails the low-match RF gate",
-		"VID00002.mov/206": "narrow displaced band fails the low-match RF gate",
-		"VID00004.mov/21":  "thin line in a tumble, rowjit within 1.1 MAD",
-		"VID00004.mov/178": "narrow chroma bands, rowjit within 2.5 MAD and no excess-HF outlier",
-		"VID00006.mov/140": "low-match gate: match stayed at or above match_max while damaged",
-		"VID00006.mov/287": "held-out transition has two flagged picture frames out of thirteen, below the three-frame bar",
-		"VID00002.mov/244": "eye-checked rainbow frame escapes low-match gate; steady surrounding STATS screen and isolated damage below the three-frame bar",
+		"VID00004.mov/178": "no regional corroboration; narrow chroma bands, rowjit within 2.5 MAD and no excess-HF outlier",
+		"VID00006.mov/140": "no regional corroboration; whole-frame match stayed at or above match_max while damaged",
+		"VID00006.mov/287": "transition has two flagged picture frames out of thirteen, below the three-frame bar",
+		"VID00002.mov/244": "no regional corroboration; eye-checked rainbow frame escapes whole-frame low-match gate",
 	}
 	seen := map[string]bool{}
 	for _, l := range oracleLogs(t) {
@@ -134,8 +154,8 @@ func TestLabelledSecondsOracle(t *testing.T) {
 				t.Fatal("fixture baseline absent")
 			}
 			s := replayOracleLog(t, l, reference.Baseline)
-			if label.Label == "borderline" {
-				t.Logf("borderline eye check, no asserted state, breakup %.4f, state %s", s.Breakup, s.State)
+			if label.Label == "borderline" || label.FlaggedFrameReview != nil && label.FlaggedFrameReview.Status == "disputed" {
+				t.Logf("borderline or disputed eye check, no asserted state, breakup %.4f, state %s", s.Breakup, s.State)
 				return
 			}
 			pass := s.State == "breakup"
@@ -159,7 +179,7 @@ func TestLabelledSecondsOracle(t *testing.T) {
 				t.Fatalf("unexpected oracle miss, %+v", s)
 			}
 			if label.File == "VID00002.mov" && label.Second == 101 {
-				if s.ColourLoss != 4.0/60 || s.ColourNoise != 1.0/60 {
+				if s.ColourLoss != 4.0/60 || s.ColourNoise != 3.0/60 {
 					t.Fatalf("separate measured colour shares changed, %+v", s)
 				}
 			}

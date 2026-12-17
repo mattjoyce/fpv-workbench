@@ -49,6 +49,8 @@ func TestQualityGoldenBytesAndSecondRunUnchanged(t *testing.T) {
 	// A different method identity already on Anam is left standing.
 	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeVideoQuality, Source: Source,
 		ContentHash: "sha256:old-method", Payload: json.RawMessage(`{"id":"vq:884c356c9aa8/noise-metrics-c320348"}`)})
+	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeVideoQuality, Source: Source,
+		ContentHash: "sha256:previous-workbench", Payload: json.RawMessage(`{"id":"vq:0ca407426c1e/workbench-breakup-1"}`)})
 	first := r.mustPropose()
 	if c := counts(first, TypeVideoQuality); c != (Counts{New: 1}) {
 		t.Fatalf("first %+v", c)
@@ -79,7 +81,7 @@ func TestQualityGoldenBytesAndSecondRunUnchanged(t *testing.T) {
 		t.Fatal("rerun changed bytes")
 	}
 	for _, f := range first.Report.Facts {
-		if f.ID == "vq:884c356c9aa8/noise-metrics-c320348" {
+		if f.ID == "vq:884c356c9aa8/noise-metrics-c320348" || f.ID == "vq:0ca407426c1e/workbench-breakup-1" {
 			t.Fatal("old identity proposed")
 		}
 	}

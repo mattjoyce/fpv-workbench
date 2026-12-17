@@ -94,6 +94,23 @@ func TestBothClipJobsShareOneReadAndCacheIndependently(t *testing.T) {
 	if diff.Data[0] != traces.Missing || diff.Data[1] == traces.Missing {
 		t.Fatal(diff.Data[:2])
 	}
+	// The burst compares each frame's colour with the frame before. Extract
+	// reuses one decode buffer, so only its own copies of the previous planes
+	// keep a later burst from comparing a frame with itself and reading zero.
+	burst, ok := file.Logs[0].Column("chroma_burst")
+	if !ok || burst.Data[0] != traces.Missing {
+		t.Fatalf("first burst %v %v", ok, burst.Data[:1])
+	}
+	moved := false
+	for _, v := range burst.Data[1:] {
+		if v == traces.Missing {
+			t.Fatal("a burst after frame zero is missing")
+		}
+		moved = moved || v > 0
+	}
+	if !moved {
+		t.Fatal("every burst after frame zero is zero on a moving colour clip")
+	}
 	// Keep motion cached but remove the picture entry. Only picture runs again.
 	entry, err := key.Path()
 	if err != nil {

@@ -94,7 +94,7 @@ func TestSignatureThresholds(t *testing.T) {
 			t.Parallel()
 			f := madeClip("c", 1).Frames[0]
 			tc.change(&f)
-			b := &Baseline{Spread{20, 1}, Spread{2, 1}, Spread{3, 1}, Spread{1, 1}}
+			b := &Baseline{Sat: Spread{20, 1}, RowJit: Spread{2, 1}, HFExc: Spread{3, 1}, ChromaHF: Spread{1, 1}}
 			if got := signatures(f, b, DefaultParams()); got != tc.want {
 				t.Fatalf("%+v want %+v", got, tc.want)
 			}
@@ -234,10 +234,10 @@ func TestQualityReportDeterminismAndParams(t *testing.T) {
 	}
 	want := map[string]float64{
 		"colour_ratio": 0.1, "mad_multiplier": 6, "tearing_mad_multiplier": 3,
-		"chroma_mad_multiplier": 3, "match_max": 0.1, "frozen_max": 0.1,
+		"chroma_mad_multiplier": 3, "regional_match_max": 0.3, "regional_mad_multiplier": 6, "regional_radius_s": 1, "match_max": 0.1, "frozen_max": 0.1,
 		"black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5,
 		"static_hf_min": 25, "static_diff_min": 30, "static_sat_max": 1,
-		"no_picture_share": 0.8, "breakup_min_frames": 3,
+		"no_picture_share": 0.8, "breakup_min_frames": 3, "regional_min_frames": 1,
 	}
 	if !reflect.DeepEqual(params, want) {
 		t.Fatal(params)
@@ -252,6 +252,7 @@ func TestInvalidQualityInputs(t *testing.T) {
 	}{
 		{"rate", func(c *Clip, _ *Params) { c.FPSNum = 0 }},
 		{"nonfinite frame", func(c *Clip, _ *Params) { c.Frames[0].Sat = math.NaN() }},
+		{"regional frame bar", func(_ *Clip, p *Params) { p.RegionalMinFrames = 0 }},
 		{"negative threshold", func(_ *Clip, p *Params) { p.BlackMax = -1 }},
 		{"nonfinite threshold", func(_ *Clip, p *Params) { p.MADMultiplier = math.Inf(1) }},
 		{"ratio", func(_ *Clip, p *Params) { p.ColourRatio = 2 }},
@@ -347,5 +348,192 @@ func TestSignatureThresholdProductsRoundBeforeAdding(t *testing.T) {
 	f.RowJit, f.HFExc, f.ChromaHF = math.Nextafter(threshold, math.Inf(1)), math.Nextafter(threshold, math.Inf(1)), math.Nextafter(threshold, math.Inf(1))
 	if got := signatures(f, b, p); !got.tearing || !got.snow || !got.colourNoise {
 		t.Fatalf("above threshold not flagged %+v", got)
+	}
+}
+
+func TestRegionalEvidenceWithRelaxedCameraMatch(t *testing.T) {
+	t.Parallel()
+	b := &Baseline{Sat: Spread{20, 1}, RowJit: Spread{2, 1}, HFExc: Spread{3, 1}, ChromaHF: Spread{1, 1}, BandRowJit: Spread{4, 1}, BandChromaHF: Spread{2, 1}, ChromaBurst: Spread{1, 1}}
+	for _, match := range []*float64{number(0.1), number(0.2)} {
+		f := madeClip("c", 1).Frames[0]
+		f.Match = match
+		f.BandRowJit = 11
+		if got := signatures(f, b, DefaultParams()); got.any() {
+			t.Fatal("one derivative is insufficient", got)
+		}
+		f.BandChromaHF = 9
+		if got := signatures(f, b, DefaultParams()); got.any() {
+			t.Fatal(got)
+		}
+		f.ChromaBurst = number(8)
+		if got := signatures(f, b, DefaultParams()); !got.tearing || !got.colourNoise {
+			t.Fatal(got)
+		}
+		f.BandRowJit = 10 // Strict regional threshold equality does not tear.
+		if got := signatures(f, b, DefaultParams()); got.tearing || !got.colourNoise {
+			t.Fatal(got)
+		}
+		f.LumaMean = 0
+		if got := signatures(f, b, DefaultParams()); got.any() {
+			t.Fatal("no-picture is not damage", got)
+		}
+	}
+}
+
+func TestRegionalSceneReferenceAndStateBar(t *testing.T) {
+	t.Parallel()
+	c := madeClip("c", 600)
+	for i := range c.Frames {
+		c.Frames[i].Match = number(0.2)
+		c.Frames[i].BandRowJit = 1
+		c.Frames[i].BandChromaHF = 1
+		c.Frames[i].ChromaBurst = number(1)
+		if i >= 360 {
+			c.Frames[i].BandRowJit = 10
+			c.Frames[i].BandChromaHF = 10
+			c.Frames[i].ChromaBurst = number(10)
+		}
+	}
+	clean := analyzeOne(t, c)
+	for _, s := range clean.Seconds {
+		if s.State != "clean" {
+			t.Fatal("persistent scene shift", s)
+		}
+	}
+	c.Frames[420].BandRowJit = 30
+	c.Frames[420].ChromaBurst = number(30)
+	if s := analyzeOne(t, c).Seconds[7]; s.State != "breakup" || s.Regional != 1.0/60 {
+		t.Fatal("isolated regional flag", s)
+	}
+	c.Frames[421] = c.Frames[420]
+	if s := analyzeOne(t, c).Seconds[7]; s.State != "breakup" || s.Regional != 2.0/60 {
+		t.Fatal("two regional frames cross the bar", s)
+	}
+	c.Frames[422] = c.Frames[420]
+	out := analyzeOne(t, c)
+	s := out.Seconds[7]
+	if s.State != "breakup" || s.Breakup != 3.0/60 || s.Regional != 3.0/60 || s.Snow == nil || *s.Snow != 0 {
+		t.Fatal("corroborated regional bands", s)
+	}
+	summary, err := Summarize(c, out.Baseline, DefaultParams())
+	if err != nil || summary.Fraction != 3.0/600 {
+		t.Fatal(summary, err)
+	}
+}
+
+func TestRegionalZeroBurstThreshold(t *testing.T) {
+	t.Parallel()
+	f := madeClip("c", 1).Frames[0]
+	f.Match = number(0.2)
+	f.BandRowJit = 10
+	f.ChromaBurst = number(0)
+	b := &Baseline{Sat: Spread{20, 1}}
+	if got := signatures(f, b, DefaultParams()); got.any() {
+		t.Fatal("zero burst does not flag", got)
+	}
+	f.ChromaBurst = number(math.Nextafter(0, math.Inf(1)))
+	if got := signatures(f, b, DefaultParams()); !got.regional || !got.tearing {
+		t.Fatal("positive burst exceeds zero reference", got)
+	}
+}
+
+func TestRegionalMatchGate(t *testing.T) {
+	t.Parallel()
+	f := madeClip("c", 1).Frames[0]
+	f.BandRowJit = 20
+	f.ChromaBurst = number(20)
+	b := &Baseline{Sat: Spread{20, 1}}
+	for _, match := range []*float64{nil, number(0.3), number(0.8)} {
+		f.Match = match
+		if got := signatures(f, b, DefaultParams()); got.any() {
+			t.Fatal("regional match gate", got)
+		}
+	}
+	f.Match = number(0.2)
+	if got := signatures(f, b, DefaultParams()); !got.tearing || !got.regional {
+		t.Fatal("relaxed regional match", got)
+	}
+}
+
+func TestRegionalChromaGainInvariance(t *testing.T) {
+	t.Parallel()
+	c := madeClip("c", 180)
+	for i := range c.Frames {
+		noise := float64(i%11-5) / 10
+		f := &c.Frames[i]
+		f.Match = number(0.2)
+		f.ChromaHF = 1 + noise/5
+		f.BandChromaHF = 2 + noise/4
+		f.ChromaBurst = number(1 + noise/3)
+	}
+	for i := 70; i < 75; i++ {
+		c.Frames[i].BandChromaHF = 20
+		c.Frames[i].ChromaBurst = number(20)
+	}
+	before := analyzeOne(t, c)
+	if before.Baseline.ChromaBurst.MAD == 0 || before.Seconds[1].Regional != 5.0/60 {
+		t.Fatal(before)
+	}
+	for i := range c.Frames {
+		f := &c.Frames[i]
+		f.Sat /= 2
+		f.ChromaHF /= 2
+		f.BandChromaHF /= 2
+		f.ChromaBurst = number(*f.ChromaBurst / 2)
+	}
+	after := analyzeOne(t, c)
+	if !reflect.DeepEqual(before.Seconds, after.Seconds) {
+		t.Fatal("regional colour gain changed shares")
+	}
+}
+
+func TestClipWithoutBursts(t *testing.T) {
+	t.Parallel()
+	for _, measured := range []bool{false, true} {
+		c := madeClip("no-bursts", 180)
+		for i := range c.Frames {
+			f := &c.Frames[i]
+			f.Match = number(0.2)
+			f.BandChromaHF = float64(i % 17)
+			f.BandRowJit = float64(i % 13)
+			if measured {
+				f.ChromaBurst = number(0)
+			}
+		}
+		out := analyzeOne(t, c)
+		if out.Baseline.ChromaBurst != (Spread{}) {
+			t.Fatal(out.Baseline)
+		}
+		for _, s := range out.Seconds {
+			wantCoverage := 0
+			if measured {
+				wantCoverage = s.PictureFrames
+			}
+			if s.State != "clean" || s.Regional != 0 || s.RegionalMeasuredFrames != wantCoverage {
+				t.Fatal(s)
+			}
+		}
+	}
+}
+
+func TestRegionalStateBarParam(t *testing.T) {
+	t.Parallel()
+	p := DefaultParams()
+	if p.RegionalMinFrames != 1 || p.BreakupMinFrames != 3 {
+		t.Fatal(p)
+	}
+	p.RegionalMinFrames = 2
+	seconds := []Second{
+		{Frames: 60, PictureFrames: 60, Breakup: 1, Regional: 1},
+		{Frames: 60, PictureFrames: 60, Breakup: 2, Regional: 2},
+		{Frames: 60, PictureFrames: 60, Breakup: 2},
+		{Frames: 60, PictureFrames: 60, Breakup: 3},
+		{Frames: 60, PictureFrames: 12, Breakup: 2, Regional: 2, NoPicture: 48},
+	}
+	finishSeconds(seconds, p)
+	for i, want := range []string{"clean", "breakup", "clean", "breakup", "no-picture"} {
+		if seconds[i].State != want {
+			t.Fatalf("bin %d got %s want %s", i, seconds[i].State, want)
+		}
 	}
 }

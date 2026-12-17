@@ -10,14 +10,20 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 
+	picturestats "github.com/mattjoyce/fpv-workbench/internal/picture"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 var oracleCache = flag.String("oracle-cache", "", "read-only cache containing index.json")
 var oracleOutput = flag.String("oracle-output", "", "write full replay JSON here")
+var oracleFlags = flag.String("oracle-flags", "", "write regional flagged frame details")
+
+var oracleFrames = flag.String("oracle-frames", "", "write adapted full-clip measures here")
+
 var oracleRegenerate = flag.Bool("oracle-regenerate", false, "replace committed oracle fixture and baselines")
 
 // TestReplayCache never decodes media. It reads and verifies one cache output
@@ -36,11 +42,15 @@ func TestReplayCache(t *testing.T) {
 	for _, e := range index {
 		dir := filepath.Join(*oracleCache, e.Entry)
 		var manifest struct {
+			JobVersion   string `json:"job_version"`
 			Result       string
 			OutputSHA256 string `json:"output_sha256"`
 			SourceSHA256 string `json:"source_sha256"`
 		}
 		readOracleJSON(t, filepath.Join(dir, "manifest.json"), &manifest)
+		if e.Job == "picture-stats" && manifest.JobVersion != picturestats.Version {
+			t.Fatalf("stale picture version %s, need %s", manifest.JobVersion, picturestats.Version)
+		}
 		raw, err := os.ReadFile(filepath.Join(dir, "output"))
 		if err != nil {
 			t.Fatal(err)
@@ -76,9 +86,42 @@ func TestReplayCache(t *testing.T) {
 		}
 		clips = append(clips, c)
 	}
+	if *oracleFrames != "" {
+		writeOracleJSON(t, *oracleFrames, clips)
+	}
 	results, err := Analyze(clips, DefaultParams())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if *oracleFlags != "" {
+		var flags []struct {
+			File                 string
+			Frame                int
+			Burst                *float64
+			Match                *float64
+			ColourNoise, Tearing bool
+		}
+		for _, c := range clips {
+			var b *Baseline
+			for _, r := range results {
+				if r.ID == c.ID {
+					b = r.Baseline
+				}
+			}
+			for i, f := range c.Frames {
+				sig := signatures(f, frameBaseline(c, i, b, DefaultParams()), DefaultParams())
+				if sig.regional {
+					flags = append(flags, struct {
+						File                 string
+						Frame                int
+						Burst                *float64
+						Match                *float64
+						ColourNoise, Tearing bool
+					}{c.ID, i, f.ChromaBurst, f.Match, sig.colourNoise, sig.tearing})
+				}
+			}
+		}
+		writeOracleJSON(t, *oracleFlags, flags)
 	}
 	for _, c := range clips {
 		match := []float64{}
@@ -155,9 +198,10 @@ func TestReplayCache(t *testing.T) {
 	}
 	fixture := traces.File{Kind: traces.KindPicture}
 	references := struct {
-		Params Params         `json:"params"`
-		Clips  map[string]any `json:"clips"`
-	}{DefaultParams(), map[string]any{}}
+		PictureVersion string         `json:"picture_version"`
+		Params         Params         `json:"params"`
+		Clips          map[string]any `json:"clips"`
+	}{picturestats.Version, DefaultParams(), map[string]any{}}
 	for _, result := range results {
 		file := result.ID
 		references.Clips[file] = struct {
@@ -186,12 +230,22 @@ func TestReplayCache(t *testing.T) {
 			if start < 0 {
 				t.Fatal("label outside clip")
 			}
+
+			// Preserve one second on either side so local regional baselines
+			// replay identically to the full clip. The 12-12 recorder is 60 Hz.
+			if c.FPSNum != 60*c.FPSDen {
+				t.Fatal("context fixture requires the 12-12 60 Hz clock")
+			}
+			targetStart := start
+			start = max(0, start-60)
+			end = min(len(c.Frames), end+60)
 			l := traces.Log{Index: len(fixture.Logs) + 1, Rows: end - start, Info: map[string]string{}}
 			for k, v := range p.Info {
 				l.Info[k] = v
 			}
 			l.Info["file"] = file
 			l.Info["second"] = strconv.Itoa(second)
+			l.Info["target_bin"] = strconv.Itoa((targetStart - start) / 60)
 			for _, col := range p.Columns {
 				col.Data = col.Data[start:end]
 				l.Columns = append(l.Columns, col)
@@ -205,6 +259,9 @@ func TestReplayCache(t *testing.T) {
 				match.Data = append(match.Data, v)
 			}
 			l.Columns = append(l.Columns, match)
+			if got := replayOracleLog(t, l, result.Baseline); !reflect.DeepEqual(got, result.Seconds[second]) {
+				t.Fatalf("context replay differs for %s/%d, got %+v want %+v", file, second, got, result.Seconds[second])
+			}
 			fixture.Logs = append(fixture.Logs, l)
 		}
 	}

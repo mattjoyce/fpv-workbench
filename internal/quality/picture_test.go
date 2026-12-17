@@ -39,3 +39,19 @@ func TestPictureClipMatchClock(t *testing.T) {
 		})
 	}
 }
+
+func TestPictureClipRejectsAbsentRegionalEvidence(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		p := picturestats.NewLog(720, 480, 60, 1)
+		picturestats.Append(&p, 0, picturestats.Stats{LumaMean: 100, LumaSD: 30})
+		if missing {
+			p.Columns[len(p.Columns)-2].Data[0] = traces.Missing
+		} else {
+			p.Columns = p.Columns[:len(p.Columns)-1]
+		}
+		if _, err := PictureClip("c", p, nil); err == nil {
+			t.Fatal("stale or missing regional evidence became zero")
+		}
+	}
+}

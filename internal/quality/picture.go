@@ -55,7 +55,7 @@ func PictureClip(id string, picture traces.Log, motion *traces.Log) (Clip, error
 }
 
 func readPictureColumns(c *Clip, picture traces.Log) error {
-	names := []string{"sat", "rowjit", "hf_exc", "luma_mean", "luma_sd", "hf", "chroma_hf", "diff_prev"}
+	names := []string{"sat", "rowjit", "hf_exc", "luma_mean", "luma_sd", "hf", "chroma_hf", "diff_prev", "band_rowjit", "band_chroma_hf", "chroma_burst"}
 	for _, name := range names {
 		col, ok := picture.Column(name)
 		if !ok || len(col.Data) != len(c.Frames) {
@@ -63,7 +63,7 @@ func readPictureColumns(c *Clip, picture traces.Log) error {
 		}
 		for i, raw := range col.Data {
 			if raw == traces.Missing {
-				if name == "diff_prev" {
+				if name == "diff_prev" || name == "chroma_burst" {
 					continue
 				}
 				return fmt.Errorf("picture column %s has missing measure", name)
@@ -85,6 +85,12 @@ func readPictureColumns(c *Clip, picture traces.Log) error {
 				f.HF = v
 			case "chroma_hf":
 				f.ChromaHF = v
+			case "band_rowjit":
+				f.BandRowJit = v
+			case "band_chroma_hf":
+				f.BandChromaHF = v
+			case "chroma_burst":
+				f.ChromaBurst = &v
 			case "diff_prev":
 				f.DiffPrev = &v
 			}
