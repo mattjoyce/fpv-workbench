@@ -197,9 +197,6 @@ func (b *build) validate() error {
 	for _, l := range b.lines {
 		if err := b.defs[l.typ].check(l.id, l.payload); err != nil {
 			message := err.Error()
-			if l.typ == TypeVideoQuality && b.defs[l.typ].Version == 1 {
-				message += ". Matt must rehearse definitions/media.video-quality.json v2 on the scratch record and publish it before real submission"
-			}
 			bad = append(bad, message)
 		}
 	}

@@ -18,11 +18,11 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-const qualityDraft = "../../definitions/media.video-quality.json"
+const qualityV1 = "testdata/definitions/media.video-quality.json"
 
 func (r *rig) withQuality() *rig {
 	r.t.Helper()
-	d, err := os.ReadFile(qualityDraft)
+	d, err := os.ReadFile(qualityV1)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -38,6 +38,7 @@ func (r *rig) withQuality() *rig {
 		}
 		picture.Append(&l, int64(i)*1000000/60, s)
 	}
+	r.in.Traces = motionFailure{r.in.Traces, extract.ErrNotExtracted}
 	r.tr[clipPath+"/picture-stats"] = traces.File{Schema: traces.Schema, Kind: traces.KindPicture, Logs: []traces.Log{l}}
 	return r
 }
@@ -99,12 +100,15 @@ func TestQualityHasWholeClipRangeFullParamsAndValidatedShape(t *testing.T) {
 	}
 	m := facts[0]
 	if m["id"] != "vq:0ca407426c1e/"+quality.SummaryMethod || m["recording_id"] != "rec:0ca407426c1e" ||
-		m["at"] != find(t, p, TypeRecording)[0]["at"] || m["no_picture_s"] != 0.68 || m["frames"] != 1901.0 ||
+		m["at"] != find(t, p, TypeRecording)[0]["at"] || m["frames"] != 1860.0 ||
 		!reflect.DeepEqual(m["range"], map[string]any{"from_s": 0.0, "to_s": 31.68}) {
 		t.Fatalf("payload %+v", m)
 	}
 	if !reflect.DeepEqual(m["breakup"], map[string]any{"fraction": 0.012, "events": 3.0, "total_s": 0.67, "longest_s": 0.53, "median_s": 0.07}) {
 		t.Fatal(m["breakup"])
+	}
+	if _, ok := m["no_picture_s"]; ok || !strings.Contains(m["note"].(string), "No picture 0.68 s.") {
+		t.Fatal(m)
 	}
 	method := m["method"].(map[string]any)
 	if method["script"] != "fpv-workbench quality" || method["version"] != quality.SummaryMethod {
@@ -144,72 +148,6 @@ func TestQualityHasWholeClipRangeFullParamsAndValidatedShape(t *testing.T) {
 	}
 }
 
-func TestQualityVersion1RejectsWithoutDroppingFields(t *testing.T) {
-	t.Parallel()
-	r := newRig(t).withQuality()
-	r.record.defs[TypeVideoQuality] = stringMustRead(t, "testdata/definitions/media.video-quality.json")
-	p, err := r.propose()
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "no_picture_s") || len(p.Bytes) != 0 {
-		t.Fatalf("%v\n%s", err, p.Bytes)
-	}
-	if !strings.Contains(err.Error(), "rehearse") || !strings.Contains(err.Error(), "publish") {
-		t.Fatal("no definition migration guidance", err)
-	}
-}
-
-func TestQualityVersion1AcceptsFullMethodParams(t *testing.T) {
-	t.Parallel()
-	r := newRig(t).withQuality()
-	p := r.mustPropose()
-	m := find(t, p, TypeVideoQuality)[0]
-	delete(m, "no_picture_s")
-	r.record.defs[TypeVideoQuality] = stringMustRead(t, "testdata/definitions/media.video-quality.json")
-	d, err := r.record.Definition(t.Context(), TypeVideoQuality)
-	if err != nil {
-		t.Fatal(err)
-	}
-	def, err := compile(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := def.check(m["id"].(string), raw); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func stringMustRead(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func TestQualityDraftOnlyAddsOptionalNoPictureSeconds(t *testing.T) {
-	t.Parallel()
-	v1 := readManifest(t, "testdata/definitions/media.video-quality.json")
-	if !reflect.DeepEqual(v1, readManifest(t, "../../definitions/history/media.video-quality.v1.json")) {
-		t.Fatal("history differs")
-	}
-	v2 := readManifest(t, qualityDraft)
-	if sub(v2, "meta")["definition_version"] != 2.0 {
-		t.Fatal("draft is not v2")
-	}
-	sub(v2, "meta")["definition_version"] = 1.0
-	if !reflect.DeepEqual(sub(v1, "meta"), sub(v2, "meta")) {
-		t.Fatal("identity or fact time changed")
-	}
-	delete(sub(v2, "schema", "properties"), "no_picture_s")
-	if !reflect.DeepEqual(sub(v1, "schema"), sub(v2, "schema")) {
-		t.Fatal("v1 schema changed")
-	}
-}
-
 type pictureFailure struct {
 	Traces
 	err error
@@ -221,7 +159,7 @@ func (f pictureFailure) ReadPicture(_ context.Context, _ session.Evidence) (trac
 
 func TestQualityUnavailablePictureIsHeldWithReason(t *testing.T) {
 	t.Parallel()
-	for _, err := range []error{extract.ErrNotExtracted, errors.New("picture-stats failed because the clip is variable rate")} {
+	for _, err := range []error{extract.ErrNotExtracted, &extract.FailedError{File: clipPath, Reason: "variable rate"}} {
 		t.Run(err.Error(), func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
@@ -283,5 +221,112 @@ func TestQualityCancellationWritesNothing(t *testing.T) {
 	p, err := Propose(ctx, r.in)
 	if !errors.Is(err, ErrNotAnswering) || !errors.Is(err, context.Canceled) || len(p.Bytes) > 0 {
 		t.Fatalf("%v %s", err, p.Bytes)
+	}
+}
+
+func TestQualityReadFailuresBlockWithRetry(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"picture-stats", "camera-motion"} {
+		for _, readErr := range []error{extract.ErrCache, errors.New("verification failed"), &extract.FailedError{File: clipPath, Reason: "decoder stopped", RetryMayHelp: true}} {
+			t.Run(input+"/"+readErr.Error(), func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t).withQuality()
+				if input == "picture-stats" {
+					r.in.Traces = pictureFailure{r.in.Traces, readErr}
+				} else {
+					r.in.Traces = motionFailure{r.in.Traces, readErr}
+				}
+				p, err := r.propose()
+				if !errors.Is(err, ErrIncomplete) || !errors.Is(err, ErrRetryable) || len(p.Bytes) != 0 || p.Report.OK {
+					t.Fatalf("%v %+v", err, p.Report)
+				}
+				held := heldFor(p, ReasonFileFailed)
+				if len(held) != 1 || !strings.Contains(held[0].Detail, readErr.Error()) {
+					t.Fatal(p.Report.Held)
+				}
+			})
+		}
+	}
+}
+
+type motionFailure struct {
+	Traces
+	err error
+}
+
+func (f motionFailure) Read(ctx context.Context, ev session.Evidence) (traces.File, error) {
+	if ev.Path == clipPath {
+		return traces.File{}, f.err
+	}
+	return f.Traces.Read(ctx, ev)
+}
+
+func TestQualityOnlyMissingMotionAllowsLowerBound(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).withQuality()
+	r.in.Traces = motionFailure{r.in.Traces, extract.ErrNotExtracted}
+	p := r.mustPropose()
+	if got := find(t, p, TypeVideoQuality); len(got) != 1 || !strings.Contains(got[0]["note"].(string), "lower bound") {
+		t.Fatal(got)
+	}
+}
+
+func TestQualityAtRejectsMalformedRecordingJSON(t *testing.T) {
+	t.Parallel()
+	for _, live := range []bool{false, true} {
+		b := &build{live: map[string]anam.Entry{}}
+		if live {
+			b.live[TypeRecording+"\x00rec:test"] = anam.Entry{Payload: json.RawMessage(`{"at":42}`)}
+		} else {
+			b.lines = []line{{typ: TypeRecording, id: "rec:test", payload: json.RawMessage(`{"at":`)}}
+		}
+		if _, err := b.qualityAt("rec:test"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("live %v got %v", live, err)
+		}
+	}
+}
+
+func TestQualityFPSUsesSamePrecisionAndEmptyBinsAreOptional(t *testing.T) {
+	t.Parallel()
+	s := quality.Summary{FPS: 30000.0 / 1001, NoPictureSeconds: 30}
+	q, err := qualityPayload("rec:0ca407426c1e", "2026-12-12T05:33:28+11:00", s, quality.ClipQuality{}, quality.DefaultParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.FPS.String() != q.Method.Params["fps"].String() || q.FPS.String() != "29.97" {
+		t.Fatal(q)
+	}
+	raw, err := marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRecord(t)
+	def, err := compile(mustDef(t, r, TypeVideoQuality))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := def.check(q.ID, raw); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"bins"`)) {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestQualityNoPicturePayloadValidatesAgainstV1(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).withQuality()
+	l := &r.tr[clipPath+"/picture-stats"].Logs[0]
+	col, ok := l.Column("luma_sd")
+	if !ok {
+		t.Fatal("no luma_sd")
+	}
+	for i := range col.Data {
+		col.Data[i] = 0
+	}
+	p := r.mustPropose()
+	got := find(t, p, TypeVideoQuality)[0]
+	if got["frames"] != 0.0 || got["bins"] != nil || !strings.Contains(got["note"].(string), "No picture 31.68 s.") {
+		t.Fatal(got)
 	}
 }

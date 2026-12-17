@@ -417,7 +417,11 @@ func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
 	default:
 		t.Fatalf("the live analysis.placement is version %d, which these counts do not cover", v)
 	}
-	wantLines += len(find(t, a, TypeVideoQuality))
+	const wantQuality = 5 // VID00002 through VID00006 have recording facts.
+	if n := len(find(t, a, TypeVideoQuality)); n != wantQuality {
+		t.Fatalf("%d video quality summaries, want %d", n, wantQuality)
+	}
+	wantLines += wantQuality
 	if n := len(lines(a)); n != wantLines || proposed != wantProposed || len(a.Report.ClipPlacements) != 11 {
 		t.Fatalf("%d lines (want %d), %d clip placements proposed (want %d) of %d", n, wantLines, proposed, wantProposed, len(a.Report.ClipPlacements))
 	}
@@ -507,8 +511,8 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.Version != 2 {
-		t.Skip("video-quality summaries need the scratch rehearsal and published v2 definition")
+	if def.Version != 1 {
+		t.Fatalf("live video-quality is version %d, want v1", def.Version)
 	}
 	out := t.TempDir()
 	first, err := Run(t.Context(), cfg, parity, Options{Version: "test", Out: out})
@@ -542,7 +546,7 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 		t.Logf("%-28s new %2d supersede %2d unchanged %2d", typ, c.New, c.Supersede, c.Unchanged)
 	}
 	q := first.Report.Summary[TypeVideoQuality]
-	if q.Supersede != 0 || q.New+q.Unchanged != len(find(t, first, TypeVideoQuality)) {
+	if q.Supersede != 0 || q.New+q.Unchanged != 5 || len(find(t, first, TypeVideoQuality)) != 5 {
 		t.Fatalf("quality summaries must be new or unchanged, got %+v", q)
 	}
 	if n := total.New + total.Supersede + total.Unchanged; n != 78 {

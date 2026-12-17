@@ -26,7 +26,7 @@ import (
 )
 
 // fakeRecord is an invented Anam with the existing manifest cuts from W 453,
-// the video quality v2 draft, and the facts it is told it holds.
+// the video quality v1 catalog snapshot, and the facts it is told it holds.
 type fakeRecord struct {
 	defs    map[string]string // type -> manifest text, so a test can break one
 	entries []anam.Entry
@@ -39,9 +39,6 @@ func newRecord(t *testing.T) *fakeRecord {
 	r := &fakeRecord{defs: map[string]string{}}
 	for _, typ := range Types {
 		file := filepath.Join("testdata", "definitions", typ+".json")
-		if typ == TypeVideoQuality {
-			file = qualityDraft
-		}
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

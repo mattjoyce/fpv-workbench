@@ -1,6 +1,9 @@
 package quality
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -26,7 +29,7 @@ func TestSummaryFrameRunsAndPictureDenominators(t *testing.T) {
 	// does not. Every run ends at the end of its final flagged frame.
 	if s.Events != 3 || s.Fraction != 22.0/1860 || s.NoPictureSeconds != 41.0/60 ||
 		s.TotalSeconds != 40.0/60 || s.LongestSeconds != 32.0/60 || s.MedianSeconds != 4.0/60 ||
-		s.Frames != 1901 || s.DurationSeconds != 1901.0/60 {
+		s.Frames != 1860 || s.DurationSeconds != 1901.0/60 {
 		t.Fatalf("summary %+v", s)
 	}
 	want := []SummaryBin{{0, 30, 18.0 / 1800}, {30, 1901.0 / 60, 4.0 / 60}}
@@ -96,5 +99,66 @@ func TestSummaryRejectsBadInput(t *testing.T) {
 	c.FPSNum, p.BreakupMinFrames = 60, 0
 	if _, err := Summarize(c, nil, p); err == nil {
 		t.Fatal("bad Params accepted")
+	}
+}
+
+func TestSummaryOmitsBinsWithoutPicture(t *testing.T) {
+	t.Parallel()
+	c := madeClip("clip", 5400)
+	for i := 1800; i < 3600; i++ {
+		c.Frames[i].LumaSD = 0
+	}
+	q := analyzeOne(t, c)
+	s, err := Summarize(c, q.Baseline, DefaultParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SummaryBin{{0, 30, 0}, {60, 90, 0}}
+	if !reflect.DeepEqual(s.Bins, want) {
+		t.Fatalf("%+v want %+v", s.Bins, want)
+	}
+}
+
+func TestSummaryAgreesWithAnalyzeFrameCounts(t *testing.T) {
+	t.Parallel()
+	for _, rate := range [][2]int{{60, 1}, {30000, 1001}} {
+		c := madeClip("clip", 1901)
+		c.FPSNum, c.FPSDen = rate[0], rate[1]
+		for i := range c.Frames {
+			if i%7 == 0 {
+				c.Frames[i].Sat = 1
+			}
+			if i%11 == 0 {
+				c.Frames[i].LumaSD = 0
+			}
+		}
+		q := analyzeOne(t, c)
+		s, err := Summarize(c, q.Baseline, DefaultParams())
+		if err != nil {
+			t.Fatal(err)
+		}
+		picture, affected, absent := 0, 0, 0
+		for _, sec := range q.Seconds {
+			picture += sec.PictureFrames
+			affected += int(math.Round(sec.Breakup * float64(sec.PictureFrames)))
+			absent += int(math.Round(sec.NoPicture * float64(sec.Frames)))
+		}
+		if s.Frames != picture || s.Fraction != float64(affected)/float64(picture) || s.NoPictureSeconds != float64(absent*rate[1])/float64(rate[0]) {
+			t.Fatalf("rate %v summary %+v counts %d %d %d", rate, s, picture, affected, absent)
+		}
+	}
+}
+
+func TestSummaryMethodPinsDefaultsAndAlgorithm(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(DefaultParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != summaryParamsSHA256 {
+		t.Fatalf("DefaultParams hash %s differs from %s, bump SummaryMethod", got, summaryParamsSHA256)
+	}
+	if SummaryMethod != "workbench-breakup-1" || summaryAlgorithm != "picture-signatures-1/30s-picture-bins/merge-0.3s" {
+		t.Fatal("algorithm identity changed, bump SummaryMethod and its pinned contract")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/quality"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
@@ -17,8 +18,8 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
-// VideoQuality follows anam_measure.py's summary shape. No-picture seconds are
-// version 2's one addition; no field is dropped to fit a closed live schema.
+// VideoQuality follows the v1 definition. Frames counts analysed picture
+// frames, and the note reports no-picture duration outside that denominator.
 type VideoQuality struct {
 	ID          string         `json:"id"`
 	RecordingID string         `json:"recording_id"`
@@ -27,9 +28,8 @@ type VideoQuality struct {
 	Range       QualityRange   `json:"range"`
 	FPS         wire.Num       `json:"fps"`
 	Frames      wire.Num       `json:"frames"`
-	NoPictureS  wire.Num       `json:"no_picture_s"`
 	Breakup     QualityBreakup `json:"breakup"`
-	Bins        []QualityBin   `json:"bins"`
+	Bins        []QualityBin   `json:"bins,omitempty"`
 	Note        string         `json:"note"`
 }
 
@@ -98,7 +98,12 @@ func (b *build) qualityClips(ctx context.Context) ([]quality.Clip, error) {
 			return nil, fmt.Errorf("%w: reading picture-stats: %w", ErrNotAnswering, cerr)
 		}
 		if err != nil {
-			b.hold("video quality", ev.Path, "picture-stats-unavailable", err.Error())
+			var failed *extract.FailedError
+			if errors.Is(err, extract.ErrNotExtracted) || errors.As(err, &failed) && !failed.RetryMayHelp {
+				b.hold("video quality", ev.Path, "picture-stats-unavailable", err.Error())
+			} else {
+				b.fail("video quality", align.Result{File: ev.Path, SHA256: b.qualityDigest(ev)}, err.Error(), true)
+			}
 			continue
 		}
 		clips = append(clips, c)
@@ -113,7 +118,10 @@ func (b *build) addVideoQuality(c quality.Clip, q quality.ClipQuality, p quality
 		return nil
 	}
 	recID := "rec:" + idPrefix(digest)
-	at := b.qualityAt(recID)
+	at, err := b.qualityAt(recID)
+	if err != nil {
+		return err
+	}
 	if at == "" {
 		b.hold("video quality", q.ID, "recording-time-unavailable", "neither this proposal nor Anam holds the recording's start time")
 		return nil
@@ -147,31 +155,52 @@ func (b *build) qualityClip(ctx context.Context, ev session.Evidence) (quality.C
 		return quality.Clip{}, err
 	}
 	if f.Kind != traces.KindPicture || len(f.Logs) != 1 || f.Logs[0].Rows == 0 {
-		return quality.Clip{}, errors.New("picture-stats must contain one nonempty picture log")
+		return quality.Clip{}, &extract.FailedError{File: ev.Path, Reason: "picture-stats must contain one nonempty picture log"}
 	}
 	var motion *traces.Log
-	if m, err := b.in.Traces.Read(ctx, ev); err == nil && m.Kind == traces.KindVideo && len(m.Logs) == 1 {
+	m, err := b.in.Traces.Read(ctx, ev)
+	switch {
+	case errors.Is(err, extract.ErrNotExtracted):
+		// Only a missing camera-motion cache permits a lower-bound summary.
+	case err != nil:
+		return quality.Clip{}, fmt.Errorf("camera-motion: %w", err)
+	case m.Kind != traces.KindVideo || len(m.Logs) != 1:
+		return quality.Clip{}, errors.New("camera-motion must contain one video log")
+	default:
 		motion = &m.Logs[0]
 	}
-	return quality.PictureClip(ev.Path, f.Logs[0], motion)
+	c, err := quality.PictureClip(ev.Path, f.Logs[0], motion)
+	if err != nil {
+		return quality.Clip{}, &extract.FailedError{File: ev.Path, Reason: err.Error()}
+	}
+	return c, nil
 }
 
 // qualityAt follows the recording proposed on this run, or its held time when
 // the clip could not be placed again. The range itself never uses a placement.
-func (b *build) qualityAt(recID string) string {
+func (b *build) qualityAt(recID string) (string, error) {
+	var payload json.RawMessage
+	for _, l := range b.lines {
+		if l.typ == TypeRecording && l.id == recID {
+			payload = l.payload
+			break
+		}
+	}
+	if payload == nil {
+		if e, ok := b.live[TypeRecording+"\x00"+recID]; ok {
+			payload = e.Payload
+		}
+	}
+	if payload == nil {
+		return "", nil
+	}
 	var rec struct {
 		At string `json:"at"`
 	}
-	for _, l := range b.lines {
-		if l.typ == TypeRecording && l.id == recID {
-			_ = json.Unmarshal(l.payload, &rec)
-			return rec.At
-		}
+	if err := json.Unmarshal(payload, &rec); err != nil {
+		return "", fmt.Errorf("%w: recording time of %s: %w", ErrInvalid, recID, err)
 	}
-	if e, ok := b.live[TypeRecording+"\x00"+recID]; ok {
-		_ = json.Unmarshal(e.Payload, &rec)
-	}
-	return rec.At
+	return rec.At, nil
 }
 
 func qualityPayload(recID, at string, s quality.Summary, q quality.ClipQuality, params quality.Params) (VideoQuality, error) {
@@ -182,10 +211,9 @@ func qualityPayload(recID, at string, s quality.Summary, q quality.ClipQuality, 
 	out := VideoQuality{ID: "vq:" + strings.TrimPrefix(recID, "rec:") + "/" + quality.SummaryMethod,
 		RecordingID: recID, At: at, Method: QualityMethod{Script: "fpv-workbench quality", Version: quality.SummaryMethod, Params: values},
 		Range: QualityRange{wire.Fixed(0, 2), wire.Fixed(s.DurationSeconds, 2)}, FPS: wire.Fixed(s.FPS, 2), Frames: wire.Int(int64(s.Frames)),
-		NoPictureS: wire.Fixed(s.NoPictureSeconds, 2),
-		Breakup:    QualityBreakup{wire.Fixed(s.Fraction, 3), wire.Int(int64(s.Events)), wire.Fixed(s.TotalSeconds, 2), wire.Fixed(s.LongestSeconds, 2), wire.Fixed(s.MedianSeconds, 2)},
-		Bins:       []QualityBin{},
-		Note:       "Whole clip on its own clock. Breakup fractions exclude no-picture frames. Merged run durations include intervening gaps. Baseline " + q.BaselineBasis + " from " + strings.Join(q.BaselineClips, ", ") + "."}
+		Breakup: QualityBreakup{wire.Fixed(s.Fraction, 3), wire.Int(int64(s.Events)), wire.Fixed(s.TotalSeconds, 2), wire.Fixed(s.LongestSeconds, 2), wire.Fixed(s.MedianSeconds, 2)},
+		Bins:    []QualityBin{},
+		Note:    "Whole clip on its own clock. No picture " + wire.Fixed(s.NoPictureSeconds, 2).String() + " s. Frames and breakup fractions exclude no-picture frames. Merged run durations include intervening gaps. Baseline " + q.BaselineBasis + " from " + strings.Join(q.BaselineClips, ", ") + "."}
 	for _, bin := range s.Bins {
 		out.Bins = append(out.Bins, QualityBin{wire.Fixed(bin.From, 2), wire.Fixed(bin.To, 2), wire.Fixed(bin.Fraction, 3)})
 	}
@@ -228,6 +256,6 @@ func qualityParams(params quality.Params, fps float64) (map[string]wire.Num, err
 			values[k] = wire.Exact(v)
 		}
 	}
-	values["fps"], values["bin_s"], values["merge_gap_s"] = wire.Exact(fps), wire.Int(quality.SummaryBinSeconds), wire.Exact(quality.SummaryMergeGapSeconds)
+	values["fps"], values["bin_s"], values["merge_gap_s"] = wire.Fixed(fps, 2), wire.Int(quality.SummaryBinSeconds), wire.Exact(quality.SummaryMergeGapSeconds)
 	return values, nil
 }

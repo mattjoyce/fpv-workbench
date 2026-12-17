@@ -7,11 +7,10 @@ The live HTTP endpoint returned 401. No token or other secret was read.
 This is a catalog snapshot, not an authenticated live-definition response.
 
 The existing propose definition fixtures cover the other types. Video quality
-had no fixture before rung 6.4. The new fixture also stands unchanged in
-`definitions/history/media.video-quality.v1.json`.
+had no fixture before rung 6.4.
 
 The v1 method params permit scalar values, including the full quality Params.
-The closed top-level object rejects `no_picture_s`. Tests use the v2 draft in
-`definitions/media.video-quality.json` and prove that v1 rejects the full payload.
-Matt must rehearse the draft on the scratch record and publish it before real
-submission. The draft changes only the version, guidance and one optional field.
+Payloads use v1 unchanged. Analysed frames exclude no-picture frames, the breakup
+fraction uses that denominator, and the note gives no-picture duration. Tests
+validate complete payloads against this snapshot, including all-no-picture clips
+whose optional bins field is absent. No definition migration is needed.
