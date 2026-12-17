@@ -62,7 +62,7 @@ func TestEmptyAndInvalidLogs(t *testing.T) {
 	}{
 		{"empty", traces.KindRadio, nil, false, false},
 		{"absent column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}}, false, false},
-		{"unknown kind", "video", nil, true, false},
+		{"unknown kind", "unsupported", nil, true, false},
 		{"decreasing clock", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{10, 0}}}, true, true},
 		{"overflow", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{-1, math.MaxInt64}}}, true, true},
 		{"huge gap", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0, 1 << 62}}}, true, true},
@@ -106,5 +106,33 @@ func TestAccelerationUsesHeaderOneG(t *testing.T) {
 		if string(b) != tc.want {
 			t.Errorf("acc_1g %v gives %s, want %s", tc.info, b, tc.want)
 		}
+	}
+}
+
+func TestRecordingMedians(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, column, key, want string }{
+		{traces.KindPicture, "luma_mean", "brightness", "[2.5,null,8]"},
+		{traces.KindPicture, "luma_sd", "contrast", "[2.5,null,8]"},
+		{traces.KindPicture, "sat", "saturation", "[2.5,null,8]"},
+		{traces.KindPicture, "hf", "sharpness", "[2.5,null,8]"},
+		{traces.KindPicture, "diff_prev", "motion", "[2.5,null,8]"},
+		{traces.KindVideo, "quality", "match", "[2.5,null,8]"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
+			log := traces.Log{Rows: 7, Columns: []traces.Column{
+				{Name: "time_us", Data: []int64{0, 100000, 200000, 999999, 1000000, 2000000, 2100000}},
+				{Name: tc.column, Decimals: 1, Data: []int64{10, 20, 30, 1000, traces.Missing, 80, traces.Missing}},
+			}}
+			got, err := Bin(tc.kind, log)
+			if err != nil || len(got) != 1 || got[0].Key != tc.key {
+				t.Fatalf("%+v %v", got, err)
+			}
+			b, err := json.Marshal(got[0].V)
+			if err != nil || string(b) != tc.want {
+				t.Fatalf("%s %v", b, err)
+			}
+		})
 	}
 }

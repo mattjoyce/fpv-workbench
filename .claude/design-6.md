@@ -143,6 +143,7 @@ Ask the owner
 2. Will you run the vectors file now and take `internal/picture` at 6.5?
 3. What `CellExc` values did you see on clean and snowy stretches?
 4. When does your ffmpeg run?
+5. (Added after the 6.2 review.) The workbench's `hf_exc` is a whole-frame mean, not your per-cell, OSD-masked `CellExc`, so your lo and hi thresholds do not carry over. And the workbench decodes with bit-exact flags where you use default sws flags. Are both acceptable for 6.5?
 
 ## 5. Questions for Matt, with the answer I would proceed on
 

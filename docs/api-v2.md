@@ -5,10 +5,15 @@ bare routes keep their existing shapes.
 
 ## `GET /api/v2/lanes?id=<fact id>`
 
-Reads the verified trace cache for a radio or blackbox fact in the current
+Reads the verified trace cache for a radio, blackbox or recording fact in the current
 snapshot. It starts no job, opens no source media and never takes the heavy
 slot. A blackbox fact selects its log index, defaulting to 1. Radio selects
 log 1. Decoder version and source digest select the same cache key as extract.
+Recordings select log 1 from `picture-stats` and `camera-motion`, keyed by the
+recording sha256, each job version and ffmpeg version with binary digest.
+Either cached job can contribute independently. Missing, damaged and failed
+entries contribute no lanes; if neither usable log exists the answer is 404.
+An unavailable ffmpeg version also answers 404.
 
 The response has exactly `schema`, `id`, `bin_s` and `lanes`.
 
@@ -40,6 +45,20 @@ including future recording lanes, without a list of known lane keys.
 | current_mean | current | A | mean | 0 to 100 | none |
 | vbat_min | vbat | V | minimum | 0 to 26 | none |
 | acc_z_mean | acc_z | g | mean of raw / 2048 | -8 to 8 | none |
+| brightness | luma_mean | code | median | 0 to 255 | none |
+| contrast | luma_sd | code | median | 0 to 128 | none |
+| saturation | sat | code | median | 0 to 256 | none |
+| sharpness | hf | code | median | 0 to 255 | none |
+| motion | diff_prev | code | median | 0 to 255 | none |
+| match | camera-motion quality | peak | median | 0 to 1 | low |
+
+Recording picture lanes use full-size 8-bit code values. Match is the existing
+camera-motion phase-correlation peak height, not an alignment score. Its sample
+starts on the earlier frame of each consecutive pair, as the motion trace
+records it. All lanes bin on their trace's own clock. Motion skips the Missing
+frame-zero diff_prev. Medians skip Missing cells and average the middle two
+values for an even count; an all-Missing second is null. The last match bin can
+end before the last picture bin because there is one fewer frame pair.
 
 Column decimals are applied before conversion. Values are neither clamped nor
 normalised. `lo` and `hi` are fixed display hints, without per-log baselines.

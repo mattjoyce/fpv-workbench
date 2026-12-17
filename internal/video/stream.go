@@ -156,6 +156,10 @@ func stream(ctx context.Context, ffmpeg, path string, aw, ah int, each func([]by
 	cmd := exec.Command(ffmpeg, "-nostdin", "-v", "error", "-flags", "+bitexact", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", //nolint:gosec,nolintlint // The machine config names ffmpeg.
 		"-vf", fmt.Sprintf("scale=%d:%d:flags=area+accurate_rnd+bitexact+full_chroma_int,format=gray", aw, ah),
 		"-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1")
+	return pipeFrames(ctx, cmd, aw*ah, each)
+}
+
+func pipeFrames(ctx context.Context, cmd *exec.Cmd, size int, each func([]byte)) error {
 	pr, pw := io.Pipe()
 	var errb capped
 	errb.max = 4096
@@ -171,7 +175,7 @@ func stream(ctx context.Context, ffmpeg, path string, aw, ah int, each func([]by
 	}()
 	// The only way reading fails is the tool ending badly or a frame cut short,
 	// so the tool's error, when there is one, is the cause.
-	readErr := readFrames(pr, aw*ah, each)
+	readErr := readFrames(pr, size, each)
 	if readErr != nil {
 		_ = pr.CloseWithError(readErr)
 	}

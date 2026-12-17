@@ -220,3 +220,47 @@ func TestTheContainerProbeIsReadAsFFprobePrintsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestFullSizeYUVKeepsCodeValues(t *testing.T) {
+	t.Parallel()
+	tools := Tools{FFmpeg: tool(t, "ffmpeg"), FFprobe: tool(t, "ffprobe")}
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "planes.yuv")
+	clip := filepath.Join(dir, "planes.avi")
+	// Limited-range luma deliberately includes 16 and 235. Neither is stretched.
+	y := bytes.Repeat([]byte{16, 235}, 24*80/2)
+	cb, cr := bytes.Repeat([]byte{123}, 12*40), bytes.Repeat([]byte{134}, 12*40)
+	frame := append(append(append([]byte{}, y...), cb...), cr...)
+	if err := os.WriteFile(raw, append(append([]byte{}, frame...), frame...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(tools.FFmpeg, "-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "24x80", "-r", "2", "-i", raw, "-c:v", "ffv1", clip)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	count := 0
+	info, n, err := StreamYUV(t.Context(), tools, clip, func(i Info, b []byte) {
+		count++
+		if i.Width != 24 || i.Height != 80 || !bytes.Equal(frame, b) {
+			t.Error("planes changed")
+		}
+	})
+	if err != nil || n != 2 || count != 2 || info.FPS() != 2 {
+		t.Fatalf("%+v %d %d %v", info, n, count, err)
+	}
+}
+
+func TestFullSizeYUVRefusesVariableRate(t *testing.T) {
+	t.Parallel()
+	tools := Tools{FFmpeg: tool(t, "ffmpeg"), FFprobe: tool(t, "ffprobe")}
+	clip := filepath.Join(t.TempDir(), "vfr.mp4")
+	cmd := exec.Command(tools.FFmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=24x80:r=10:d=1", "-vf", "select='not(eq(n,3))'", "-fps_mode", "vfr", "-c:v", "mpeg4", clip)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	called := false
+	_, _, err := StreamYUV(t.Context(), tools, clip, func(Info, []byte) { called = true })
+	if !errors.Is(err, ErrVariableRate) || called {
+		t.Fatalf("called=%v %v", called, err)
+	}
+}

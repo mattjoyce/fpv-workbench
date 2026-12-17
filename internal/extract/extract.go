@@ -1,6 +1,7 @@
 // Package extract turns a session's blackbox and radio logs into typed traces in
-// the cache. Each file is one supervised job, run one at a time through the job
-// queue. It reads only the session folder, so it runs with Anam down.
+// the cache. Jobs run one at a time through the supervised queue. A clip
+// shares one staged copy between camera-motion and picture-stats. It reads only
+// the session folder, so it runs with Anam down.
 package extract
 
 import (
@@ -23,6 +24,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/picture"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -38,9 +40,11 @@ const ReportSchema = "workbench.extract/1"
 const (
 	DecodeJob = "blackbox-decode"
 	RadioJob  = "radio-parse"
-	radioVer  = "2"
+	radioVer  = "3"
 	// MotionJob measures a clip's camera motion, a sample for each pair of frames.
 	MotionJob = "camera-motion"
+	// PictureJob measures raw picture values at the full frame rate.
+	PictureJob = "picture-stats"
 )
 
 // cacheKey names the cache entry of a file's traces. Both extract and the
@@ -51,6 +55,8 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 	switch kind {
 	case traces.KindRadio:
 		return KeyFor(RadioJob, digest, "")
+	case traces.KindPicture:
+		return resolver.Key{Source: digest, Job: PictureJob, Version: picture.Version, Tools: map[string]string{"ffmpeg": toolVersion}}
 	case traces.KindVideo:
 		return resolver.Key{Source: digest, Job: MotionJob, Version: video.EstimatorVersion, Tools: map[string]string{"ffmpeg": toolVersion}}
 	}
@@ -58,7 +64,8 @@ func cacheKey(kind, digest, toolVersion string) resolver.Key {
 }
 
 // TraceKey is the cache key of the traces of a file of the given kind
-// (traces.KindBlackbox, traces.KindRadio or traces.KindVideo), made from the
+// (traces.KindBlackbox, traces.KindRadio, traces.KindVideo or traces.KindPicture),
+// made from the
 // digest of its bytes and, for a blackbox log or a clip, the version of the
 // tool that reads it. Traces.Read builds its key the same way. A reader that
 // holds its own store, as serve does, names an entry by kind with it and not
@@ -258,7 +265,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 			r.Error, r.code = "interrupted before the last file was read", 3
 			break
 		}
-		r.Results = append(r.Results, e.one(ctx, t))
+		r.Results = append(r.Results, e.one(ctx, t)...)
 	}
 	r.finish()
 	return r
@@ -337,7 +344,8 @@ type extractor struct {
 	ffmpeg, ffprobe, ffmpegVersion string
 	videoErr                       error
 	// blocked is why no further job can run, once the queue has refused one.
-	blocked *blockedJobs
+	blocked    *blockedJobs
+	openSource evidenceOpener
 }
 
 type blockedJobs struct {
@@ -381,7 +389,7 @@ func (r *Report) addTool(name, version string) {
 	r.Tools[name] = version
 }
 
-func (e *extractor) one(ctx context.Context, t target) Result {
+func (e *extractor) one(ctx context.Context, t target) []Result {
 	res := Result{File: t.ev.Path, Declared: t.ev.SHA256 != "", Job: RadioJob}
 	switch t.kind {
 	case traces.KindBlackbox:
@@ -390,34 +398,54 @@ func (e *extractor) one(ctx context.Context, t target) Result {
 		res.Job = MotionJob
 	}
 	if e.blocked != nil {
-		return skipped(res, e.blocked.reason, e.blocked.retry)
+		return targetResults(t, skipped(res, e.blocked.reason, e.blocked.retry))
 	}
 	if t.kind == traces.KindBlackbox && e.decoderErr != nil {
-		return skipped(res, "blackbox_decode is not available: "+e.decoderErr.Error(), true)
+		return targetResults(t, skipped(res, "blackbox_decode is not available: "+e.decoderErr.Error(), true))
 	}
 	if t.kind == traces.KindVideo && e.videoErr != nil {
-		return skipped(res, "ffmpeg is not available: "+e.videoErr.Error(), true)
+		return targetResults(t, skipped(res, "ffmpeg is not available: "+e.videoErr.Error(), true))
 	}
 	// The key is the digest of the bytes on disk, never the declared one. A file
 	// that differs from its manifest is refused, and evidence is never fixed.
 	st, err := e.stage(ctx, t.ev.Path)
 	if err != nil {
 		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, context.Canceled) {
-			return e.refused(res, err)
+			return targetResults(t, e.refused(res, err))
 		}
 		res.Status, res.Reason, res.RetryMayHelp = StatusFailed, err.Error(), true
-		return res
+		return targetResults(t, res)
 	}
 	res.SHA256 = st.digest
 	if declared := t.ev.SHA256; declared != "" && declared != st.digest {
 		_ = st.Close() // an unlinked copy; closing frees it, and nothing was written
 		res.Status, res.Reason = StatusFailed, digestMismatch(t.ev.Path, st.digest, declared).Error()
-		return res
+		return targetResults(t, res)
 	}
-	// The copy has no name, so closing it frees it. The queue owns it from here
-	// and closes it once the job is done with it, which may be after this
-	// caller has gone, as when it is cancelled during the copy.
+	defer func() { _ = st.Close() }()
+	out := []Result{e.runStaged(ctx, t, st, res)}
+	if t.kind == traces.KindVideo {
+		t.kind, res.Job = traces.KindPicture, PictureJob
+		out = append(out, e.runStaged(ctx, t, st, res))
+	}
+	return out
+}
+
+func targetResults(t target, res Result) []Result {
+	out := []Result{res}
+	if t.kind == traces.KindVideo {
+		res.Job = PictureJob
+		out = append(out, res)
+	}
+	return out
+}
+
+func (e *extractor) runStaged(ctx context.Context, t target, st *staged, res Result) Result {
+	if e.blocked != nil {
+		return skipped(res, e.blocked.reason, e.blocked.retry)
+	}
 	job, ran := e.job(t, st)
+	st.retain()
 	job.Release = func() { _ = st.Close() }
 	start := time.Now()
 	m, err := e.queue.Do(ctx, job, e.opt.Retry)
@@ -479,7 +507,7 @@ func entryPath(k resolver.Key) string {
 func (e *extractor) job(t target, st *staged) (jobs.Job, *atomic.Bool) {
 	ran := &atomic.Bool{}
 	tool := e.decoderVersion
-	if t.kind == traces.KindVideo {
+	if t.kind == traces.KindVideo || t.kind == traces.KindPicture {
 		tool = e.ffmpegVersion
 	}
 	key := cacheKey(t.kind, st.digest, tool)
@@ -488,6 +516,11 @@ func (e *extractor) job(t target, st *staged) (jobs.Job, *atomic.Bool) {
 		return jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
 			ran.Store(true)
 			return parseRadio(t.ev.Path, st, out)
+		}}, ran
+	case traces.KindPicture:
+		return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
+			ran.Store(true)
+			return e.measurePicture(ctx, t.ev.Path, st, out)
 		}}, ran
 	case traces.KindVideo:
 		return jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error {
@@ -506,7 +539,11 @@ func (e *extractor) job(t target, st *staged) (jobs.Job, *atomic.Bool) {
 // flat whatever the file's size. A cache hit costs the copy and no more.
 func (e *extractor) stage(ctx context.Context, rel string) (*staged, error) {
 	return bounded(ctx, e.cfg.JobTimeout, rel, func() (*staged, error) {
-		return stageFile(e.cfg.DataRoot, filepath.Join(e.cfg.CacheDir, "tmp"), rel)
+		open := e.openSource
+		if open == nil {
+			open = openEvidence
+		}
+		return stageSource(e.cfg.DataRoot, filepath.Join(e.cfg.CacheDir, "tmp"), rel, open)
 	}, func(st *staged) { _ = st.Close() })
 }
 

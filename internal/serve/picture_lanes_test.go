@@ -1,0 +1,168 @@
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+	"golang.org/x/sys/unix"
+)
+
+func pictureLaneStore(t *testing.T) (*jobs.Store, *jobs.Queue, string) {
+	t.Helper()
+	cache := t.TempDir()
+	store, err := jobs.Open(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := jobs.NewQueue(store, jobs.Policy{Timeout: time.Second, Restarts: 1, Window: time.Minute})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close(); _ = store.Close() })
+	return store, q, cache
+}
+
+func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
+	t.Parallel()
+	for _, kinds := range [][]string{{traces.KindPicture, traces.KindVideo}, {traces.KindPicture}, {traces.KindVideo}, {}} {
+		t.Run("cache "+filepath.Join(kinds...), func(t *testing.T) {
+			t.Parallel()
+			store, q, cache := pictureLaneStore(t)
+			snap := fixture(t)
+			rec, _ := snap.find(typeRecording, "rec:cccccccccccc")
+			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg, sha256:abcdef"}}
+			for _, kind := range kinds {
+				columns := []traces.Column{{Name: "time_us", Type: traces.I64, Data: []int64{0, 500000, 1000000}}}
+				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev"}
+				if kind == traces.KindVideo {
+					names = []string{"quality"}
+				}
+				for _, name := range names {
+					columns = append(columns, traces.Column{Name: name, Type: traces.I32, Decimals: 1, Data: []int64{10, 30, traces.Missing}})
+				}
+				key := extract.TraceKey(kind, rec.SHA256, tools.FFmpeg.Version)
+				m, err := q.Do(t.Context(), jobs.Job{Key: key, Run: func(_ context.Context, f *os.File) error {
+					return traces.Write(f, traces.File{Kind: kind, Logs: []traces.Log{{Index: 1, Rows: 3, Columns: columns}}})
+				}}, false)
+				if err != nil || m.Result != "ok" {
+					t.Fatalf("%+v %v", m, err)
+				}
+			}
+			lock, err := os.OpenFile(filepath.Join(cache, "heavy.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Close() }()
+			if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
+			h := newHolder()
+			h.value.Store(&View{Snap: snap, Tools: tools})
+			counted := &countingQueue{jobQueue: q}
+			srv := server{views: h, store: store, queue: counted, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			path := "/api/v2/lanes?id=" + rec.ID
+			w := httptest.NewRecorder()
+			srv.handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+			if len(kinds) == 0 {
+				if w.Code != 404 {
+					t.Fatal(w.Code)
+				}
+				return
+			}
+			if w.Code != 200 {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			var body lanesResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			var keys []string
+			for _, lane := range body.Lanes {
+				keys = append(keys, lane.Key)
+				if len(lane.V) != 2 || lane.V[0] == nil || *lane.V[0] != 2 || lane.V[1] != nil {
+					t.Fatal(lane)
+				}
+			}
+			want := []string{}
+			for _, kind := range kinds {
+				if kind == traces.KindPicture {
+					want = append(want, "brightness", "contrast", "saturation", "sharpness", "motion")
+				} else {
+					want = append(want, "match")
+				}
+			}
+			if !reflect.DeepEqual(keys, want) {
+				t.Fatal(keys, want)
+			}
+			tag := w.Header().Get("ETag")
+			r := httptest.NewRequest("GET", path, nil)
+			r.Header.Set("If-None-Match", tag)
+			again := httptest.NewRecorder()
+			srv.handler().ServeHTTP(again, r)
+			if again.Code != 304 || again.Body.Len() != 0 {
+				t.Fatal(again.Code)
+			}
+			snap.facts[typeRecording][0].At = "2026-01-02T10:00:05+11:00"
+			moved := httptest.NewRecorder()
+			srv.handler().ServeHTTP(moved, httptest.NewRequest("GET", path, nil))
+			if moved.Header().Get("ETag") != tag {
+				t.Fatal("placement changed validator")
+			}
+			if counted.calls.Load() != 0 {
+				t.Fatal("started a job")
+			}
+		})
+	}
+}
+
+func TestRecordingLaneFailures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		failed bool
+		clock  []int64
+		code   int
+	}{
+		{"failed job", true, nil, 404}, {"bad clock", false, []int64{1000000, 0}, 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, q := testStore(t)
+			snap := fixture(t)
+			rec, _ := snap.find(typeRecording, "rec:cccccccccccc")
+			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg"}}
+			key := extract.TraceKey(traces.KindPicture, rec.SHA256, tools.FFmpeg.Version)
+			_, err := q.Do(t.Context(), jobs.Job{Key: key, Run: func(_ context.Context, f *os.File) error {
+				if tc.failed {
+					return errors.New("unreadable picture")
+				}
+				return traces.Write(f, traces.File{Kind: traces.KindPicture, Logs: []traces.Log{{Index: 1, Rows: 2, Columns: []traces.Column{{Name: "time_us", Type: traces.I64, Data: tc.clock}}}}})
+			}}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newHolder()
+			h.value.Store(&View{Snap: snap, Tools: tools})
+			srv := server{views: h, store: store, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			w := httptest.NewRecorder()
+			srv.handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/v2/lanes?id="+rec.ID, nil))
+			if w.Code != tc.code {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

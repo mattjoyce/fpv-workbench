@@ -9,11 +9,11 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-const head = "Date,Time,1RSS(dBm),2RSS(dBm),RQly(%),RSNR(dB),TPWR(mW),TRSS(dBm),TQly(%),RxBt(V),Curr(A),Capa(mAh),FM,Rud,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us),TxBat(V)\n"
+const head = "Date,Time,1RSS(dBm),2RSS(dBm),RQly(%),RSNR(dB),TPWR(mW),TRSS(dBm),TQly(%),RxBt(V),Curr(A),Capa(mAh),FM,Rud,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us),TxBat(V),TSNR(dB),RFMD\n"
 
-const body = `2026-01-02,10:00:00.100,-50,0,100,12,50,-32,99,4.2,0.0,1,"AIR*",0,1500,1501,996,1500,2012,8.0
-2026-01-02,10:00:00.200,-51,0,98,11,50,-33,97,4.15,1.5,3,"AIR",0,1500,1502,1200,1500,2012,8.0
-2026-01-02,10:00:00.300,-52,0,,10,100,-34,96,4.1,16.9,9,"AIR!",0,1500,1503,1400,1500,2012,7.9
+const body = `2026-01-02,10:00:00.100,-50,0,100,12,50,-32,99,4.2,0.0,1,"AIR*",0,1500,1501,996,1500,2012,8.0,8,7
+2026-01-02,10:00:00.200,-51,0,98,11,50,-33,97,4.15,1.5,3,"AIR",0,1500,1502,1200,1500,2012,8.0,8,7
+2026-01-02,10:00:00.300,-52,0,,10,100,-34,96,4.1,16.9,9,"AIR!",0,1500,1503,1400,1500,2012,7.9,-3,6
 `
 
 func col(t *testing.T, l traces.Log, name string) traces.Column {
@@ -44,11 +44,17 @@ func TestParseTypedTraces(t *testing.T) {
 	if got := col(t, l, "rqly").Data; got[0] != 100 || got[2] != traces.Missing {
 		t.Fatalf("an empty cell should be missing: %v", got)
 	}
+	if got := col(t, l, "tsnr"); got.Unit != "dB" || !slices.Equal(got.Data, []int64{8, 8, -3}) {
+		t.Fatal(got)
+	}
+	if got := col(t, l, "rfmd"); !slices.Equal(got.Data, []int64{7, 7, 6}) {
+		t.Fatal(got)
+	}
 	fm := col(t, l, "fm")
 	if !slices.Equal(fm.Strings, []string{"AIR*", "AIR", "AIR!"}) || !slices.Equal(fm.Data, []int64{0, 1, 2}) {
 		t.Fatalf("fm %+v", fm)
 	}
-	for _, name := range []string{"rss1", "tqly", "tpwr", "stick_roll", "stick_pitch", "stick_yaw"} {
+	for _, name := range []string{"rss1", "tqly", "tpwr", "stick_roll", "stick_pitch", "stick_yaw", "tsnr", "rfmd"} {
 		col(t, l, name)
 	}
 	if l.Info["start"] != "2026-01-02T10:00:00.100" || l.Info["end"] != "2026-01-02T10:00:00.300" || l.Info["flight_modes"] != "AIR,AIR!,AIR*" {
