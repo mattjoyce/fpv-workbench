@@ -75,7 +75,8 @@ No-picture frames remain in their denominators. Empty seconds are null.
 
 The baseline normally comes from that clip's picture frames. If more than half
 its frames fail under that baseline, the route also reads other recording caches
-in the same session and pools eligible picture frames from the same recorder,
+in the same session, through direct session membership or flight recording links,
+and pools eligible picture frames from the same recorder,
 identified by dimensions and nominal rational rate. Missing or failed donor
 caches are skipped. No donor leaves the clip baseline in use. A donor cache
 change can therefore change this recording's response and ETag. Placement times

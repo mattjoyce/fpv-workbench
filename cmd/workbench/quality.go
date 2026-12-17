@@ -77,6 +77,7 @@ func readQuality(ctx context.Context, cfg config.Config, r *quality.Report) (cod
 	if err != nil {
 		return code, err
 	}
+	code = 0
 	reader, err := extract.OpenTracesReader(cfg, nil)
 	if err != nil {
 		return exitDependency, err

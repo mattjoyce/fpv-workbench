@@ -183,6 +183,7 @@ func TestRecordingBreakupUsesSessionBaseline(t *testing.T) {
 	rec, _ := snap.find(typeRecording, "rec:cccccccccccc")
 	donor := rec
 	donor.ID = "rec:dddddddddddd"
+	donor.SessionID = "session:test"
 	donor.SHA256 = strings.Repeat("d", 64)
 	snap.facts[typeRecording] = append(snap.facts[typeRecording], donor)
 	tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg"}}

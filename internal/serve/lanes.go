@@ -122,10 +122,10 @@ func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[
 		if err != nil {
 			return nil, err
 		}
-		if results[0].ProvisionalFailShare > params.FallbackFailShare && snap != nil && f.SessionID != "" {
+		if results[0].ProvisionalFailShare > params.FallbackFailShare {
 			clips := []quality.Clip{c}
-			for _, sister := range snap.facts[typeRecording] {
-				if sister.ID == f.ID || sister.SessionID != f.SessionID {
+			for _, sister := range recordingPeers(snap, f) {
+				if sister.ID == f.ID {
 					continue
 				}
 				other, err := s.recordingLogs(sister, tools)
@@ -154,6 +154,33 @@ func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[
 		}
 	}
 	return nil, nil
+}
+
+// recordingPeers follows the bundle's direct and flight-linked membership.
+// With multiple inferred sessions and no explicit session, do not guess.
+func recordingPeers(snap *Snapshot, f fact) []fact {
+	if snap == nil {
+		return nil
+	}
+	sessionID := f.SessionID
+	if sessionID == "" {
+		for _, flight := range snap.facts[typeFlight] {
+			for _, rec := range flight.Recordings {
+				if rec.RecordingID == f.ID {
+					if sessionID != "" && sessionID != flight.SessionID {
+						return nil
+					}
+					sessionID = flight.SessionID
+				}
+			}
+		}
+	}
+	if sessionID == "" {
+		return nil
+	}
+	flights := selectFacts(snap.facts[typeFlight], func(f fact) bool { return f.SessionID == sessionID })
+	_, ids, _ := bundleLinks(flights)
+	return selectFacts(snap.facts[typeRecording], func(f fact) bool { return f.SessionID == sessionID || ids[f.ID] })
 }
 
 func (s *server) recordingLogs(f fact, tools Tools) (map[string]*traces.Log, error) {

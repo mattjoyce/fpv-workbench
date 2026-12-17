@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,14 +65,17 @@ func TestQualityCommandOfflineReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name            string
-		picture, motion bool
-		code            int
+		name              string
+		picture, motion   bool
+		code              int
+		failed, retryable bool
 	}{
-		{"complete", true, true, 0},
-		{"missing match", true, false, 2},
-		{"missing picture", false, true, 2},
-		{"unmade cache", false, false, 2},
+		{"complete", true, true, 0, false, false},
+		{"missing match", true, false, 2, false, false},
+		{"missing picture", false, true, 2, false, false},
+		{"unmade cache", false, false, 2, false, false},
+		{"failed picture", true, false, 1, true, false},
+		{"retryable picture failure", true, false, 3, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -129,9 +133,20 @@ func TestQualityCommandOfflineReadOnly(t *testing.T) {
 						continue
 					}
 					manifest, err := q.Do(t.Context(), jobs.Job{Key: extract.TraceKey(entry.kind, digest, toolVersion), Run: func(_ context.Context, f *os.File) error {
+						if tc.failed && entry.kind == traces.KindPicture {
+							failure := errors.New("made picture failure")
+							if tc.retryable {
+								return jobs.Transient(failure)
+							}
+							return failure
+						}
 						return traces.Write(f, traces.File{Kind: entry.kind, Logs: []traces.Log{entry.log}})
 					}}, false)
-					if err != nil || manifest.Result != "ok" {
+					want := "ok"
+					if tc.failed && entry.kind == traces.KindPicture {
+						want = "failed"
+					}
+					if err != nil || manifest.Result != want {
 						t.Fatal(manifest, err)
 					}
 				}
@@ -161,7 +176,7 @@ func TestQualityCommandOfflineReadOnly(t *testing.T) {
 			if r.Schema != quality.ReportSchema || r.Params != quality.DefaultParams() {
 				t.Fatal(r)
 			}
-			if tc.picture && (len(r.Clips) != 1 || r.Clips[0].Seconds[0].Colour != 17.0/60) {
+			if tc.picture && !tc.failed && (len(r.Clips) != 1 || r.Clips[0].Seconds[0].Colour != 17.0/60) {
 				t.Fatal(r.Clips)
 			}
 		})
