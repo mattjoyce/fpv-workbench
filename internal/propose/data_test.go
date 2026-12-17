@@ -417,6 +417,7 @@ func TestTwoRunsOf1212GiveTheSameBytes(t *testing.T) {
 	default:
 		t.Fatalf("the live analysis.placement is version %d, which these counts do not cover", v)
 	}
+	wantLines += len(find(t, a, TypeVideoQuality))
 	if n := len(lines(a)); n != wantLines || proposed != wantProposed || len(a.Report.ClipPlacements) != 11 {
 		t.Fatalf("%d lines (want %d), %d clip placements proposed (want %d) of %d", n, wantLines, proposed, wantProposed, len(a.Report.ClipPlacements))
 	}
@@ -501,7 +502,14 @@ func TestLiveHashRuleAndTheLegacyFactsAreOnAnamAsSubmitted(t *testing.T) {
 func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 	t.Parallel()
 	cfg := machineConfig(t)
-	liveRecordForTest(t, cfg)
+	rec := liveRecordForTest(t, cfg)
+	def, err := rec.Definition(t.Context(), TypeVideoQuality)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Version != 2 {
+		t.Skip("video-quality summaries need the scratch rehearsal and published v2 definition")
+	}
 	out := t.TempDir()
 	first, err := Run(t.Context(), cfg, parity, Options{Version: "test", Out: out})
 	if err != nil {
@@ -526,12 +534,16 @@ func TestLiveProposalWritesToAScratchFolderAndIsAFixedPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var total Counts
-	for _, typ := range Types { // the analysis file's; the records file is TestLiveRecordsOf1212
+	for _, typ := range []string{TypeRadio, TypeBlackbox, TypeRecording, TypePlacement} { // the original analysis types
 		c := first.Report.Summary[typ]
 		total.New += c.New
 		total.Supersede += c.Supersede
 		total.Unchanged += c.Unchanged
 		t.Logf("%-28s new %2d supersede %2d unchanged %2d", typ, c.New, c.Supersede, c.Unchanged)
+	}
+	q := first.Report.Summary[TypeVideoQuality]
+	if q.Supersede != 0 || q.New+q.Unchanged != len(find(t, first, TypeVideoQuality)) {
+		t.Fatalf("quality summaries must be new or unchanged, got %+v", q)
 	}
 	if n := total.New + total.Supersede + total.Unchanged; n != 78 {
 		t.Fatalf("%d facts, want 78", n)

@@ -1,5 +1,5 @@
 // Package propose turns what align measured into the facts files of the second
-// submission: the blackbox, radio log and recording facts and their placements,
+// submission: blackbox, radio log, recording and video quality facts and placements,
 // in the envelope anam_submit.py takes, with a report of what each would do to
 // Anam. It never posts anything. It is a pure function of the evidence, the
 // session file, the workbench version and the facts Anam holds, so a rerun gives
@@ -69,6 +69,8 @@ var (
 // Traces reads the traces extract left for an evidence file: *extract.Traces.
 type Traces interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
+	// ReadPicture reads only cached picture-stats and starts no decoder.
+	ReadPicture(ctx context.Context, ev session.Evidence) (traces.File, error)
 	// DecoderLabel is what a blackbox fact names its decoder by, stable across
 	// builds and machines: "blackbox-tools <short revision>". An error says there
 	// is none, and the fact leaves the field out.
@@ -158,7 +160,7 @@ type build struct {
 	evidence  map[string]session.Evidence
 	meta      session.Metadata
 	lines     []line
-	// facets are the live facets of the four types at one watermark, read once.
+	// facets are the live facets of the analysis types at one watermark, read once.
 	facets anam.Facets
 	// ids are the evidence facts proposed, by Anam type, and placed the placements
 	// sent as placed.
@@ -177,7 +179,7 @@ type build struct {
 	failures []failure
 	// failedSHA is the id prefix of each failed file.
 	failedSHA map[string]bool
-	// live holds each fact of the four types that Anam holds, by type and id.
+	// live holds each fact of the analysis types that Anam holds, by type and id.
 	live map[string]anam.Entry
 	// kept says, by recording id, that the time Anam holds stands.
 	kept map[string]string
@@ -247,6 +249,9 @@ func (b *build) run(ctx context.Context) error {
 		return err
 	}
 	if err := b.recordings(ctx); err != nil {
+		return err
+	}
+	if err := b.videoQuality(ctx); err != nil {
 		return err
 	}
 	if err := b.retire(); err != nil {
