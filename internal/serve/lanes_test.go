@@ -99,7 +99,7 @@ func TestLanesReadOnlyWhileSlotHeld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected, err := json.Marshal(lanesResponse{quality.Schema, tc.id, 1, want})
+		expected, err := json.Marshal(lanesResponse{Schema: quality.Schema, ID: tc.id, BinS: 1, Lanes: want})
 		if err != nil {
 			t.Fatal(err)
 		}

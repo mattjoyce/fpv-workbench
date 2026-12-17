@@ -178,6 +178,9 @@ func binMedian(s spec, c traces.Column, bins []int) Lane {
 
 func clockBins(times []int64, ticks int64) ([]int, error) {
 	bins := make([]int, len(times))
+	if len(times) == 0 {
+		return bins, nil
+	}
 	previous := times[0]
 	for i, t := range times {
 		// Bound allocations to 2^20 seconds (over twelve days) even for a damaged

@@ -123,6 +123,15 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	if !ok {
 		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
 	}
+	return t.readKind(ctx, ev, kind)
+}
+
+// ReadPicture reads only cached picture-stats, without running a job.
+func (t *Traces) ReadPicture(ctx context.Context, ev session.Evidence) (traces.File, error) {
+	return t.readKind(ctx, ev, traces.KindPicture)
+}
+
+func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string) (traces.File, error) {
 	if t.empty {
 		return traces.File{}, ErrNotExtracted
 	}
@@ -137,7 +146,7 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 		if version, err = t.tool(ctx); err != nil {
 			return traces.File{}, err
 		}
-	case traces.KindVideo:
+	case traces.KindVideo, traces.KindPicture:
 		var err error
 		if version, err = t.ffmpeg(ctx); err != nil {
 			return traces.File{}, err
@@ -168,6 +177,9 @@ func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, er
 	file, err := traces.Read(bytes.NewReader(data))
 	if err != nil {
 		return traces.File{}, fmt.Errorf("cached traces of %s: %w", ev.Path, err)
+	}
+	if file.Kind != kind {
+		return traces.File{}, errors.New("cached trace kind differs from cache key")
 	}
 	return file, nil
 }

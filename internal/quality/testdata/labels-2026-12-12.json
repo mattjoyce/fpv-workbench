@@ -1,0 +1,625 @@
+{
+ "session": "2026-12-12-peace-park",
+ "labeller": "sonnet, blind to measures, 2026-12-17",
+ "frames_per_still": [
+  0.1,
+  0.35,
+  0.6,
+  0.85
+ ],
+ "labels": [
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 77,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "sky and clouds, clean"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 100,
+   "label": "tearing",
+   "frames_bad": 2,
+   "severity": 1,
+   "note": "frame 2 rainbow displaced band at top; frames 3-4 hazy with faint colour noise"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 101,
+   "label": "mixed",
+   "frames_bad": 3,
+   "severity": 2,
+   "note": "frames 2-4 coloured speckle noise, ghosting and displaced bands (snow plus tearing); frame 1 ok"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 102,
+   "label": "tearing",
+   "frames_bad": 1,
+   "severity": 2,
+   "note": "frame 1 colour-smeared band at top, noisy/desaturated; other frames ok"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 103,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "park, basketball court; motion blur only; LOW BATTERY is OSD"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 141,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "crash tumble, motion blur only"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 147,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "out-of-focus close ground/foliage, colours intact"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 153,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "Crash flip text, OSD values differ across frames, live picture"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 206,
+   "label": "tearing",
+   "frames_bad": 2,
+   "severity": 1,
+   "note": "frame 3 magenta/green displaced band at top; frame 2 mild chroma speckle"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 228,
+   "label": "mixed",
+   "frames_bad": 4,
+   "severity": 2,
+   "note": "colour-loss (frames 1-3 grayscale) plus rainbow colour noise and displaced rows in frame 4"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 262,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "Stats screen on stationary drone; no visible damage"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 263,
+   "label": "snow",
+   "frames_bad": 2,
+   "severity": 2,
+   "note": "top frames stats screen ok; bottom two frames static"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 264,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "dark static, top-left brighter"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 265,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 274,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 275,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:0ca407426c1e",
+   "file": "VID00002.mov",
+   "second": 280,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 50,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "dark low-light grass close-up, weak RSSI but no clear damage (borderline, lilac cast in lower frames)"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 72,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "trees and grass, clean"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 144,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "park with court, clean"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 161,
+   "label": "mixed",
+   "frames_bad": 2,
+   "severity": 2,
+   "note": "colour-loss (frame 1 grayscale) plus tearing/green colour smear (frame 3), during crash flip"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 168,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "inside structure, clean"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 217,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "Stats screen on stationary drone; no visible damage"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 277,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "play tower, person, clean"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 303,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "frame 1 stats screen with coloured noise band below; frames 2-4 static"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 304,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 305,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 316,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 317,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:5f3a7c09752e",
+   "file": "VID00003.mov",
+   "second": 318,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 3,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "person standing near drone at 00:00, clean"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 21,
+   "label": "tearing",
+   "frames_bad": 1,
+   "severity": 1,
+   "note": "tumbling; frame 3 has thin coloured displaced line near horizon"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 26,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "Stats screen on stationary drone; no visible damage"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 178,
+   "label": "tearing",
+   "frames_bad": 2,
+   "severity": 2,
+   "note": "frame 2 rainbow smeared band over OSD; frame 3 green band in grass"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 185,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "fast spin in grass; dark frame 3 is scene"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 206,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "play tower and grass, clean"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 308,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "static in all four frames; bottom two darker"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 309,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 310,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 317,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 323,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:c22b004cca4a",
+   "file": "VID00004.mov",
+   "second": 325,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 21,
+   "label": "snow",
+   "frames_bad": 3,
+   "severity": 2,
+   "note": "horizontal bands of coloured speckle across sky in frames 2-4; frame 1 ok"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 27,
+   "label": "snow",
+   "frames_bad": 3,
+   "severity": 3,
+   "note": "frames 1-2 heavy coloured speckle, frame 3 dark and near grey; frame 4 ok"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 61,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "trees and path; tiny chroma fringe in frame 1 only"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 195,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "grass flyover; colour cast in frame 3 but no tearing or noise"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 206,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "park sky; slight sky colour banding, no clear damage"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 278,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "static in all four; frame 1 coloured"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 279,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 280,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 287,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 290,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 291,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:d384667fe229",
+   "file": "VID00005.mov",
+   "second": 292,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "full-frame static in all four frames"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 1,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "Betaflight splash on stationary drone; frames look alike because drone still, not link damage (could be frozen, cannot tell)"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 23,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "drone on ground, scene static but OSD values differ, live picture"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 172,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "play tower, clear picture"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 188,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "court and tower, clean"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 222,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "sunset tower; blobs are lens smudge"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 224,
+   "label": "mixed",
+   "frames_bad": 3,
+   "severity": 2,
+   "note": "colour-loss (frame 3 grayscale) plus colour/tearing bands top of frames 2 and 4"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 232,
+   "label": "clean",
+   "frames_bad": 0,
+   "severity": 0,
+   "note": "tree and tower, clean"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 287,
+   "label": "snow",
+   "frames_bad": 3,
+   "severity": 3,
+   "note": "frame 1 stats screen only; frames 2-4 static"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 288,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "dark frames with sparse speckle, signal loss"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 289,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "near-black frames with sparse speckle"
+  },
+  {
+   "recording": "rec:f8c3900a1619",
+   "file": "VID00006.mov",
+   "second": 294,
+   "label": "snow",
+   "frames_bad": 4,
+   "severity": 3,
+   "note": "static in all four; two bright two dark"
+  }
+ ],
+ "note": "Labels by eye for 65 seconds of 12-12, drawn blind to the measures by a Sonnet agent from four frames per second at 0.1, 0.35, 0.6 and 0.85 s. Seconds were picked per clip as the three lowest saturation, three highest sharpness, two lowest match, five at random, and VID00002 100 to 103 (Matt's note, colour loss and snow for 17 frames at 101.6 s). Matt handed confirmation to Claude on 2026-12-17. Claude checked VID00002 101 and one full-static still by eye. Full static (severity 3, four bad frames) is the receiver with no signal and is graded as no-picture, not snow.",
+ "eye_checked_by_claude": {
+  "checked": "2026-12-17, stills at +0.2 s and +0.7 s",
+  "why": "Opus review: whole-clip replay flagged long runs of breakup on unlabelled seconds",
+  "labels": [
+   {
+    "file": "VID00004.mov",
+    "from": 221,
+    "to": 235,
+    "label": "clean",
+    "note": "landed on grass, post-flight STATS OSD screen up, camera still; no link damage seen in 8 frames"
+   },
+   {
+    "file": "VID00002.mov",
+    "from": 245,
+    "to": 257,
+    "label": "clean",
+    "note": "landed by the shelter, STATS OSD screen up, legs walking past; no link damage seen"
+   },
+   {
+    "file": "VID00002.mov",
+    "from": 244,
+    "to": 244,
+    "label": "mixed",
+    "note": "frame at 244.2 s shows rainbow breakup top left; 244.7 s clean"
+   }
+  ]
+ }
+}

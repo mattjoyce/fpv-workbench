@@ -91,6 +91,8 @@ const usage = `usage: workbench <command>
                            file for anam_submit.py, and report what each would do to Anam
                            (needs Anam; posts nothing; JSON report on stdout)
                            the flights and events go in a second file, for fpv-records
+  quality <session> [--config file]
+                           report breakup from cached picture and motion traces (JSON)
   explain <id> [--session name]
                            the evidence behind one event, flight or placement: what propose
                            would write for it now, why, what Anam holds (needs Anam; writes
@@ -121,6 +123,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "quality" {
+		return qualityCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "align" {
 		return alignCommand(ctx, args[1:], stdout, stderr)
