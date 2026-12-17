@@ -10,6 +10,32 @@
     return `hsl(${120 * (1 - concern)} 65% 48%)`;
   }
 
+  // Reduce bins to one value per pixel column so the worst second always shows:
+  // min where low is bad, max where high is bad, mean otherwise.
+  function columns(part, t0, t1, width) {
+    const worst = new Array(width).fill(null);
+    const counts = new Array(width).fill(0);
+    const scale = width / (t1 - t0);
+    for (const [i, value] of part.v.entries()) {
+      if (value === null) continue;
+      const left = (part.start + i * part.bin - t0) * scale;
+      const first = Math.max(0, Math.floor(left));
+      const last = Math.min(width - 1, Math.max(first, Math.ceil(left + part.bin * scale) - 1));
+      for (let x = first; x <= last; x++) {
+        const current = worst[x];
+        if (current === null) worst[x] = value;
+        else if (part.bad === "low") worst[x] = Math.min(current, value);
+        else if (part.bad === "high") worst[x] = Math.max(current, value);
+        else worst[x] = current + value;
+        counts[x]++;
+      }
+    }
+    if (part.bad === "none") {
+      for (const [x, count] of counts.entries()) if (count) worst[x] /= count;
+    }
+    return worst;
+  }
+
   function draw(panel, sources, bundle, scrubber) {
     const groups = new Map();
     const starts = [Date.parse(bundle.session.at) / 1000];
@@ -41,12 +67,10 @@
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
       for (const part of lanes) {
-        for (const [i, value] of part.v.entries()) {
+        for (const [x, value] of columns(part, t0, t1, canvas.width).entries()) {
           if (value === null) continue;
           ctx.fillStyle = color(part, value);
-          const x = (part.start + i * part.bin - t0) / (t1 - t0) * canvas.width;
-          const width = part.bin / (t1 - t0) * canvas.width;
-          ctx.fillRect(x, 0, width, canvas.height);
+          ctx.fillRect(x, 0, 1, canvas.height);
         }
       }
       canvas.addEventListener("pointermove", (event) => {
@@ -82,7 +106,7 @@
         if (response.status === 404) return null;
         if (!response.ok) throw new Error(`Lanes request failed (${response.status})`);
         const source = await response.json();
-        if (source.schema !== "workbench.lanes/2") throw new Error("Unknown lanes schema");
+        if (source.schema !== "workbench.lanes/1") throw new Error("Unknown lanes schema");
         return { ...source, start: fact.start };
       } catch (error) {
         if (error.name !== "AbortError") failures++;

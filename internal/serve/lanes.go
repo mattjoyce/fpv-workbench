@@ -60,6 +60,9 @@ func (s *server) lanes(w http.ResponseWriter, r *http.Request) error {
 
 func sendLanes(w http.ResponseWriter, r *http.Request, id, kind string, log traces.Log) error {
 	lanes, err := quality.Bin(kind, log)
+	if errors.Is(err, quality.ErrClock) {
+		return problem(422, "cached trace has an unusable clock")
+	}
 	if err != nil {
 		return err
 	}

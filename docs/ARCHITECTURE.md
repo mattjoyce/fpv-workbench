@@ -134,7 +134,7 @@ Each is a message between two parts that change at different times, so each carr
 | Trace files | `extract` and the commands that read its output (`align`, `serve`) | workbench | `schema` field in the file header, `workbench.traces/1` |
 | Placements | `align` and the commands that read them (`propose`, `explain`, `serve`) | workbench | `schema` field in each placement, `workbench.placement/3`; the report that carries them is `workbench.align/1` |
 | HTTP API | `serve` and the page | workbench | [Version 1](api-v1.md) keeps the bare Python routes, with `/api/v1/` aliases |
-| Quality lanes HTTP API | `serve` and the page | workbench | [Version 2](api-v2.md), `workbench.lanes/2`, cache-only bins on each source clock |
+| Quality lanes HTTP API | `serve` and the page | workbench | [Version 2](api-v2.md), `workbench.lanes/1`, cache-only bins on each source clock |
 | Links in the URL hash | the page and every note a link was pasted into | workbench | none; old forms keep resolving |
 
 **The CLI report.** Stdout is one JSON document; logs go to stderr. It names the schema, the session and the workbench version, and lists one result per job (`ok`, `failed` or `skipped`, with a reason and whether a retry could help). The exit code is 0 when every job is ok, 1 when some jobs failed and the report is still valid, 2 for usage or a config that will not load, and 3 when a dependency is not answering (data root, Anam, a tool), including a config whose file or data root did not answer or whose cache could not be proved to lie outside the data root. A run with both failed and skipped jobs exits 3, since the dependency has to be fixed first.

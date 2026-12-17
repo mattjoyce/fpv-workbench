@@ -2,6 +2,7 @@ package quality
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
 	"testing"
@@ -57,15 +58,15 @@ func TestEmptyAndInvalidLogs(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string
 		columns    []traces.Column
-		bad        bool
+		bad, clock bool
 	}{
-		{"empty", traces.KindRadio, nil, false},
-		{"absent column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}}, false},
-		{"unknown kind", "video", nil, true},
-		{"decreasing clock", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{10, 0}}}, true},
-		{"overflow", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{-1, math.MaxInt64}}}, true},
-		{"huge gap", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0, 1 << 62}}}, true},
-		{"short column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}, {Name: "rqly"}}, true},
+		{"empty", traces.KindRadio, nil, false, false},
+		{"absent column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}}, false, false},
+		{"unknown kind", "video", nil, true, false},
+		{"decreasing clock", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{10, 0}}}, true, true},
+		{"overflow", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{-1, math.MaxInt64}}}, true, true},
+		{"huge gap", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0, 1 << 62}}}, true, true},
+		{"short column", traces.KindRadio, []traces.Column{{Name: "time_ms", Data: []int64{0}}, {Name: "rqly"}}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -73,9 +74,37 @@ func TestEmptyAndInvalidLogs(t *testing.T) {
 			if (err != nil) != tc.bad {
 				t.Fatalf("lanes %v error %v", got, err)
 			}
+			if errors.Is(err, ErrClock) != tc.clock {
+				t.Fatalf("error %v, want ErrClock %v", err, tc.clock)
+			}
 			if !tc.bad && (got == nil || len(got) != 0) {
 				t.Fatalf("empty lanes %v", got)
 			}
 		})
+	}
+}
+
+func TestAccelerationUsesHeaderOneG(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		info map[string]string
+		want string
+	}{
+		{map[string]string{"acc_1g": "4096"}, "[0.25]"},
+		{map[string]string{"acc_1g": "0"}, "[0.5]"},
+		{nil, "[0.5]"},
+	} {
+		log := traces.Log{Info: tc.info, Columns: []traces.Column{{Name: "time_us", Data: []int64{0, 100}}, {Name: "acc_z", Data: []int64{-2048, 4096}}}}
+		got, err := Bin(traces.KindBlackbox, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(got[0].V)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != tc.want {
+			t.Errorf("acc_1g %v gives %s, want %s", tc.info, b, tc.want)
+		}
 	}
 }

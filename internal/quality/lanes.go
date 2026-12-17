@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 // Schema names the time-free lanes contract.
-const Schema = "workbench.lanes/2"
+const Schema = "workbench.lanes/1"
+
+// ErrClock marks a trace whose clock goes backwards or spans over twelve days.
+var ErrClock = errors.New("lanes clock decreases or exceeds twelve days")
 
 // Lane holds raw per-second values. Nil entries mean no reading. Lo and Hi
 // guide display only. Bad is low, high or none, the direction of concern.
@@ -75,9 +79,20 @@ func Bin(kind string, log traces.Log) ([]Lane, error) {
 		if len(c.Data) != len(t.Data) {
 			return nil, fmt.Errorf("column %s has a different row count", c.Name)
 		}
+		if s.key == "acc_z_mean" {
+			s.scale = acc1G(log.Info)
+		}
 		out = append(out, binColumn(s, c, bins))
 	}
 	return out, nil
+}
+
+// acc1G reads the header's acc_1G, as propose does, falling back to 2048.
+func acc1G(info map[string]string) float64 {
+	if v, err := strconv.ParseFloat(info["acc_1g"], 64); err == nil && v > 0 {
+		return v
+	}
+	return 2048
 }
 
 func binColumn(s spec, c traces.Column, bins []int) Lane {
@@ -118,7 +133,7 @@ func clockBins(times []int64, ticks int64) ([]int, error) {
 		// clock. A negative elapsed value also catches signed subtraction overflow.
 		elapsed := t - times[0]
 		if t < previous || elapsed < 0 || elapsed/ticks >= 1<<20 {
-			return nil, errors.New("lanes clock decreases or exceeds twelve days")
+			return nil, ErrClock
 		}
 		bins[i] = int(elapsed / ticks)
 		previous = t

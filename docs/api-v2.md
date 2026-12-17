@@ -13,7 +13,7 @@ log 1. Decoder version and source digest select the same cache key as extract.
 The response has exactly `schema`, `id`, `bin_s` and `lanes`.
 
 ```json
-{"schema":"workbench.lanes/2","id":"tx:example","bin_s":1,"lanes":[{"key":"rx_lq_min","label":"RX link quality","unit":"%","lo":0,"hi":100,"bad":"low","v":[99,null,85]}]}
+{"schema":"workbench.lanes/1","id":"tx:example","bin_s":1,"lanes":[{"key":"rx_lq_min","label":"RX link quality","unit":"%","lo":0,"hi":100,"bad":"low","v":[99,null,85]}]}
 ```
 
 Second n contains samples in [n, n+1) seconds from the source's first sample.
@@ -21,7 +21,7 @@ The final partial second is included, so a log shorter than one second gives
 one bin. Empty seconds and seconds with only Missing cells are null. Missing
 cells are skipped independently for each lane. Absent columns omit their lane.
 An empty log gives an empty lanes array. Clock gaps beyond 2^20 seconds and
-clocks that go backwards are errors, bounding memory for damaged traces.
+clocks that go backwards answer 422, bounding memory for damaged traces.
 
 No source times or placements travel in this response. Place bin n at the
 bundle's current `start + n * bin_s`. Superseding a fact's placement leaves the
@@ -58,7 +58,8 @@ nonmatching validator returns 200. HEAD has the same headers without a body.
 | 304 | Representation matches If-None-Match |
 | 400 | Missing or empty id |
 | 404 | Unknown or unsupported fact, absent or damaged cache, failed job, unavailable decoder version, or absent log index |
-| 500 | No snapshot, invalid cached clock or trace, or a cache I/O failure |
+| 422 | The cached trace's clock goes backwards or spans over 2^20 seconds |
+| 500 | No snapshot, an invalid cached trace, or a cache I/O failure |
 
 Repeated query parameters use the last value. Errors are `{"error":"text"}`.
 Unexpected failures are logged once at the HTTP boundary.
