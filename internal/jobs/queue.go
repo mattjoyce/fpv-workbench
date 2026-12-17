@@ -258,8 +258,9 @@ func runBounded(ctx context.Context, j Job, f *os.File, wait time.Duration) erro
 	case <-ctx.Done():
 	}
 	// Give RunTool time to kill its group and reap the process. A callback that
-	// is still running after that holds no tool: RunTool has already recorded a
-	// group that would not die. It is abandoned, not a reason to refuse the next job.
+	// is still running after that is abandoned, not a reason to refuse the next
+	// job. The store still waits for RunTool to decide each tool it started
+	// before it releases the slot.
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {

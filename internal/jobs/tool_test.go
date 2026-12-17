@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,356 @@ func TestSurvivingToolWedgesUntilItIsGone(t *testing.T) {
 	if m := mustRun(t, q, job(), false); m.Result != "ok" {
 		t.Fatal(m)
 	}
+}
+
+// A group kill reaches the members the group has when it is sent. On macOS a
+// child the tool is forking at that moment can miss it and run on, holding the
+// output pipe and the slot, as the signal test saw under load. RunTool kills the
+// group again while it waits, so that child stops and nothing is marked wedged.
+// The first kill here stops only the leader, which leaves the group as such a
+// miss does: the leader gone and its child running.
+func TestAChildThatMissedTheKillIsKilledAgain(t *testing.T) {
+	t.Parallel()
+	childFile := filepath.Join(t.TempDir(), "child")
+	var kills atomic.Int32
+	groups := newToolGroups()
+	env := toolEnv{bound: 5 * time.Second, groups: groups, kill: func(pgid int) error {
+		if kills.Add(1) == 1 {
+			return unix.Kill(pgid, unix.SIGKILL)
+		}
+		return killGroup(pgid)
+	}}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), envKey{}, env))
+	defer cancel()
+	cmd := exec.Command("sh", "-c", "sleep 31 & echo $! > "+childFile+"; wait")
+	var out strings.Builder
+	cmd.Stdout = &out // the child holds the pipe, as a decoder's does
+	done := make(chan error, 1)
+	go func() { done <- RunTool(ctx, cmd) }()
+	child := readPID(t, childFile)
+	t.Cleanup(func() { _ = unix.Kill(child, unix.SIGKILL) })
+	// Cancel only once RunTool waits on the tool, so the kill goes through it
+	// and not through the path for a Start that comes back late.
+	for deadline := time.Now().Add(10 * time.Second); openGroups(groups) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("RunTool never started waiting on the tool")
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if errors.Is(err, ErrWedged) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want the cancel and no wedge", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunTool did not return")
+	}
+	if n := kills.Load(); n < 2 {
+		t.Fatalf("the group was killed %d times, want it killed again", n)
+	}
+	if w := groups.settled(); w != nil {
+		t.Fatalf("the store heard of a wedge: %v", w)
+	}
+	if !exited(t, child) {
+		t.Fatalf("the child %d is still running", child)
+	}
+}
+
+// A group seen first with its leader already reaped cannot be shown to be the
+// tool's: another group may have been given the id since. Such a group is never
+// signalled. Here the leader exits on its own and leaves a child in the group,
+// which is what a reused id with a dead leader would look like.
+func TestAGroupThatCannotBeShownOursIsNotKilled(t *testing.T) {
+	t.Parallel()
+	pid, start, child := orphanedGroup(t)
+	var kills atomic.Int32
+	env := toolEnv{bound: 200 * time.Millisecond, kill: func(int) error { kills.Add(1); return nil }}
+	group := &groupWatch{pid: pid, start: start}
+	if reaped, _, _ := killUntilReaped(env, group, make(chan error)); reaped {
+		t.Fatal("reaped with nothing to wait for")
+	}
+	if n := kills.Load(); n != 0 {
+		t.Fatalf("a group that may not be ours was killed %d times", n)
+	}
+	if group.look() != groupUnknown {
+		t.Fatalf("look %v, want unknown", group.look())
+	}
+	if unix.Kill(child, 0) != nil {
+		t.Fatal("the child is gone")
+	}
+}
+
+// orphanedGroup starts a group whose leader exits, and is reaped, leaving a
+// child running in it. It returns the group id, the leader's start time and the
+// child's pid.
+func orphanedGroup(t *testing.T) (pid int, start string, child int) {
+	t.Helper()
+	childFile := filepath.Join(t.TempDir(), "child")
+	cmd := exec.Command("sh", "-c", "sleep 34 & echo $! > "+childFile)
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid = cmd.Process.Pid
+	start = processStart(pid)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	child = readPID(t, childFile)
+	t.Cleanup(func() { _ = unix.Kill(child, unix.SIGKILL) })
+	return pid, start, child
+}
+
+// A group whose id now belongs to a later leader is gone for good, and a group
+// once seen gone is never killed, even if its id comes back.
+func TestAGroupWithAnotherLeaderIsNotKilled(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "35")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var kills atomic.Int32
+	env := toolEnv{bound: 200 * time.Millisecond, kill: func(int) error { kills.Add(1); return nil }}
+	for name, group := range map[string]*groupWatch{
+		"another leader": {pid: cmd.Process.Pid, start: "not the start"},
+		"seen gone":      {pid: cmd.Process.Pid, start: processStart(cmd.Process.Pid), last: groupGone},
+	} {
+		if reaped, _, killErr := killUntilReaped(env, group, make(chan error)); reaped || killErr != nil {
+			t.Fatalf("%s: reaped %v, kill %v", name, reaped, killErr)
+		}
+		if n := kills.Load(); n != 0 {
+			t.Fatalf("%s: killed %d times", name, n)
+		}
+		if group.look() != groupGone {
+			t.Fatalf("%s: look %v, want gone", name, group.look())
+		}
+	}
+}
+
+// A run can be abandoned before RunTool has decided that its tool would not die,
+// as when RunTool is slow to be scheduled. The store must not unlock the slot
+// under that tool: it waits for the decision, keeps the lock the tool holds, and
+// marks the slot before it returns. The job is cancelled only once RunTool waits
+// on the tool, so the kill goes through the watch and not the late-Start path.
+func TestAWedgeDecidedAfterTheRunIsAbandonedKeepsTheSlot(t *testing.T) {
+	t.Parallel()
+	s, _ := fixture(t, policy())
+	s.env.bound = 100 * time.Millisecond
+	var slow atomic.Bool
+	s.env.kill = func(int) error {
+		// The first kill takes longer than the run may, and no kill works.
+		if slow.CompareAndSwap(false, true) {
+			time.Sleep(500 * time.Millisecond)
+		}
+		return nil
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	waiting := make(chan struct{})
+	j := job()
+	j.Run = func(ctx context.Context, _ *os.File) error {
+		ran := make(chan error, 1)
+		go func() { ran <- RunTool(ctx, exec.Command("sh", "-c", "echo $$ > "+pidFile+"; exec sleep 28")) }()
+		for openGroups(envFrom(ctx).groups) == 0 {
+			select {
+			case err := <-ran:
+				return err // never waited on a tool; the test fails on waiting
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		close(waiting)
+		return <-ran
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	executed := make(chan error, 1)
+	go func() { _, err := s.execute(ctx, j, false); executed <- err }()
+	select {
+	case <-waiting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunTool never started waiting on the tool")
+	}
+	pid := readPID(t, pidFile)
+	t.Cleanup(func() { _ = unix.Kill(-pid, unix.SIGKILL) })
+	cancel()
+	if err := <-executed; !errors.Is(err, ErrWedged) {
+		t.Fatalf("got %v, want a wedge", err)
+	}
+	if _, ok := s.readWedge(); !ok {
+		t.Fatal("no marker when the wedge was returned")
+	}
+	f, err := s.root.OpenFile("heavy.lock", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := tryLock(f); !errors.Is(err, ErrBusy) {
+		t.Fatalf("the slot was unlocked under a running tool: %v", err)
+	}
+}
+
+// With no start time for the leader there is nothing to pin the group's id, so
+// the group cannot be shown ours. It gets the one kill every group got before
+// the watch, and no more.
+func TestAGroupWithNoStartTimeIsKilledOnce(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "36")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var kills atomic.Int32
+	env := toolEnv{bound: 300 * time.Millisecond, kill: func(int) error { kills.Add(1); return nil }}
+	group := &groupWatch{pid: cmd.Process.Pid}
+	if reaped, _, killErr := killUntilReaped(env, group, make(chan error)); reaped || killErr != nil {
+		t.Fatalf("reaped %v, kill %v", reaped, killErr)
+	}
+	if n := kills.Load(); n != 1 {
+		t.Fatalf("killed %d times, want once", n)
+	}
+	if group.look() != groupUnknown || !group.mayRun() {
+		t.Fatalf("look %v, may run %v; want unknown and running", group.look(), group.mayRun())
+	}
+}
+
+// A group whose leader is reaped stays ours only shortly after a look showed it
+// ours: by the monotonic clock, not by how often the watch looks.
+func TestAReapedLeadersGroupStaysOursOnlyBriefly(t *testing.T) {
+	t.Parallel()
+	pid, start, _ := orphanedGroup(t)
+	recent := &groupWatch{pid: pid, start: start, last: groupOurs, seen: time.Now()}
+	if got := recent.look(); got != groupOurs {
+		t.Fatalf("seen ours just now: %v, want ours", got)
+	}
+	stale := &groupWatch{pid: pid, start: start, last: groupOurs, seen: time.Now().Add(-2 * continuity)}
+	if got := stale.look(); got != groupUnknown {
+		t.Fatalf("seen ours long ago: %v, want unknown", got)
+	}
+}
+
+// A list of the members never makes a group gone: only kill(2) does. A group of
+// only zombies is still there, still killed while it is ours, and may still run
+// for the wedge decision, since a list cannot prove no member is running.
+func TestAGroupOfZombiesIsThereAndMayRun(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "37")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	pid := cmd.Process.Pid
+	group := &groupWatch{pid: pid, start: processStart(pid)}
+	if err := unix.Kill(pid, unix.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !zombie(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d never became a zombie", pid)
+		}
+	}
+	if got := group.look(); got != groupOurs {
+		t.Fatalf("look %v at an unreaped zombie leader, want ours", got)
+	}
+	if !group.mayRun() {
+		t.Fatal("a group of zombies was decided not running from a list")
+	}
+	reaped = true
+	_ = cmd.Wait()
+	if got := group.look(); got != groupGone {
+		t.Fatalf("look %v once reaped, want gone", got)
+	}
+}
+
+// A group whose members have all exited but are not yet reaped still counts as
+// alive: only the kernel can prove a group gone, and it answers for zombies as
+// for live members. Once they are reaped the group is gone.
+func TestAGroupOfZombiesIsAliveUntilReaped(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "32")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	start := processStart(pid)
+	if !groupAlive(pid, pid, start) {
+		t.Fatal("a running group is not alive")
+	}
+	if err := unix.Kill(pid, unix.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing reaps it until Wait, so it stays a zombie.
+	for deadline := time.Now().Add(5 * time.Second); !zombie(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d never became a zombie", pid)
+		}
+	}
+	if !groupAlive(pid, pid, start) {
+		t.Fatal("a group of zombies counts as gone")
+	}
+	reaped = true
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("a killed sleep exited cleanly")
+	}
+	if groupAlive(pid, pid, start) {
+		t.Fatal("a reaped group counts as alive")
+	}
+}
+
+// openGroups counts the tool groups started and not yet decided.
+func openGroups(g *toolGroups) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.open
+}
+
+// exited waits up to five seconds for a process to exit, and reports whether it
+// did. A zombie has exited: whether its new parent reaps it promptly, as a
+// container's first process may not, is not the tool's doing.
+func exited(t *testing.T, pid int) bool {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if unix.Kill(pid, 0) != nil || zombie(pid) {
+			return true
+		}
+	}
+	return false
+}
+
+// zombie reports whether ps shows a process as a zombie.
+func zombie(pid int) bool {
+	state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
+}
+
+// readPID waits for a process to write its pid to a file and returns it.
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if b, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return pid
+			}
+		}
+	}
+	t.Fatalf("no pid in %s", path)
+	return 0
 }
 
 // A marker whose leader pid now belongs to a different process, or that nobody
