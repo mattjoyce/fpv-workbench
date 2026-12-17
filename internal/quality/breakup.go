@@ -21,7 +21,7 @@ type Params struct {
 	StaticDiffMin        float64 `json:"static_diff_min"`
 	StaticSatMax         float64 `json:"static_sat_max"`
 	NoPictureShare       float64 `json:"no_picture_share"`
-	BreakupShare         float64 `json:"breakup_share"`
+	BreakupMinFrames     int     `json:"breakup_min_frames"`
 	MatchMax             float64 `json:"match_max"`
 	FrozenMax            float64 `json:"frozen_max"`
 	BlackMax             float64 `json:"black_max"`
@@ -36,7 +36,7 @@ func DefaultParams() Params {
 		ChromaMADMultiplier: 3, MatchMax: 0.1, FrozenMax: 0.1,
 		BlackMax: 16, NoPictureSDMax: 5, FallbackFailShare: 0.5,
 		StaticHFMin: 25, StaticDiffMin: 30, StaticSatMax: 1,
-		NoPictureShare: 0.8, BreakupShare: 0.05,
+		NoPictureShare: 0.8, BreakupMinFrames: 3,
 	}
 }
 
@@ -70,14 +70,16 @@ type Baseline struct {
 	ChromaHF Spread `json:"chroma_hf"`
 }
 
-// Second contains shares of all frames in the bin. Snow is null if no match
-// was measured in the bin. With partial matches its denominator is still all
-// frames, so it and breakup are lower bounds when match coverage is incomplete.
+// Second divides damage counts by picture frames. Black and NoPicture use all
+// frames. MatchedFrames counts picture frames with measured incoming match.
+// Snow is null without such matches. Missing matches make damage a lower bound.
 type Second struct {
 	Frames        int      `json:"frames"`
+	PictureFrames int      `json:"picture_frames"`
 	MatchedFrames int      `json:"matched_frames"`
 	Breakup       float64  `json:"breakup"`
-	Colour        float64  `json:"colour"`
+	ColourLoss    float64  `json:"colour_loss"`
+	ColourNoise   float64  `json:"colour_noise"`
 	Tearing       float64  `json:"tearing"`
 	Snow          *float64 `json:"snow"`
 	Frozen        float64  `json:"frozen"`
@@ -91,6 +93,7 @@ type ClipQuality struct {
 	ID                   string    `json:"id"`
 	Baseline             *Baseline `json:"baseline"`
 	BaselineBasis        string    `json:"baseline_basis"`
+	BaselineNote         string    `json:"baseline_note,omitempty"`
 	BaselineClips        []string  `json:"baseline_clips"`
 	ProvisionalFailShare float64   `json:"provisional_fail_share"`
 	Seconds              []Second  `json:"seconds"`
@@ -170,18 +173,25 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 				basis, from = "clip-no-session-baseline", []string{c.ID}
 			}
 		}
-		out = append(out, ClipQuality{c.ID, b, basis, from, failed[i], binBreakup(c, b, p)})
+		note := ""
+		if b != nil && b.Sat.Median == 0 {
+			note = "zero saturation baseline disables colour_loss"
+		}
+		out = append(out, ClipQuality{ID: c.ID, Baseline: b, BaselineBasis: basis, BaselineNote: note, BaselineClips: from, ProvisionalFailShare: failed[i], Seconds: binBreakup(c, b, p)})
 	}
 	return out, nil
 }
 
 func validateParams(p Params) error {
-	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.BreakupShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
+	if p.BreakupMinFrames < 1 {
+		return errors.New("breakup minimum frames must be positive")
+	}
+	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return errors.New("quality params must be finite and nonnegative")
 		}
 	}
-	if p.ColourRatio > 1 || p.FallbackFailShare > 1 || p.NoPictureShare > 1 || p.BreakupShare > 1 {
+	if p.ColourRatio > 1 || p.FallbackFailShare > 1 || p.NoPictureShare > 1 {
 		return errors.New("quality ratio params must be at most one")
 	}
 	return nil
@@ -248,9 +258,11 @@ func middle(v []float64) float64 {
 	return v[n/2]
 }
 
-type signature struct{ colour, tearing, snow, frozen, black bool }
+type signature struct{ colourLoss, colourNoise, tearing, snow, frozen, black bool }
 
-func (s signature) any() bool { return s.colour || s.tearing || s.snow || s.frozen }
+func (s signature) any() bool {
+	return s.colourLoss || s.colourNoise || s.tearing || s.snow || s.frozen
+}
 func signatures(f Frame, b *Baseline, p Params) signature {
 	// No-picture is a state, never a breakup signature. Black remains an
 	// explanatory share, but does not make any() true for absent picture.
@@ -261,9 +273,11 @@ func signatures(f Frame, b *Baseline, p Params) signature {
 	if b != nil {
 		excess := f.HFExc > b.HFExc.Median+p.MADMultiplier*b.HFExc.MAD
 		chroma := f.ChromaHF > b.ChromaHF.Median+p.ChromaMADMultiplier*b.ChromaHF.MAD
-		s.colour = f.Sat < p.ColourRatio*b.Sat.Median || chroma && excess
-		s.tearing = f.RowJit > b.RowJit.Median+p.TearingMADMultiplier*b.RowJit.MAD
-		s.snow = excess && chroma && f.Match != nil && *f.Match < p.MatchMax
+		lowMatch := f.Match != nil && *f.Match < p.MatchMax
+		s.colourLoss = f.Sat < p.ColourRatio*b.Sat.Median
+		s.colourNoise = chroma && excess && lowMatch
+		s.tearing = f.RowJit > b.RowJit.Median+p.TearingMADMultiplier*b.RowJit.MAD && lowMatch
+		s.snow = excess && lowMatch
 	}
 	return s
 }
@@ -281,8 +295,11 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		if sig.any() {
 			s.Breakup++
 		}
-		if sig.colour {
-			s.Colour++
+		if sig.colourLoss {
+			s.ColourLoss++
+		}
+		if sig.colourNoise {
+			s.ColourNoise++
 		}
 		if sig.tearing {
 			s.Tearing++
@@ -293,7 +310,10 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		if sig.black {
 			s.Black++
 		}
-		if f.Match != nil {
+		if !noPicture(f, p) {
+			s.PictureFrames++
+		}
+		if f.Match != nil && !noPicture(f, p) {
 			s.MatchedFrames++
 			if s.Snow == nil {
 				v := 0.0
@@ -317,31 +337,33 @@ func finishSeconds(out []Second, p Params) {
 		if s.Frames == 0 {
 			continue
 		}
-		n := float64(s.Frames)
-		s.Breakup /= n
-		s.Colour /= n
-		s.Tearing /= n
-		s.Frozen /= n
-		s.Black /= n
-		s.NoPicture /= n
-		if s.Snow != nil {
-			*s.Snow /= n
-		}
-		if s.NoPicture >= p.NoPictureShare {
-			s.State = "no-picture"
-		} else {
-			s.State = "clean"
-			if s.Breakup > p.BreakupShare {
-				s.State = "breakup"
+		flagged := int(s.Breakup)
+		s.Black /= float64(s.Frames)
+		s.NoPicture /= float64(s.Frames)
+		if s.PictureFrames > 0 {
+			n := float64(s.PictureFrames)
+			s.Breakup /= n
+			s.ColourLoss /= n
+			s.ColourNoise /= n
+			s.Tearing /= n
+			s.Frozen /= n
+			if s.Snow != nil {
+				*s.Snow /= n
 			}
+		}
+		s.State = "clean"
+		if s.PictureFrames == 0 || s.NoPicture >= p.NoPictureShare {
+			s.State = "no-picture"
+		} else if flagged >= p.BreakupMinFrames {
+			s.State = "breakup"
 		}
 	}
 }
 
 // BreakupLanes appends to the raw recording lanes without placements or cache.
 func BreakupLanes(c ClipQuality) []Lane {
-	keys := []string{"breakup", "colour", "tearing", "snow", "frozen", "black", "no_picture"}
-	labels := []string{"Breakup", "Colour dropout", "Tearing", "Snow", "Frozen", "Black", "No picture"}
+	keys := []string{"breakup", "colour_loss", "colour_noise", "tearing", "snow", "frozen", "black", "no_picture"}
+	labels := []string{"Breakup", "Colour loss", "Colour noise", "Tearing", "Snow", "Frozen", "Black", "No picture"}
 	out := make([]Lane, len(keys))
 	for i, key := range keys {
 		out[i] = Lane{Key: key, Label: labels[i], Unit: "share", Lo: 0, Hi: 1, Bad: "high", V: make([]*float64, len(c.Seconds))}
@@ -350,9 +372,11 @@ func BreakupLanes(c ClipQuality) []Lane {
 		if s.Frames == 0 {
 			continue
 		}
-		values := []*float64{&s.Breakup, &s.Colour, &s.Tearing, s.Snow, &s.Frozen, &s.Black, &s.NoPicture}
+		values := []*float64{&s.Breakup, &s.ColourLoss, &s.ColourNoise, &s.Tearing, s.Snow, &s.Frozen, &s.Black, &s.NoPicture}
 		for i, v := range values {
-			out[i].V[n] = v
+			if s.PictureFrames > 0 || i >= len(values)-2 {
+				out[i].V[n] = v
+			}
 		}
 	}
 	return out

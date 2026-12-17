@@ -85,12 +85,12 @@ Done when
 
 - **Baseline per clip, from the clip alone.** The median and MAD of `sat`, `rowjit` and `hf_exc` over its picture frames. When more than half the frames fail, the baseline comes from the session's other clips of the same recorder and `baseline_basis` says so (precedent `clip_rate_basis`, `ARCHITECTURE.md:164`).
 - **Signatures per frame.**
-  - Colour dropout is `sat` under 35 per cent of baseline (card 11).
-  - Tearing is `rowjit` over baseline plus k MAD.
-  - Snow is `hf_exc` over baseline plus k MAD, together with a low match.
+  - Colour loss is `sat` under 10 per cent of baseline. This provisional change from 35 per cent needs Matt's acknowledgement. Training clean seconds include VID00003 s50 with 30/60 frames below 35 per cent and none below 10 per cent. The smaller ratio reserves dropout for near greyscale RF colour-killer loss. It was not fitted to s101 reaching a requested share. Colour noise is a separate chroma_hf outlier with excess and low incoming match.
+  - Tearing is `rowjit` over baseline plus 3 MAD with incoming camera match below 0.1.
+  - Snow is `hf_exc` over baseline plus 6 MAD with incoming camera match below 0.1, independent of chroma.
   - Frozen and black come from `diff_prev` and `luma_mean`.
   - Plain `hf` is not a signature, since foliage makes it.
-- **Per second.** `breakup` is the share of frames with any signature, 0 to 1, plus one share per signature and a state.
+- **Per second.** `breakup` is the share of picture frames with any damage signature, 0 to 1, plus separate colour_loss and colour_noise shares and the other signature shares. No-picture frames are excluded from these denominators. The state requires at least three flagged picture frames, after the no-picture state check. Black and no_picture are explanatory shares of all frames.
 - **Cache.** None. `workbench quality &lt;session&gt;` writes `workbench.quality/1` to stdout and nothing else.
 - **Explorer.** Breakup lanes through the same route.
 

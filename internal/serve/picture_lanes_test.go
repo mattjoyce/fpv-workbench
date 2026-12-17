@@ -112,7 +112,7 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 				}
 			}
 			if len(kinds) > 0 && kinds[0] == traces.KindPicture {
-				want = append(want, "breakup", "colour", "tearing", "snow", "frozen", "black", "no_picture")
+				want = append(want, "breakup", "colour_loss", "colour_noise", "tearing", "snow", "frozen", "black", "no_picture")
 			}
 			if !reflect.DeepEqual(keys, want) {
 				t.Fatal(keys, want)
@@ -220,7 +220,7 @@ func TestRecordingBreakupUsesSessionBaseline(t *testing.T) {
 	}
 	found := false
 	for _, lane := range body.Lanes {
-		if lane.Key == "colour" {
+		if lane.Key == "colour_loss" {
 			found = true
 			if len(lane.V) != 1 || lane.V[0] == nil || *lane.V[0] != 1 {
 				t.Fatal(lane)
@@ -229,5 +229,78 @@ func TestRecordingBreakupUsesSessionBaseline(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no colour lane")
+	}
+}
+
+func TestDonorFailuresStayInBasis(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"missing", "failed", "damaged", "unreadable", "bad picture"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			store, q, cache := pictureLaneStore(t)
+			snap := fixture(t)
+			rec, _ := snap.find(typeRecording, "rec:cccccccccccc")
+			donor := rec
+			donor.ID = "rec:dddddddddddd"
+			donor.SessionID = "session:test"
+			donor.SHA256 = strings.Repeat("d", 64)
+			snap.facts[typeRecording] = append(snap.facts[typeRecording], donor)
+			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg"}}
+			for _, f := range []fact{rec, donor} {
+				if f.ID == donor.ID && failure == "missing" {
+					continue
+				}
+				p := picturestats.NewLog(720, 480, 10, 1)
+				for i := range 10 {
+					diff := 0.0
+					picturestats.Append(&p, int64(i)*100000, picturestats.Stats{LumaMean: 100, LumaSD: 30, Sat: 20, DiffPrev: &diff})
+				}
+				if f.ID == donor.ID && failure == "bad picture" {
+					p.Info["fps"] = "invalid"
+				}
+				key := extract.TraceKey(traces.KindPicture, f.SHA256, tools.FFmpeg.Version)
+				m, err := q.Do(t.Context(), jobs.Job{Key: key, Run: func(_ context.Context, out *os.File) error {
+					if f.ID == donor.ID {
+						if failure == "failed" {
+							return errors.New("donor failed")
+						}
+						if failure == "unreadable" {
+							_, err := out.WriteString("not traces")
+							return err
+						}
+					}
+					return traces.Write(out, traces.File{Kind: traces.KindPicture, Logs: []traces.Log{p}})
+				}}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if f.ID == donor.ID && failure == "damaged" {
+					path, err := key.Path()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = os.WriteFile(filepath.Join(cache, path, "output"), []byte("damaged"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else if failure != "failed" && m.Result != "ok" {
+					t.Fatal(m)
+				}
+			}
+			h := newHolder()
+			h.value.Store(&View{Snap: snap, Tools: tools})
+			srv := server{views: h, store: store, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			w := httptest.NewRecorder()
+			srv.handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/v2/lanes?id="+rec.ID, nil))
+			if w.Code != 200 {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			var body lanesResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Basis == nil || body.Basis.Baseline != "clip-no-session-baseline" || len(body.Basis.Skipped) != 1 || body.Basis.Skipped[0].ID != donor.ID || body.Basis.Skipped[0].Reason == "" {
+				t.Fatalf("%+v", body.Basis)
+			}
+		})
 	}
 }

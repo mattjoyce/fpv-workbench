@@ -31,12 +31,19 @@ func TestBreakupInvariance(t *testing.T) {
 		name   string
 		change func(*Frame)
 	}{
-		{"half saturation", func(f *Frame) { f.Sat /= 2 }},
+		{"half saturation", func(f *Frame) { f.Sat /= 2; f.ChromaHF /= 2 }},
 		{"still texture", func(f *Frame) { f.HFExc += 40 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := madeClip("clip", 120)
+			for i := range c.Frames {
+				noise := float64(i%11-5) / 10
+				c.Frames[i].Sat += noise
+				c.Frames[i].RowJit += noise / 5
+				c.Frames[i].HFExc += noise / 3
+				c.Frames[i].ChromaHF = 1 + noise/5
+			}
 			for i := 70; i < 87; i++ {
 				c.Frames[i].Sat = 1
 				c.Frames[i].HFExc = 30
@@ -44,6 +51,9 @@ func TestBreakupInvariance(t *testing.T) {
 				c.Frames[i].Match = number(0.01)
 			}
 			before := analyzeOne(t, c)
+			if before.Baseline.Sat.MAD == 0 || before.Baseline.RowJit.MAD == 0 || before.Baseline.HFExc.MAD == 0 || before.Baseline.ChromaHF.MAD == 0 {
+				t.Fatal("invariance needs nonzero MAD")
+			}
 			for i := range c.Frames {
 				tc.change(&c.Frames[i])
 			}
@@ -51,7 +61,7 @@ func TestBreakupInvariance(t *testing.T) {
 			if !reflect.DeepEqual(before.Seconds, after.Seconds) {
 				t.Fatalf("shares changed: %+v -> %+v", before.Seconds, after.Seconds)
 			}
-			if before.Seconds[1].Colour != 17.0/60 || *before.Seconds[1].Snow != 17.0/60 || before.Seconds[1].Breakup != 17.0/60 {
+			if before.Seconds[1].ColourLoss != 17.0/60 || before.Seconds[1].ColourNoise != 17.0/60 || *before.Seconds[1].Snow != 17.0/60 || before.Seconds[1].Breakup != 17.0/60 {
 				t.Fatal(before.Seconds)
 			}
 		})
@@ -66,11 +76,13 @@ func TestSignatureThresholds(t *testing.T) {
 		want   signature
 	}{
 		{"clean", func(*Frame) {}, signature{}},
-		{"colour", func(f *Frame) { f.Sat = 1 }, signature{colour: true}},
+		{"colour", func(f *Frame) { f.Sat = 1 }, signature{colourLoss: true}},
 		{"colour boundary", func(f *Frame) { f.Sat = 2 }, signature{}},
-		{"tear", func(f *Frame) { f.RowJit = 6 }, signature{tearing: true}},
+		{"tear", func(f *Frame) { f.RowJit = 6; f.Match = number(0.01) }, signature{tearing: true}},
 		{"tear boundary", func(f *Frame) { f.RowJit = 5 }, signature{}},
-		{"snow", func(f *Frame) { f.HFExc = 10; f.ChromaHF = 10; f.Match = number(0.01) }, signature{colour: true, snow: true}},
+		{"snow", func(f *Frame) { f.HFExc = 10; f.ChromaHF = 10; f.Match = number(0.01) }, signature{colourNoise: true, snow: true}},
+		{"snow without colour", func(f *Frame) { f.HFExc = 10; f.Match = number(0.01) }, signature{snow: true}},
+		{"matched OSD", func(f *Frame) { f.RowJit = 10; f.HFExc = 20; f.ChromaHF = 20 }, signature{}},
 		{"persistent detail", func(f *Frame) { f.HFExc = 10 }, signature{}},
 		{"match missing", func(f *Frame) { f.HFExc = 10; f.Match = nil }, signature{}},
 		{"match boundary", func(f *Frame) { f.HFExc = 10; f.Match = number(0.1) }, signature{}},
@@ -225,7 +237,7 @@ func TestQualityReportDeterminismAndParams(t *testing.T) {
 		"chroma_mad_multiplier": 3, "match_max": 0.1, "frozen_max": 0.1,
 		"black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5,
 		"static_hf_min": 25, "static_diff_min": 30, "static_sat_max": 1,
-		"no_picture_share": 0.8, "breakup_share": 0.05,
+		"no_picture_share": 0.8, "breakup_min_frames": 3,
 	}
 	if !reflect.DeepEqual(params, want) {
 		t.Fatal(params)
@@ -279,5 +291,37 @@ func TestBaselineMedianMAD(t *testing.T) {
 				t.Fatal(b)
 			}
 		})
+	}
+}
+
+func TestPictureFrameDenominators(t *testing.T) {
+	t.Parallel()
+	c := madeClip("mixed", 60)
+	for i := 0; i < 48; i++ {
+		c.Frames[i].LumaMean = 0
+	}
+	for i := 48; i < 51; i++ {
+		c.Frames[i].Sat = 1
+		c.Frames[i].RowJit = 10
+		c.Frames[i].HFExc = 10
+		c.Frames[i].ChromaHF = 10
+		c.Frames[i].Match = number(0.01)
+		c.Frames[i].DiffPrev = number(0)
+	}
+	s := binBreakup(c, &Baseline{Sat: Spread{20, 1}, RowJit: Spread{2, 1}, HFExc: Spread{3, 1}, ChromaHF: Spread{1, 1}}, DefaultParams())[0]
+	if s.PictureFrames != 12 || s.MatchedFrames != 12 || s.Breakup != 0.25 || s.ColourLoss != 0.25 || s.ColourNoise != 0.25 || s.Tearing != 0.25 || *s.Snow != 0.25 || s.Frozen != 0.25 || s.State != "no-picture" {
+		t.Fatal(s)
+	}
+}
+
+func TestZeroSaturationBaselineNote(t *testing.T) {
+	t.Parallel()
+	c := madeClip("mono", 60)
+	for i := range c.Frames {
+		c.Frames[i].Sat = 0
+	}
+	q := analyzeOne(t, c)
+	if q.BaselineNote != "zero saturation baseline disables colour_loss" || q.Seconds[0].ColourLoss != 0 {
+		t.Fatal(q)
 	}
 }

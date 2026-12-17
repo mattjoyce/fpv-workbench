@@ -1,5 +1,42 @@
 {
+  "params": {
+    "colour_ratio": 0.1,
+    "mad_multiplier": 6,
+    "tearing_mad_multiplier": 3,
+    "chroma_mad_multiplier": 3,
+    "static_hf_min": 25,
+    "static_diff_min": 30,
+    "static_sat_max": 1,
+    "no_picture_share": 0.8,
+    "breakup_min_frames": 3,
+    "match_max": 0.1,
+    "frozen_max": 0.1,
+    "black_max": 16,
+    "no_picture_sd_max": 5,
+    "fallback_fail_share": 0.5
+  },
   "clips": {
+    "VID00001.mov": {
+      "baseline": {
+        "sat": {
+          "median": 0,
+          "mad": 0
+        },
+        "rowjit": {
+          "median": 0.096194,
+          "mad": 0.043806000000000005
+        },
+        "hf_exc": {
+          "median": 1.799074,
+          "mad": 0.45645800000000003
+        },
+        "chroma_hf": {
+          "median": 0,
+          "mad": 0
+        }
+      },
+      "source_sha256": "3df589fca0f71b841407abc64534a344ded3148205ffb790827801b4972bebdd"
+    },
     "VID00002.mov": {
       "baseline": {
         "sat": {
@@ -105,21 +142,5 @@
       },
       "source_sha256": "f8c3900a161920180bc0405e901bf50472be47531c0da2bd9dc6b16f59607e8b"
     }
-  },
-  "params": {
-    "colour_ratio": 0.1,
-    "mad_multiplier": 6,
-    "tearing_mad_multiplier": 3,
-    "chroma_mad_multiplier": 3,
-    "static_hf_min": 25,
-    "static_diff_min": 30,
-    "static_sat_max": 1,
-    "no_picture_share": 0.8,
-    "breakup_share": 0.05,
-    "match_max": 0.1,
-    "frozen_max": 0.1,
-    "black_max": 16,
-    "no_picture_sd_max": 5,
-    "fallback_fail_share": 0.5
   }
 }

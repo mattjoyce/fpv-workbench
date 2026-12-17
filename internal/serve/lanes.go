@@ -13,11 +13,19 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
+type recordingBasis struct {
+	Baseline string                `json:"baseline_basis"`
+	Clips    []string              `json:"baseline_clips"`
+	Note     string                `json:"baseline_note,omitempty"`
+	Skipped  []quality.Unavailable `json:"skipped,omitempty"`
+}
+
 type lanesResponse struct {
-	Schema string         `json:"schema"`
-	ID     string         `json:"id"`
-	BinS   int            `json:"bin_s"`
-	Lanes  []quality.Lane `json:"lanes"`
+	Basis  *recordingBasis `json:"basis,omitempty"`
+	Schema string          `json:"schema"`
+	ID     string          `json:"id"`
+	BinS   int             `json:"bin_s"`
+	Lanes  []quality.Lane  `json:"lanes"`
 }
 
 func (s *server) lanes(w http.ResponseWriter, r *http.Request) error {
@@ -30,11 +38,12 @@ func (s *server) lanes(w http.ResponseWriter, r *http.Request) error {
 		return errors.New("Anam not answering") //nolint:staticcheck // Anam is the service's proper name.
 	}
 	if f, ok := view.Snap.find(typeRecording, id); ok {
-		lanes, err := s.recordingLanes(f, view.Tools, view.Snap)
+		basis := &recordingBasis{}
+		lanes, err := s.recordingLanes(f, view.Tools, view.Snap, basis)
 		if err != nil {
 			return laneError(err)
 		}
-		return sendLaneValues(w, r, id, lanes)
+		return sendLaneValues(w, r, id, lanes, basis)
 	}
 	for _, typ := range []string{typeRadio, typeBlackbox} {
 		f, ok := view.Snap.find(typ, id)
@@ -83,7 +92,7 @@ func laneError(err error) error {
 
 // A recording can have either job cached independently. Each available trace
 // contributes its own lanes, and no missing or failed job is started here.
-func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot) ([]quality.Lane, error) {
+func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot, basis *recordingBasis) ([]quality.Lane, error) {
 	if s.store == nil || tools.FFmpeg.Version == "" {
 		return nil, problem(404, "no cached lanes")
 	}
@@ -104,14 +113,14 @@ func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot) ([]quality.
 	if len(logs) == 0 {
 		return nil, problem(404, "no cached lanes")
 	}
-	breakup, err := s.recordingBreakup(f, tools, snap, logs)
+	breakup, err := s.recordingBreakup(f, tools, snap, logs, basis)
 	if err != nil {
 		return nil, err
 	}
 	return append(lanes, breakup...), nil
 }
 
-func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[string]*traces.Log) ([]quality.Lane, error) {
+func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[string]*traces.Log, basis *recordingBasis) ([]quality.Lane, error) {
 	if pic := logs[traces.KindPicture]; pic != nil {
 		c, err := quality.PictureClip(f.ID, *pic, logs[traces.KindVideo])
 		if err != nil {
@@ -130,16 +139,20 @@ func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[
 				}
 				other, err := s.recordingLogs(sister, tools)
 				if err != nil {
-					return nil, err
+					basis.Skipped = append(basis.Skipped, quality.Unavailable{ID: sister.ID, Reason: err.Error()})
+					continue
 				}
 				if p := other[traces.KindPicture]; p != nil {
 					d, err := quality.PictureClip(sister.ID, *p, other[traces.KindVideo])
 					if err != nil {
-						return nil, err
+						basis.Skipped = append(basis.Skipped, quality.Unavailable{ID: sister.ID, Reason: err.Error()})
+						continue
 					}
 					if d.Recorder == c.Recorder {
 						clips = append(clips, d)
 					}
+				} else {
+					basis.Skipped = append(basis.Skipped, quality.Unavailable{ID: sister.ID, Reason: "no cached picture log"})
 				}
 			}
 			results, err = quality.Analyze(clips, params)
@@ -149,6 +162,7 @@ func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[
 		}
 		for _, result := range results {
 			if result.ID == f.ID {
+				basis.Baseline, basis.Clips, basis.Note = result.BaselineBasis, result.BaselineClips, result.BaselineNote
 				return quality.BreakupLanes(result), nil
 			}
 		}
@@ -207,8 +221,12 @@ func (s *server) recordingLogs(f fact, tools Tools) (map[string]*traces.Log, err
 	return logs, nil
 }
 
-func sendLaneValues(w http.ResponseWriter, r *http.Request, id string, lanes []quality.Lane) error {
-	b, err := json.Marshal(lanesResponse{quality.Schema, id, 1, lanes})
+func sendLaneValues(w http.ResponseWriter, r *http.Request, id string, lanes []quality.Lane, bases ...*recordingBasis) error {
+	var basis *recordingBasis
+	if len(bases) > 0 && bases[0].Baseline != "" {
+		basis = bases[0]
+	}
+	b, err := json.Marshal(lanesResponse{Schema: quality.Schema, ID: id, BinS: 1, Lanes: lanes, Basis: basis})
 	if err != nil {
 		return err
 	}
