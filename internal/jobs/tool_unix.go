@@ -110,7 +110,7 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	if reaped {
 		return errors.Join(ctx.Err(), waitErr)
 	}
-	if group.look() == groupGone {
+	if !group.mayRun() {
 		return errors.Join(ctx.Err(), killErr, errors.New("the tool was stopped but its output did not close"))
 	}
 	wedge = &WedgedError{PID: pid, PGID: pid, Start: group.start, At: time.Now().Format(time.RFC3339)}
@@ -124,21 +124,17 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 // A kill reaches the members the group has when it is sent. On macOS a child
 // the tool is forking at that moment can miss it and run on in the group,
 // holding the output pipe and the slot. So the group is killed again while it
-// is there, but only while the watch can show it is still ours.
+// is there, but only while the watch can show it is still ours. The first kill
+// also goes to a group that cannot be shown ours for want of a start time, as
+// every kill did before the watch; it is not repeated.
 func killUntilReaped(env toolEnv, group *groupWatch, done <-chan error) (reaped bool, waitErr, killErr error) {
 	kill := env.kill
 	if kill == nil {
 		kill = killGroup
 	}
-	killIfOurs := func() {
-		if group.look() != groupOurs {
-			return
-		}
-		if err := kill(group.pid); err != nil && killErr == nil {
-			killErr = err
-		}
+	if first := group.look(); first == groupOurs || first == groupUnknown && group.start == "" {
+		killErr = kill(group.pid)
 	}
-	killIfOurs()
 	timer := time.NewTimer(env.bound)
 	defer timer.Stop()
 	again := time.NewTicker(killAgain)
@@ -148,7 +144,13 @@ func killUntilReaped(env toolEnv, group *groupWatch, done <-chan error) (reaped 
 		case err := <-done:
 			return true, err, killErr
 		case <-again.C:
-			killIfOurs()
+			if group.look() != groupOurs {
+				continue
+			}
+			// macOS refuses a group left with only zombies with EPERM.
+			if err := kill(group.pid); err != nil && !errors.Is(err, unix.EPERM) && killErr == nil {
+				killErr = err
+			}
 		case <-timer.C:
 			return false, nil, killErr
 		}
@@ -159,14 +161,18 @@ func killUntilReaped(env toolEnv, group *groupWatch, done <-chan error) (reaped 
 type groupState int
 
 const (
-	// groupUnknown is a group with running members that nothing shows is ours.
+	// groupUnknown is a group that is there but cannot be shown to be ours.
 	groupUnknown groupState = iota
-	// groupOurs is a group with running members whose id is still our group's.
+	// groupOurs is a group that is there and whose id is still our group's.
 	groupOurs
-	// groupGone is a group with no running member, or whose id now names
-	// another group. It is final.
+	// groupGone is a group kill(2) no longer finds, or whose id now belongs to
+	// a later leader. It is final.
 	groupGone
 )
+
+// continuity is how long a group whose leader is reaped stays ours after the
+// look that last showed it ours.
+const continuity = 500 * time.Millisecond
 
 // groupWatch follows one tool's process group from its kill on, so that a kill
 // reaches only that group. The group id is the leader's pid. Neither Linux nor
@@ -175,58 +181,74 @@ const (
 //
 //   - The leader there with its own start time, running or an unreaped zombie,
 //     pins the id: the group is ours.
-//   - With the leader reaped, the group is ours only if it was at the previous
-//     look and never emptied in between. Looks are killAgain apart; emptying
-//     the group and cycling the whole pid space to that id in between is not a
-//     risk on either system, whose pids are handed out in turn.
-//   - A group first seen with its leader already reaped cannot be shown to be
-//     ours, as when the tool's leader exited long before the cancel and another
-//     group could since have the id. It is not killed, and RunTool counts it
-//     wedged, which keeps the slot taken while a member might be ours.
-//   - Once a look finds the group gone, it stays gone: a later group with the
-//     id is never ours.
+//   - With the leader reaped, the group stays ours only if a look showed it ours
+//     at most continuity before, by the monotonic clock, so a descheduled or
+//     stopped workbench does not stretch the gap. In that time the group would
+//     have to empty and the system hand out its whole pid space to reach the id
+//     again, which it does in turn.
+//   - A group whose leader is reaped and was not shown ours within continuity
+//     cannot be shown ours: another group may have the id by now. Nor can a
+//     group whose leader's start time could not be read. Such a group is not
+//     killed again, and RunTool counts it wedged if a member may run, which
+//     keeps the slot taken while a member might be ours.
+//   - Only kill(2) finding no group, which it answers at one instant, or the
+//     leader's pid held by a later process makes the group gone, and gone is
+//     final. A list of the members is not taken at one instant, and can miss a
+//     child forked while it is read by a member that exits before its own entry
+//     is read, so the list never makes a group gone. It serves only the wedge
+//     decision, in mayRun.
 //
 // One race remains between a look and the kill after it: the group could empty
-// and its id be given to a new group in that instant. That again needs the pid
-// space to cycle. With no start time for the leader, as on a system that cannot
-// report one, there is nothing to pin the id, and the group counts as ours while
-// kill(2) finds it, as RunTool did before it watched the group.
+// and its id reach a new group in that instant, which again needs the pid space
+// to cycle.
 type groupWatch struct {
 	pid   int
 	start string
 	last  groupState
+	seen  time.Time // when a look last showed the group ours
 }
 
 // look checks the group now and remembers what it found.
 func (g *groupWatch) look() groupState {
-	if g.last != groupGone {
-		g.last = g.check()
+	if g.last == groupGone {
+		return groupGone
 	}
-	return g.last
+	err := unix.Kill(-g.pid, 0)
+	leader := processStart(g.pid)
+	now := time.Now()
+	state := groupUnknown
+	switch {
+	case errors.Is(err, unix.ESRCH):
+		state = groupGone
+	case g.start == "":
+	case leader == g.start:
+		state = groupOurs
+	case leader != "":
+		state = groupGone // the pid went to a later process, so our group emptied
+	case g.last == groupOurs && now.Sub(g.seen) <= continuity:
+		state = groupOurs
+	}
+	if state == groupOurs {
+		g.seen = now
+	}
+	g.last = state
+	return state
 }
 
-func (g *groupWatch) check() groupState {
-	err := unix.Kill(-g.pid, 0)
-	if errors.Is(err, unix.ESRCH) {
-		return groupGone
+// mayRun reports, for the wedge decision after the bound, whether the group may
+// still have a running member. A group that is there but whose members are all
+// zombies holds nothing. Since a list of the members can miss a child forked
+// while it is read, it must find none running twice.
+func (g *groupWatch) mayRun() bool {
+	if g.look() == groupGone {
+		return false
 	}
-	running, listErr := groupRunning(g.pid)
-	if listErr != nil {
-		running = err == nil || errors.Is(err, unix.EPERM) // kill's answer stands
+	for range 2 {
+		if running, err := groupRunning(g.pid); err != nil || running {
+			return true
+		}
 	}
-	if !running {
-		return groupGone
-	}
-	switch now := processStart(g.pid); {
-	case g.start == "" || now == g.start:
-		return groupOurs
-	case now != "":
-		return groupGone // the id's leader is a later process
-	case g.last == groupOurs:
-		return groupOurs
-	default:
-		return groupUnknown
-	}
+	return false
 }
 
 func killGroup(pgid int) error {
