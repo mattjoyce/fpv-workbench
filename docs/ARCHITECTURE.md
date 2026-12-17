@@ -4,7 +4,7 @@ Worked out with Matt on 2026-12-12 after the 12-12 Peace Park session, where eve
 
 ## One binary, two faces
 
-- **`workbench <command>`**, for stages 2 to 4. Invoked by Claude working in the fpv folder, or any AI agent, given the session folder and Anam. Plain commands, JSON out, deterministic, safe to rerun.
+- **`workbench <command>`**, for stages 2 to 4. Invoked by the workbench side (Claude working in this repo, or any AI agent), given the session folder and Anam. fpv never runs them (fpv `BOUNDARIES.md`, rule 9). Plain commands, JSON out, deterministic, safe to rerun.
 - **`workbench serve`**, stage 5: the explorer Matt uses in his browser.
 
 ## The stages of a session
@@ -18,13 +18,14 @@ Worked out with Matt on 2026-12-12 after the 12-12 Peace Park session, where eve
 | 4. Interpret | `workbench events`, confirmed by Claude or Matt | crash, knock, turtle, pull, blocked arm, mode change; flight summaries | **third**: events, first findings |
 | 5. Explore | Matt in the browser, Claude in conversation | spans, findings, notes | ongoing; corrections supersede |
 
-Stage 1 is the gate: alignment hangs off the radio log, so ingest must confirm the radio logs are there and the phone-to-radio offset is known. With stage 1 right, stages 2 to 4 run unattended.
+Stage 1 is the gate: alignment hangs off the radio log, so ingest must confirm the radio logs are there and the phone-to-radio offset is known. With stage 1 right, stages 2 to 4 run unattended. Every submission in the Anam column is posted by fpv, never by the workbench.
 
 ## The seam: the workbench proposes, fpv disposes
 
 - The workbench writes **proposed** facts files (JSONL, the envelope `anam_submit.py` already takes) into the session's place in fpv, and derived files into its own cache. It never posts to Anam.
 - fpv keeps the record's writing side: the facts files, placements, and `anam_submit.py`, next to the data they describe (Matt, 2026-12-12).
 - Anam is read by the workbench with the reader token, for what is already known (an earlier submission, a superseded time).
+- fpv's `BOUNDARIES.md` (decided by Matt, 2026-12-17) is the rule where this document disagrees. The workbench writes into fpv only its proposals (`anam/out/<date>/workbench-<session>-<source>.jsonl`, by `propose`), its hand-written analysis findings (`anam/facts/<date>-workbench.jsonl`, `record.finding` with `source: analysis`) and its run reports (`flights/<session>/{extract,align,propose}-report.json`). fpv never edits the workbench. The handoff is `workbench status <session>`. fpv submits whatever it shows as proposed but not on Anam, and sends the workbench's files first, while Anam's W still matches their `// watermark:` header.
 
 Hickey's reading of the per-day builder scripts (`work/<date>/build_facts.py`): they complect measurement, hand-typed judgement, a pack mapping and id rules. Split them: the measured part becomes the workbench's general code; the judgement becomes data, a small **session file** Claude fills in at ingest (pack order such as 32415, battery names, where Matt stood, notes) that the workbench reads.
 
@@ -276,7 +277,7 @@ Flights and events are facts of the source `fpv-records`, so `propose` writes th
 
 **Measured and judged.** Each field of the two types is one or the other, in one list in code per type. The measured fields (an event's flight, instant, log, offset, clip, clip time, values and a turtle's length; a flight's session, pack, first and last instant, armed seconds, whether that is whole, arms and recordings) are the evidence's every run. The judged fields (an event's kind, severity, title, detail, note, evidence and `inferred`; a flight's craft, battery, flight modes, purpose, outcome, manoeuvres, summary, note and sync) are, for a fact Anam holds, **what Anam holds**, absent where Anam has none, whatever the detector says: somebody may have confirmed an event on video, reclassed it, or written what they saw, and the detector has seen only the accelerometer. For a fact that is new they start as the detector's default (its title for the class, its detail, `inferred: true`, `evidence` of `blackbox` or `radio-log`, and a note that it was classed from the accelerometer and not checked on video; a blocked arm is the radio's own record and is not inferred) and a flight has none. The session file's judgement section, keyed by fact id, fills absent fields or replaces detector defaults. A disagreement with human text leaves Anam’s version in place and appears in `records.conflicts`. The available fields are `title`, `summary` (an event's `detail`, a flight's `summary`), `outcome` (a flight's) and `note`. A field the workbench does not know is kept from Anam; a clip link that this run could not make is kept too, and listed as carried. Where the detector's view of an event differs from what Anam holds in a judged field, the report says so (`records.kept`, with kind, severity and title spelled out) and nothing is superseded for it.
 
-**Submitting records.** Every flight and event has a `// held:` line with its type, id and previous content hash, or `-` for a new identity. The submitter reads the current facts before writing. It accepts the expected state or the proposed hash (a replay), and refuses any other state, including a missing supersession target. This check cannot exclude a concurrent write between read and POST. Each newly applied title or summary has a `// needs-ok:` line. The count is mandatory even when zero. Review the dry run with Matt and pass `--matt-approved <file SHA256>` only after his approval. Regenerate after admission and the unchanged words no longer need approval. Earlier records files without these headers must be regenerated.
+**Submitting records.** Every flight and event has a `// held:` line with its type, id and previous content hash, or `-` for a new identity. The submitter reads the current facts before writing. It accepts the expected state or the proposed hash (a replay), and refuses any other state, including a missing supersession target. This check cannot exclude a concurrent write between read and POST. Each newly applied title or summary has a `// needs-ok:` line. The count is mandatory even when zero. fpv runs the submitter. It reviews the dry run with Matt and passes `--matt-approved <file SHA256>` only after his approval. Regenerate after admission and the unchanged words no longer need approval. Earlier records files without these headers must be regenerated.
 
 **The report** is `workbench.propose/1` with a `records` section (counts of events and flights detected, proposed, held, matched and minted; every match with its basis and distance; what was kept; the events not found; judgement ids that name nothing; the suggestions), and the facts, summary, held list, carried list and files of the two files together.
 
@@ -290,7 +291,7 @@ Flights and events are facts of the source `fpv-records`, so `propose` writes th
 
 ## Machines
 
-- **ThinkPad**: data drop, Anam, the fpv sessions with Claude, `workbench` built from a release, `serve` on the tailnet.
+- **ThinkPad**: data drop, Anam, the fpv sessions with Claude (ingest and submission), the workbench side's runs of extract to propose, `workbench` built from a release, `serve` on the tailnet.
 - **Mac M1**: development and dev orchestration; push to GitHub. Can test against the NAS and Anam over Tailscale with its own cache.
 - **GitHub** `mattjoyce/fpv-workbench`, public, branch `main`, primary. NAS and ThinkPad clones pull.
 

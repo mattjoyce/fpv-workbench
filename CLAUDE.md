@@ -19,5 +19,12 @@ Other agents work in parallel: a video cleaner and colour grader in fpv's
 `work/` and a sound engine in `FPVTrainer-flytest`. Leave their files alone, and
 do not run heavy ffmpeg work on fpv's clips while theirs may be running.
 Both come into the workbench later (rungs 6.5 and 7).
+fpv's `BOUNDARIES.md` (Matt, 2026-12-17) decides who edits what, and wins
+where this repo disagrees. fpv collects data and posts every fact to Anam. The
+workbench analyses, holds only the reader token, and never posts. It writes into
+fpv only `anam/out/<date>/workbench-*.jsonl` (by `workbench propose`),
+`anam/facts/<date>-workbench.jsonl` (its findings) and
+`flights/<session>/*-report.json`. Hand fpv a request through Matt for anything
+else. fpv picks up proposals from `workbench status <session>`.
 Push to GitHub and pull from the other clones. Run `date` before writing a
 time. Refer to secrets only by name.
