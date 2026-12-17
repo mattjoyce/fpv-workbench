@@ -1,0 +1,210 @@
+package quality
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"reflect"
+	"strconv"
+	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
+)
+
+type oracleLabel struct {
+	File      string
+	Second    int
+	Label     string
+	Severity  int
+	FramesBad int `json:"frames_bad"`
+}
+
+type oracleBaseline struct {
+	Params Params
+	Clips  map[string]struct{ Baseline *Baseline }
+}
+
+func readOracleJSON(t *testing.T, path string, out any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(b, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func oracleLogs(t *testing.T) []traces.Log {
+	t.Helper()
+	f, err := os.Open("testdata/labelled-frames-2026-12-12.traces.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	data, err := traces.Read(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data.Logs
+}
+
+// The compact replay uses full-clip baseline summaries. Re-estimating a
+// baseline from selected extreme seconds would leak the oracle's sampling.
+func replayOracleLog(t *testing.T, l traces.Log, b *Baseline) Second {
+	t.Helper()
+	c, err := PictureClip(l.Info["file"], l, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match, ok := l.Column("incoming_match")
+	if !ok {
+		t.Fatal("fixture missing incoming match")
+	}
+	for i, v := range match.Data {
+		if v != traces.Missing {
+			c.Frames[i].Match = number(float64(v) / math.Pow10(match.Decimals))
+		}
+	}
+	out := binBreakup(c, b, DefaultParams())
+	if len(out) != 1 {
+		t.Fatalf("fixture second has %d bins", len(out))
+	}
+	return out[0]
+}
+
+func TestLabelledSecondsOracle(t *testing.T) {
+	t.Parallel()
+	var oracle struct{ Labels []oracleLabel }
+	readOracleJSON(t, "testdata/labels-2026-12-12.json", &oracle)
+	var references oracleBaseline
+	readOracleJSON(t, "testdata/labelled-baselines-2026-12-12.json", &references)
+	if !reflect.DeepEqual(references.Params, DefaultParams()) {
+		t.Fatal("changed params require a full-cache baseline replay and a new held-out evaluation")
+	}
+	labels := map[string]oracleLabel{}
+	for _, l := range oracle.Labels {
+		labels[fmt.Sprintf("%s/%d", l.File, l.Second)] = l
+	}
+	// These are asserted failures, not skips. A resolved miss must be removed
+	// explicitly. The existing whole-frame measures dilute narrow RF bands.
+	misses := map[string]string{
+		"VID00002.mov/100": "thin top band, only one rowjit outlier above 3 MAD",
+		"VID00002.mov/102": "three chroma/noise frames give exactly the 0.05 bar",
+		"VID00004.mov/21":  "thin line in a tumble, rowjit within 1.1 MAD; low sat also occurs in clean scenery",
+		"VID00004.mov/178": "narrow chroma bands, rowjit within 2.5 MAD and no excess-HF outlier",
+		"VID00005.mov/61":  "held-out clean fringe, five rowjit outliers produce a false positive",
+		"VID00006.mov/287": "held-out transition, 47 static frames excluded; three damaged picture frames give exactly the bar",
+	}
+	seen := map[string]bool{}
+	for _, l := range oracleLogs(t) {
+		key := l.Info["file"] + "/" + l.Info["second"]
+		label, ok := labels[key]
+		if !ok || seen[key] {
+			t.Fatalf("unknown or duplicate fixture %s", key)
+		}
+		seen[key] = true
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			reference, ok := references.Clips[label.File]
+			if !ok || reference.Baseline == nil {
+				t.Fatal("fixture baseline absent")
+			}
+			s := replayOracleLog(t, l, reference.Baseline)
+			pass := s.State == "breakup" && s.Breakup > DefaultParams().BreakupShare
+			if label.Label == "clean" {
+				pass = s.State == "clean" && s.Breakup <= DefaultParams().BreakupShare
+			}
+			if label.Severity == 3 && label.FramesBad == 4 {
+				pass = s.State == "no-picture"
+			}
+			reason, known := misses[key]
+			if known {
+				if pass {
+					t.Fatalf("known miss resolved; remove exception (%s)", reason)
+				}
+				t.Logf("known miss, breakup %.4f, no-picture %.4f, state %s; %s", s.Breakup, s.NoPicture, s.State, reason)
+			} else if !pass {
+				t.Fatalf("unexpected oracle miss, %+v", s)
+			}
+			if label.File == "VID00002.mov" && label.Second == 101 && s.Colour < 0.2 {
+				t.Fatalf("colour share %.4f < 0.2", s.Colour)
+			}
+		})
+	}
+	if len(seen) != len(labels) {
+		t.Fatalf("fixture covers %d of %d labels", len(seen), len(labels))
+	}
+	for key := range misses {
+		if !seen[key] {
+			t.Fatalf("unexercised known miss %s", key)
+		}
+	}
+}
+
+func TestReceiverStaticExclusion(t *testing.T) {
+	t.Parallel()
+	c := madeClip("static", 120)
+	for i := 60; i < 120; i++ {
+		c.Frames[i].HF = 68
+		c.Frames[i].HFExc = 40
+		c.Frames[i].RowJit = 5
+		c.Frames[i].Sat = 0
+		c.Frames[i].DiffPrev = number(80)
+	}
+	out := analyzeOne(t, c)
+	if out.Baseline.Sat.Median != 20 || out.Baseline.HFExc.Median != 3 {
+		t.Fatal(out.Baseline)
+	}
+	s := out.Seconds[1]
+	if s.State != "no-picture" || s.NoPicture != 1 || s.Breakup != 0 || s.Colour != 0 || s.Tearing != 0 || *s.Snow != 0 {
+		t.Fatal(s)
+	}
+	lanes := BreakupLanes(out)
+	if lanes[len(lanes)-1].Key != "no_picture" || *lanes[len(lanes)-1].V[1] != 1 {
+		t.Fatal(lanes)
+	}
+	// A still monochrome picture and saturated foliage are not receiver static.
+	for _, change := range []func(*Frame){func(f *Frame) { f.DiffPrev = number(2) }, func(f *Frame) { f.Sat = 20 }} {
+		f := c.Frames[60]
+		change(&f)
+		if noPicture(f, DefaultParams()) {
+			t.Fatal("picture classified as static")
+		}
+	}
+}
+
+func TestNoPictureAndBreakupBars(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{47, 48, 60} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			t.Parallel()
+			c := madeClip("c", 60)
+			for i := 0; i < n; i++ {
+				c.Frames[i].LumaMean = 0
+			}
+			s := analyzeOne(t, c).Seconds[0]
+			if (s.State == "no-picture") != (n >= 48) || s.Breakup != 0 || s.Black != float64(n)/60 {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
+func TestBreakupShareBoundary(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{3, 4} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			t.Parallel()
+			c := madeClip("c", 60)
+			for i := 0; i < n; i++ {
+				c.Frames[i].Sat = 1
+			}
+			s := analyzeOne(t, c).Seconds[0]
+			if (s.State == "breakup") != (n == 4) || s.Breakup != float64(n)/60 {
+				t.Fatal(s)
+			}
+		})
+	}
+}

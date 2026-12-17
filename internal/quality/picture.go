@@ -55,7 +55,7 @@ func PictureClip(id string, picture traces.Log, motion *traces.Log) (Clip, error
 }
 
 func readPictureColumns(c *Clip, picture traces.Log) error {
-	names := []string{"sat", "rowjit", "hf_exc", "luma_mean", "luma_sd", "diff_prev"}
+	names := []string{"sat", "rowjit", "hf_exc", "luma_mean", "luma_sd", "hf", "chroma_hf", "diff_prev"}
 	for _, name := range names {
 		col, ok := picture.Column(name)
 		if !ok || len(col.Data) != len(c.Frames) {
@@ -81,6 +81,10 @@ func readPictureColumns(c *Clip, picture traces.Log) error {
 				f.LumaMean = v
 			case "luma_sd":
 				f.LumaSD = v
+			case "hf":
+				f.HF = v
+			case "chroma_hf":
+				f.ChromaHF = v
 			case "diff_prev":
 				f.DiffPrev = &v
 			}

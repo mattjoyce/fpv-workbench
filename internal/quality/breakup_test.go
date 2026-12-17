@@ -40,6 +40,7 @@ func TestBreakupInvariance(t *testing.T) {
 			for i := 70; i < 87; i++ {
 				c.Frames[i].Sat = 1
 				c.Frames[i].HFExc = 30
+				c.Frames[i].ChromaHF = 10
 				c.Frames[i].Match = number(0.01)
 			}
 			before := analyzeOne(t, c)
@@ -65,11 +66,11 @@ func TestSignatureThresholds(t *testing.T) {
 		want   signature
 	}{
 		{"clean", func(*Frame) {}, signature{}},
-		{"colour", func(f *Frame) { f.Sat = 6 }, signature{colour: true}},
-		{"colour boundary", func(f *Frame) { f.Sat = 7 }, signature{}},
-		{"tear", func(f *Frame) { f.RowJit = 9 }, signature{tearing: true}},
-		{"tear boundary", func(f *Frame) { f.RowJit = 8 }, signature{}},
-		{"snow", func(f *Frame) { f.HFExc = 10; f.Match = number(0.01) }, signature{snow: true}},
+		{"colour", func(f *Frame) { f.Sat = 1 }, signature{colour: true}},
+		{"colour boundary", func(f *Frame) { f.Sat = 2 }, signature{}},
+		{"tear", func(f *Frame) { f.RowJit = 6 }, signature{tearing: true}},
+		{"tear boundary", func(f *Frame) { f.RowJit = 5 }, signature{}},
+		{"snow", func(f *Frame) { f.HFExc = 10; f.ChromaHF = 10; f.Match = number(0.01) }, signature{colour: true, snow: true}},
 		{"persistent detail", func(f *Frame) { f.HFExc = 10 }, signature{}},
 		{"match missing", func(f *Frame) { f.HFExc = 10; f.Match = nil }, signature{}},
 		{"match boundary", func(f *Frame) { f.HFExc = 10; f.Match = number(0.1) }, signature{}},
@@ -81,7 +82,7 @@ func TestSignatureThresholds(t *testing.T) {
 			t.Parallel()
 			f := madeClip("c", 1).Frames[0]
 			tc.change(&f)
-			b := &Baseline{Spread{20, 1}, Spread{2, 1}, Spread{3, 1}}
+			b := &Baseline{Spread{20, 1}, Spread{2, 1}, Spread{3, 1}, Spread{1, 1}}
 			if got := signatures(f, b, DefaultParams()); got != tc.want {
 				t.Fatalf("%+v want %+v", got, tc.want)
 			}
@@ -219,7 +220,13 @@ func TestQualityReportDeterminismAndParams(t *testing.T) {
 	if err := json.Unmarshal(fields["params"], &params); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]float64{"colour_ratio": 0.35, "mad_multiplier": 6, "match_max": 0.1, "frozen_max": 0.1, "black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5}
+	want := map[string]float64{
+		"colour_ratio": 0.1, "mad_multiplier": 6, "tearing_mad_multiplier": 3,
+		"chroma_mad_multiplier": 3, "match_max": 0.1, "frozen_max": 0.1,
+		"black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5,
+		"static_hf_min": 25, "static_diff_min": 30, "static_sat_max": 1,
+		"no_picture_share": 0.8, "breakup_share": 0.05,
+	}
 	if !reflect.DeepEqual(params, want) {
 		t.Fatal(params)
 	}

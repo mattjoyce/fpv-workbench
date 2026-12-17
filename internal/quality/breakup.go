@@ -10,26 +10,42 @@ import (
 // ReportSchema is the deterministic, derived quality report contract.
 const ReportSchema = "workbench.quality/1"
 
-// Params contains every signature and baseline-selection threshold. These are
-// provisional defaults, pending measured labels, not calibrated probabilities.
+// Params contains every signature, state and baseline-selection threshold. These are
+// measured defaults on the 12-12 training clips, not calibrated probabilities.
 type Params struct {
-	ColourRatio       float64 `json:"colour_ratio"`
-	MADMultiplier     float64 `json:"mad_multiplier"`
-	MatchMax          float64 `json:"match_max"`
-	FrozenMax         float64 `json:"frozen_max"`
-	BlackMax          float64 `json:"black_max"`
-	NoPictureSDMax    float64 `json:"no_picture_sd_max"`
-	FallbackFailShare float64 `json:"fallback_fail_share"`
+	ColourRatio          float64 `json:"colour_ratio"`
+	MADMultiplier        float64 `json:"mad_multiplier"`
+	TearingMADMultiplier float64 `json:"tearing_mad_multiplier"`
+	ChromaMADMultiplier  float64 `json:"chroma_mad_multiplier"`
+	StaticHFMin          float64 `json:"static_hf_min"`
+	StaticDiffMin        float64 `json:"static_diff_min"`
+	StaticSatMax         float64 `json:"static_sat_max"`
+	NoPictureShare       float64 `json:"no_picture_share"`
+	BreakupShare         float64 `json:"breakup_share"`
+	MatchMax             float64 `json:"match_max"`
+	FrozenMax            float64 `json:"frozen_max"`
+	BlackMax             float64 `json:"black_max"`
+	NoPictureSDMax       float64 `json:"no_picture_sd_max"`
+	FallbackFailShare    float64 `json:"fallback_fail_share"`
 }
 
 // DefaultParams returns a fresh value so callers cannot mutate shared defaults.
-func DefaultParams() Params { return Params{0.35, 6, 0.1, 0.1, 16, 5, 0.5} }
+func DefaultParams() Params {
+	return Params{
+		ColourRatio: 0.1, MADMultiplier: 6, TearingMADMultiplier: 3,
+		ChromaMADMultiplier: 3, MatchMax: 0.1, FrozenMax: 0.1,
+		BlackMax: 16, NoPictureSDMax: 5, FallbackFailShare: 0.5,
+		StaticHFMin: 25, StaticDiffMin: 30, StaticSatMax: 1,
+		NoPictureShare: 0.8, BreakupShare: 0.05,
+	}
+}
 
 // Frame contains picture measures and the match of the transition into this
-// frame. Nil change or match means unmeasured, never zero. Plain HF is absent.
+// frame. Nil change or match means unmeasured, never zero. Plain HF is used
+// only for the absolute receiver-static state, never as a breakup signature.
 type Frame struct {
-	Sat, RowJit, HFExc, LumaMean, LumaSD float64
-	DiffPrev, Match                      *float64
+	Sat, RowJit, HFExc, LumaMean, LumaSD, HF, ChromaHF float64
+	DiffPrev, Match                                    *float64
 }
 
 // Clip is the entire input to the index. There is deliberately no radio input.
@@ -46,11 +62,12 @@ type Spread struct {
 	MAD    float64 `json:"mad"`
 }
 
-// Baseline contains the three relative signature references.
+// Baseline contains the relative signature references.
 type Baseline struct {
-	Sat    Spread `json:"sat"`
-	RowJit Spread `json:"rowjit"`
-	HFExc  Spread `json:"hf_exc"`
+	Sat      Spread `json:"sat"`
+	RowJit   Spread `json:"rowjit"`
+	HFExc    Spread `json:"hf_exc"`
+	ChromaHF Spread `json:"chroma_hf"`
 }
 
 // Second contains shares of all frames in the bin. Snow is null if no match
@@ -65,6 +82,7 @@ type Second struct {
 	Snow          *float64 `json:"snow"`
 	Frozen        float64  `json:"frozen"`
 	Black         float64  `json:"black"`
+	NoPicture     float64  `json:"no_picture"`
 	State         string   `json:"state"`
 }
 
@@ -158,12 +176,12 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 }
 
 func validateParams(p Params) error {
-	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
+	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.BreakupShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return errors.New("quality params must be finite and nonnegative")
 		}
 	}
-	if p.ColourRatio > 1 || p.FallbackFailShare > 1 {
+	if p.ColourRatio > 1 || p.FallbackFailShare > 1 || p.NoPictureShare > 1 || p.BreakupShare > 1 {
 		return errors.New("quality ratio params must be at most one")
 	}
 	return nil
@@ -178,7 +196,7 @@ func validateClip(c Clip) error {
 		return ErrClock
 	}
 	for _, f := range c.Frames {
-		values := []float64{f.Sat, f.RowJit, f.HFExc, f.LumaMean, f.LumaSD}
+		values := []float64{f.Sat, f.RowJit, f.HFExc, f.LumaMean, f.LumaSD, f.HF, f.ChromaHF}
 		for _, v := range []*float64{f.DiffPrev, f.Match} {
 			if v != nil {
 				values = append(values, *v)
@@ -194,22 +212,24 @@ func validateClip(c Clip) error {
 }
 
 func noPicture(f Frame, p Params) bool {
-	return f.LumaSD <= p.NoPictureSDMax || f.LumaMean <= p.BlackMax
+	return f.LumaSD <= p.NoPictureSDMax || f.LumaMean <= p.BlackMax ||
+		f.HF >= p.StaticHFMin && f.Sat <= p.StaticSatMax && f.DiffPrev != nil && *f.DiffPrev >= p.StaticDiffMin
 }
 
 func baseline(frames []Frame, p Params) *Baseline {
-	var sat, row, hf []float64
+	var sat, row, hf, chroma []float64
 	for _, f := range frames {
 		if !noPicture(f, p) {
 			sat = append(sat, f.Sat)
 			row = append(row, f.RowJit)
 			hf = append(hf, f.HFExc)
+			chroma = append(chroma, f.ChromaHF)
 		}
 	}
 	if len(sat) == 0 {
 		return nil
 	}
-	return &Baseline{spread(sat), spread(row), spread(hf)}
+	return &Baseline{spread(sat), spread(row), spread(hf), spread(chroma)}
 }
 
 func spread(v []float64) Spread {
@@ -230,13 +250,20 @@ func middle(v []float64) float64 {
 
 type signature struct{ colour, tearing, snow, frozen, black bool }
 
-func (s signature) any() bool { return s.colour || s.tearing || s.snow || s.frozen || s.black }
+func (s signature) any() bool { return s.colour || s.tearing || s.snow || s.frozen }
 func signatures(f Frame, b *Baseline, p Params) signature {
-	s := signature{frozen: f.DiffPrev != nil && *f.DiffPrev <= p.FrozenMax, black: f.LumaMean <= p.BlackMax}
+	// No-picture is a state, never a breakup signature. Black remains an
+	// explanatory share, but does not make any() true for absent picture.
+	if noPicture(f, p) {
+		return signature{black: f.LumaMean <= p.BlackMax}
+	}
+	s := signature{frozen: f.DiffPrev != nil && *f.DiffPrev <= p.FrozenMax}
 	if b != nil {
-		s.colour = f.Sat < p.ColourRatio*b.Sat.Median
-		s.tearing = f.RowJit > b.RowJit.Median+p.MADMultiplier*b.RowJit.MAD
-		s.snow = f.HFExc > b.HFExc.Median+p.MADMultiplier*b.HFExc.MAD && f.Match != nil && *f.Match < p.MatchMax
+		excess := f.HFExc > b.HFExc.Median+p.MADMultiplier*b.HFExc.MAD
+		chroma := f.ChromaHF > b.ChromaHF.Median+p.ChromaMADMultiplier*b.ChromaHF.MAD
+		s.colour = f.Sat < p.ColourRatio*b.Sat.Median || chroma && excess
+		s.tearing = f.RowJit > b.RowJit.Median+p.TearingMADMultiplier*b.RowJit.MAD
+		s.snow = excess && chroma && f.Match != nil && *f.Match < p.MatchMax
 	}
 	return s
 }
@@ -276,19 +303,15 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 				*s.Snow++
 			}
 		}
-		// While counting, State tracks whether every frame has no picture.
-		if s.Frames == 1 {
-			s.State = "no-picture"
-		}
-		if !noPicture(f, p) {
-			s.State = "picture"
+		if noPicture(f, p) {
+			s.NoPicture++
 		}
 	}
-	finishSeconds(out)
+	finishSeconds(out, p)
 	return out
 }
 
-func finishSeconds(out []Second) {
+func finishSeconds(out []Second, p Params) {
 	for i := range out {
 		s := &out[i]
 		if s.Frames == 0 {
@@ -300,12 +323,15 @@ func finishSeconds(out []Second) {
 		s.Tearing /= n
 		s.Frozen /= n
 		s.Black /= n
+		s.NoPicture /= n
 		if s.Snow != nil {
 			*s.Snow /= n
 		}
-		if s.State != "no-picture" {
+		if s.NoPicture >= p.NoPictureShare {
+			s.State = "no-picture"
+		} else {
 			s.State = "clean"
-			if s.Breakup > 0 {
+			if s.Breakup > p.BreakupShare {
 				s.State = "breakup"
 			}
 		}
@@ -314,8 +340,8 @@ func finishSeconds(out []Second) {
 
 // BreakupLanes appends to the raw recording lanes without placements or cache.
 func BreakupLanes(c ClipQuality) []Lane {
-	keys := []string{"breakup", "colour", "tearing", "snow", "frozen", "black"}
-	labels := []string{"Breakup", "Colour dropout", "Tearing", "Snow", "Frozen", "Black"}
+	keys := []string{"breakup", "colour", "tearing", "snow", "frozen", "black", "no_picture"}
+	labels := []string{"Breakup", "Colour dropout", "Tearing", "Snow", "Frozen", "Black", "No picture"}
 	out := make([]Lane, len(keys))
 	for i, key := range keys {
 		out[i] = Lane{Key: key, Label: labels[i], Unit: "share", Lo: 0, Hi: 1, Bad: "high", V: make([]*float64, len(c.Seconds))}
@@ -324,7 +350,7 @@ func BreakupLanes(c ClipQuality) []Lane {
 		if s.Frames == 0 {
 			continue
 		}
-		values := []*float64{&s.Breakup, &s.Colour, &s.Tearing, s.Snow, &s.Frozen, &s.Black}
+		values := []*float64{&s.Breakup, &s.Colour, &s.Tearing, s.Snow, &s.Frozen, &s.Black, &s.NoPicture}
 		for i, v := range values {
 			out[i].V[n] = v
 		}

@@ -1,0 +1,125 @@
+{
+  "clips": {
+    "VID00002.mov": {
+      "baseline": {
+        "sat": {
+          "median": 18.864283,
+          "mad": 6.592715999999999
+        },
+        "rowjit": {
+          "median": 0.380856,
+          "mad": 0.132112
+        },
+        "hf_exc": {
+          "median": 2.510202,
+          "mad": 0.6380680000000001
+        },
+        "chroma_hf": {
+          "median": 0.694843,
+          "mad": 0.13229499999999994
+        }
+      },
+      "source_sha256": "0ca407426c1e2eb01e832245552b466979652584e82863d9eba65aae46cf4adb"
+    },
+    "VID00003.mov": {
+      "baseline": {
+        "sat": {
+          "median": 15.185176,
+          "mad": 5.021113
+        },
+        "rowjit": {
+          "median": 0.429058,
+          "mad": 0.12505149999999998
+        },
+        "hf_exc": {
+          "median": 2.985881,
+          "mad": 0.8281495000000001
+        },
+        "chroma_hf": {
+          "median": 0.7228085,
+          "mad": 0.17491400000000001
+        }
+      },
+      "source_sha256": "5f3a7c09752e29da18748a6b0a3e96556a3ec356391fff65266c539af9fade03"
+    },
+    "VID00004.mov": {
+      "baseline": {
+        "sat": {
+          "median": 19.442956,
+          "mad": 4.614152999999999
+        },
+        "rowjit": {
+          "median": 0.4852205,
+          "mad": 0.129688
+        },
+        "hf_exc": {
+          "median": 2.972704,
+          "mad": 0.7924465
+        },
+        "chroma_hf": {
+          "median": 0.860249,
+          "mad": 0.1920285
+        }
+      },
+      "source_sha256": "c22b004cca4a5a5c5c7346f21809ac36becbfc8cd6088422eb264f591ebe6ffd"
+    },
+    "VID00005.mov": {
+      "baseline": {
+        "sat": {
+          "median": 21.396889,
+          "mad": 4.747160000000001
+        },
+        "rowjit": {
+          "median": 0.624099,
+          "mad": 0.10815999999999992
+        },
+        "hf_exc": {
+          "median": 3.338879,
+          "mad": 0.7548119999999998
+        },
+        "chroma_hf": {
+          "median": 0.954125,
+          "mad": 0.172068
+        }
+      },
+      "source_sha256": "d384667fe229e57f859da8d168e0e7144b7d2c5ee2022053a57758c73a3b7c8d"
+    },
+    "VID00006.mov": {
+      "baseline": {
+        "sat": {
+          "median": 19.435627,
+          "mad": 3.789288
+        },
+        "rowjit": {
+          "median": 0.554532,
+          "mad": 0.10737599999999997
+        },
+        "hf_exc": {
+          "median": 3.3773345,
+          "mad": 0.7988644999999999
+        },
+        "chroma_hf": {
+          "median": 0.881,
+          "mad": 0.17967849999999996
+        }
+      },
+      "source_sha256": "f8c3900a161920180bc0405e901bf50472be47531c0da2bd9dc6b16f59607e8b"
+    }
+  },
+  "params": {
+    "colour_ratio": 0.1,
+    "mad_multiplier": 6,
+    "tearing_mad_multiplier": 3,
+    "chroma_mad_multiplier": 3,
+    "static_hf_min": 25,
+    "static_diff_min": 30,
+    "static_sat_max": 1,
+    "no_picture_share": 0.8,
+    "breakup_share": 0.05,
+    "match_max": 0.1,
+    "frozen_max": 0.1,
+    "black_max": 16,
+    "no_picture_sd_max": 5,
+    "fallback_fail_share": 0.5
+  }
+}

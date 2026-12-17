@@ -48,13 +48,13 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg, sha256:abcdef"}}
 			for _, kind := range kinds {
 				columns := []traces.Column{{Name: "time_us", Type: traces.I64, Data: []int64{0, 500000, 1000000}}}
-				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev", "rowjit", "hf_exc"}
+				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev", "rowjit", "hf_exc", "chroma_hf"}
 				if kind == traces.KindVideo {
 					names = []string{"quality"}
 				}
 				for _, name := range names {
 					data := []int64{10, 30, traces.Missing}
-					if kind == traces.KindPicture && name != "diff_prev" && name != "hf" {
+					if kind == traces.KindPicture && name != "diff_prev" {
 						data = []int64{10, 30, 20}
 					}
 					columns = append(columns, traces.Column{Name: name, Type: traces.I32, Decimals: 1, Data: data})
@@ -99,7 +99,7 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 			var keys []string
 			for _, lane := range body.Lanes {
 				keys = append(keys, lane.Key)
-				if lane.Unit != "share" && (len(lane.V) != 2 || lane.V[0] == nil || *lane.V[0] != 2 || ((lane.Key == "motion" || lane.Key == "sharpness" || lane.Key == "match") && lane.V[1] != nil)) {
+				if lane.Unit != "share" && (len(lane.V) != 2 || lane.V[0] == nil || *lane.V[0] != 2 || ((lane.Key == "motion" || lane.Key == "match") && lane.V[1] != nil)) {
 					t.Fatal(lane)
 				}
 			}
@@ -112,7 +112,7 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 				}
 			}
 			if len(kinds) > 0 && kinds[0] == traces.KindPicture {
-				want = append(want, "breakup", "colour", "tearing", "snow", "frozen", "black")
+				want = append(want, "breakup", "colour", "tearing", "snow", "frozen", "black", "no_picture")
 			}
 			if !reflect.DeepEqual(keys, want) {
 				t.Fatal(keys, want)
@@ -192,7 +192,7 @@ func TestRecordingBreakupUsesSessionBaseline(t *testing.T) {
 		for i := range 10 {
 			diff, sat := 2.0, float32(20)
 			if f.ID == rec.ID {
-				sat = 2
+				sat = 1
 				if i < 7 {
 					diff = 0
 				}
