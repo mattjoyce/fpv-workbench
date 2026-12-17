@@ -17,8 +17,7 @@ func TestRegionalHandVectors(t *testing.T) {
 	for x := range 24 {
 		f.Y[76*24+x] = 140
 	}
-	// A 16-code Cb row impulse inside eight rows gives
-	// (32/7-16/6)/2=20/21 after averaging the flat Cr plane.
+	// A uniform 16-code Cb row impulse has zero horizontal chroma HF.
 	for x := range 12 {
 		f.Cb[36*12+x] = 144
 	}

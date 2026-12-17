@@ -30,7 +30,7 @@ half rows at native resolution. Empty stencils give zero. The old whole-frame
 statistics retain their existing bands and arithmetic.
 
 `ChromaBurst` is a separate pure function over the current frame and previous
-Cb and Cr planes. For each native chroma row inside that band, it takes the
+Y, Cb and Cr planes. For each native chroma row inside that band, it takes the
 median of positive chroma change in excess of co-located luma change. Chroma
 averages absolute Cb and Cr change, while luma averages absolute change over
 the corresponding 2x2 block.

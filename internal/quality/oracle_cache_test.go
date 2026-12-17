@@ -95,10 +95,11 @@ func TestReplayCache(t *testing.T) {
 	}
 	if *oracleFlags != "" {
 		var flags []struct {
-			File  string
-			Frame int
-			Burst *float64
-			Match *float64
+			File                 string
+			Frame                int
+			Burst                *float64
+			Match                *float64
+			ColourNoise, Tearing bool
 		}
 		for _, c := range clips {
 			var b *Baseline
@@ -108,13 +109,15 @@ func TestReplayCache(t *testing.T) {
 				}
 			}
 			for i, f := range c.Frames {
-				if signatures(f, frameBaseline(c, i, b, DefaultParams()), DefaultParams()).regional {
+				sig := signatures(f, frameBaseline(c, i, b, DefaultParams()), DefaultParams())
+				if sig.regional {
 					flags = append(flags, struct {
-						File  string
-						Frame int
-						Burst *float64
-						Match *float64
-					}{c.ID, i, f.ChromaBurst, f.Match})
+						File                 string
+						Frame                int
+						Burst                *float64
+						Match                *float64
+						ColourNoise, Tearing bool
+					}{c.ID, i, f.ChromaBurst, f.Match, sig.colourNoise, sig.tearing})
 				}
 			}
 		}

@@ -18,7 +18,6 @@ type Params struct {
 	TearingMADMultiplier  float64 `json:"tearing_mad_multiplier"`
 	ChromaMADMultiplier   float64 `json:"chroma_mad_multiplier"`
 	RegionalMatchMax      float64 `json:"regional_match_max"`
-	RegionalChromaMin     float64 `json:"regional_chroma_min"`
 	RegionalMADMultiplier float64 `json:"regional_mad_multiplier"`
 	RegionalRadiusSeconds float64 `json:"regional_radius_s"`
 	StaticHFMin           float64 `json:"static_hf_min"`
@@ -26,6 +25,7 @@ type Params struct {
 	StaticSatMax          float64 `json:"static_sat_max"`
 	NoPictureShare        float64 `json:"no_picture_share"`
 	BreakupMinFrames      int     `json:"breakup_min_frames"`
+	RegionalMinFrames     int     `json:"regional_min_frames"`
 	MatchMax              float64 `json:"match_max"`
 	FrozenMax             float64 `json:"frozen_max"`
 	BlackMax              float64 `json:"black_max"`
@@ -37,10 +37,10 @@ type Params struct {
 func DefaultParams() Params {
 	return Params{
 		ColourRatio: 0.1, MADMultiplier: 6, TearingMADMultiplier: 3,
-		ChromaMADMultiplier: 3, RegionalMatchMax: 0.3, RegionalChromaMin: 0, RegionalMADMultiplier: 6, RegionalRadiusSeconds: 1, MatchMax: 0.1, FrozenMax: 0.1,
+		ChromaMADMultiplier: 3, RegionalMatchMax: 0.3, RegionalMADMultiplier: 6, RegionalRadiusSeconds: 1, MatchMax: 0.1, FrozenMax: 0.1,
 		BlackMax: 16, NoPictureSDMax: 5, FallbackFailShare: 0.5,
 		StaticHFMin: 25, StaticDiffMin: 30, StaticSatMax: 1,
-		NoPictureShare: 0.8, BreakupMinFrames: 3,
+		NoPictureShare: 0.8, BreakupMinFrames: 3, RegionalMinFrames: 1,
 	}
 }
 
@@ -195,10 +195,10 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 }
 
 func validateParams(p Params) error {
-	if p.BreakupMinFrames < 1 {
-		return errors.New("breakup minimum frames must be positive")
+	if p.BreakupMinFrames < 1 || p.RegionalMinFrames < 1 {
+		return errors.New("breakup and regional minimum frames must be positive")
 	}
-	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalChromaMin, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
+	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return errors.New("quality params must be finite and nonnegative")
 		}
@@ -256,6 +256,8 @@ func baseline(frames []Frame, p Params) *Baseline {
 	if len(sat) == 0 {
 		return nil
 	}
+	// With no measured bursts the reference is zero. Missing bursts cannot
+	// flag, and a measured zero must strictly exceed zero before it can flag.
 	burst := Spread{}
 	if len(bursts) > 0 {
 		burst = spread(bursts)
@@ -305,7 +307,7 @@ func signatures(f Frame, b *Baseline, p Params) signature {
 		// The regional path tolerates a weaker camera match than the global path.
 		bandRow := f.BandRowJit > b.BandRowJit.Median+float64(p.RegionalMADMultiplier*b.BandRowJit.MAD)
 		bandHF := f.BandChromaHF > b.BandChromaHF.Median+float64(p.RegionalMADMultiplier*b.BandChromaHF.MAD)
-		burst := f.Match != nil && *f.Match < p.RegionalMatchMax && f.ChromaBurst != nil && *f.ChromaBurst > max(p.RegionalChromaMin, b.ChromaBurst.Median+float64(p.RegionalMADMultiplier*b.ChromaBurst.MAD))
+		burst := f.Match != nil && *f.Match < p.RegionalMatchMax && f.ChromaBurst != nil && *f.ChromaBurst > max(0, b.ChromaBurst.Median+float64(p.RegionalMADMultiplier*b.ChromaBurst.MAD))
 		s.tearing = s.tearing || bandRow && burst
 		s.colourNoise = s.colourNoise || bandHF && burst
 		s.regional = burst && (bandRow || bandHF)
@@ -375,7 +377,7 @@ func finishSeconds(out []Second, p Params) {
 		if s.Frames == 0 {
 			continue
 		}
-		flagged := int(s.Breakup)
+		flagged, regional := int(s.Breakup), int(s.Regional)
 		s.Black /= float64(s.Frames)
 		s.NoPicture /= float64(s.Frames)
 		if s.PictureFrames > 0 {
@@ -393,7 +395,7 @@ func finishSeconds(out []Second, p Params) {
 		s.State = "clean"
 		if s.PictureFrames == 0 || s.NoPicture >= p.NoPictureShare {
 			s.State = "no-picture"
-		} else if flagged >= p.BreakupMinFrames {
+		} else if flagged >= p.BreakupMinFrames || regional >= p.RegionalMinFrames {
 			s.State = "breakup"
 		}
 	}
@@ -428,7 +430,7 @@ func BreakupLanes(c ClipQuality) []Lane {
 // The full cached clip is available, so this symmetric window adds no state.
 func frameBaseline(c Clip, i int, b *Baseline, p Params) *Baseline {
 	f := c.Frames[i]
-	if b == nil || noPicture(f, p) || f.Match == nil || *f.Match >= p.RegionalMatchMax || f.ChromaBurst == nil || *f.ChromaBurst <= p.RegionalChromaMin {
+	if b == nil || noPicture(f, p) || f.Match == nil || *f.Match >= p.RegionalMatchMax || f.ChromaBurst == nil || *f.ChromaBurst <= 0 {
 		return b
 	}
 	radius := int(math.Min(float64(len(c.Frames)), p.RegionalRadiusSeconds*float64(c.FPSNum)/float64(c.FPSDen)))

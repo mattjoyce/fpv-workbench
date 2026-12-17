@@ -7,7 +7,7 @@ const (
 	// These pins describe SummaryMethod, independent of the workbench release.
 	// Change the method identity before changing its algorithm or defaults.
 	summaryAlgorithm    = "picture-signatures-2/30s-picture-bins/merge-0.3s"
-	summaryParamsSHA256 = "375b8e07b3c9edb75facbb53bf30d7e6af2705fb8278d0461baee527dfc61f27"
+	summaryParamsSHA256 = "cd194dccc0d430730df2667a1bd31a72382afd73fa5da7651f7d494cfd942b25"
 )
 
 // SummaryBinSeconds and SummaryMergeGapSeconds are on the clip's own clock.

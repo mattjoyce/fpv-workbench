@@ -6,7 +6,7 @@ frame. Follow-up observations live under eye_checked_by_claude, with their
 sampling times recorded separately. The compact fixture retains every measured
 frame in each labelled second, including partial final seconds. The fixture
 covers 114 seconds. A mixed observation can specify expected_state when the
-three-frame state bar intentionally leaves it clean. Borderline observations
+three-frame state bar intentionally leaves it clean. Borderline and disputed observations
 are replayed and logged without asserting a state or counting them as clean
 or damage ground truth.
 
@@ -19,7 +19,7 @@ for the first frame of a selected second. Missing remains Missing.
 
 The source is the read-only local cache at
 `/Users/mattjoyce/labels-1212/regional-chroma-excess-cache`, resolved through `index.json` and read with
-`traces.Read`. The original version 1 fixture was about 195 KiB. Version 2 was regenerated from newly decoded picture caches on the ThinkPad.
+`traces.Read`. The original version 1 fixture was about 195 KiB. The delivered version 3 fixture was regenerated from verified complete picture caches decoded on the ThinkPad. Experimental version 2 caches are rejected.
 
 `labelled-baselines-2026-12-12.json` stores source SHA-256 and full-clip baseline
 summaries from `quality.Analyze` with the recorded Params. All six cached clips
@@ -50,7 +50,7 @@ thresholds are Params, and summaries use workbench-breakup-2.
 
 Spatial candidates, directional excess and independent extrema were rejected
 on the reused labels. The temporal measure is a design correction after those
-replays. There is no new independent held-out claim. No threshold names a file
+replays. About 12 candidates used these same labelled seconds. All 12-12 footage is regional training data, not held out. The regional path catches colour bands, with 730 of 732 regional frames classified as colour noise. It does not yet catch light tearing, which remains open work. The 17 December footage is a separate held-out measurement with an unviewed fixed-seed review list, recorded in the regional review. No threshold names a file
 or second. See [the regional review](regional-review-2026-12-17.md) for all clean
 and known-miss readings. The first chroma burst is Missing rather than zero.
 Regional measured-frame coverage requires both burst and incoming match.
@@ -84,7 +84,7 @@ For the regional before replay, archive fdb7f68 into a fresh directory and run
 that revision's committed oraclecache helper against
 `/Users/mattjoyce/labels-1212/cache`, without -oracle-regenerate. That uses the
 old production Params, PictureClip and Analyze, rather than emulating them.
-The regional after replay uses the current helper and regional-cache above.
+The regional after replay uses the current helper and regional-chroma-excess-cache above.
 
 Review measurements, confusion and honest known misses are recorded in
 [review-2026-12-17.md](review-2026-12-17.md). The current test includes all 49
@@ -93,3 +93,5 @@ this requested re-grade, so future tuning should obtain new held-out labels.
 
 Use `-oracle-frames=/tmp/regional-frames.json` to export the adapted full-clip
 measures for investigation. This output is diagnostic data and is not committed.
+
+Confirmed corrections retain the original clean label and note. Each records the visible frame, sol as corrector, claude or opus as confirmer and the date. VID00004 s206 and VID00005 s61 and s87 are confirmed corrections. VID00005 s195 and s206 and VID00006 s76 preserve their original clean labels with disputed observations and no asserted state. They are not counted as clean or damaged ground truth.

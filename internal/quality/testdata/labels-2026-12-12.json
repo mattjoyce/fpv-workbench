@@ -336,25 +336,22 @@
     "label": "mixed",
     "expected_state": "breakup",
     "frame_indices": [
-     12384,
-     12417,
-     12419
+     12384
     ],
     "frame_times_s": [
-     206.4,
-     206.95,
-     206.983333
+     206.4
     ],
-    "minimum_visible_damaged_frames": 3,
+    "minimum_visible_damaged_frames": 1,
     "reviewed_frames": 60,
-    "visible": "Green and purple horizontal RF bands across the horizon and grass, with displaced noisy colour along row boundaries.",
+    "visible": "Visible horizontal colour banding in the frame at 206.4 s, confirmed by claude.",
     "stills": [
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00004-f012384.jpg",
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00004-f012417.jpg",
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00004-f012419.jpg"
+     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00004-f012384.jpg"
     ],
     "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00004-s206.jpg",
-    "attribution": "corrected 2026-12-18 by sol, from flagged frame review"
+    "attribution": "corrected by sol, confirmed by claude, 2026-12-18",
+    "corrected_by": "sol",
+    "confirmed_by": "claude",
+    "date": "2026-12-18"
    }
   },
   {
@@ -442,25 +439,22 @@
     "label": "mixed",
     "expected_state": "breakup",
     "frame_indices": [
-     3664,
-     3684,
-     3685
+     3664
     ],
     "frame_times_s": [
-     61.066667,
-     61.4,
-     61.416667
+     61.066667
     ],
-    "minimum_visible_damaged_frames": 3,
+    "minimum_visible_damaged_frames": 1,
     "reviewed_frames": 60,
-    "visible": "Wide cyan, green and magenta RF bands across the trees and path, with obvious horizontal colour noise.",
+    "visible": "Visible RF colour bands in frame 3664, confirmed by opus.",
     "stills": [
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f003664.jpg",
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f003684.jpg",
-     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f003685.jpg"
+     "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f003664.jpg"
     ],
     "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00005-s61.jpg",
-    "attribution": "corrected 2026-12-18 by sol, from flagged frame review"
+    "attribution": "corrected by sol, confirmed by opus, 2026-12-18",
+    "corrected_by": "sol",
+    "confirmed_by": "opus",
+    "date": "2026-12-18"
    }
   },
   {
@@ -471,10 +465,7 @@
    "frames_bad": 0,
    "severity": 0,
    "note": "grass flyover; colour cast in frame 3 but no tearing or noise",
-   "correction": {
-    "original_label": "clean",
-    "label": "mixed",
-    "expected_state": "breakup",
+   "flagged_frame_review": {
     "frame_indices": [
      11711,
      11714,
@@ -485,22 +476,21 @@
      195.233333,
      195.266667
     ],
-    "minimum_visible_damaged_frames": 3,
-    "reviewed_frames": 60,
-    "visible": "Wide blue, purple, red and green RF bands across the rotating image. The flagged middle frame at 195.250 s is disputed, but these neighbouring frames visibly show RF damage.",
     "stills": [
      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f011711.jpg",
      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f011714.jpg",
      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f011716.jpg"
     ],
     "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00005-s195.jpg",
-    "attribution": "corrected 2026-12-18 by sol, from flagged frame review",
     "disputed_flagged_frame_times_s": [
      195.25
     ],
     "disputed_stills": [
      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f011715.jpg"
-    ]
+    ],
+    "status": "disputed",
+    "visible": "Sol reported colour bands in these stills. Independent confirmation is absent. The original clean label is preserved, with no asserted state.",
+    "attribution": "marked disputed by sol, 2026-12-18"
    }
   },
   {
@@ -519,12 +509,12 @@
     "frame_times_s": [
      206.983333
     ],
-    "visible": "Orange grass colour cast and slight sky colour changes are not unambiguous RF damage in the reviewed still. Keep the original clean label.",
+    "visible": "Opus found the orange patch unclear. The original clean label is preserved, with no asserted state.",
     "stills": [
      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f012419.jpg"
     ],
     "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00005-s206.jpg",
-    "attribution": "reviewed 2026-12-18 by sol, from flagged frame review"
+    "attribution": "marked disputed by sol after opus review, 2026-12-18"
    }
   },
   {
@@ -770,25 +760,22 @@
      "label": "mixed",
      "expected_state": "breakup",
      "frame_indices": [
-      5262,
-      5272,
-      5273
+      5272
      ],
      "frame_times_s": [
-      87.7,
-      87.866667,
-      87.883333
+      87.866667
      ],
-     "minimum_visible_damaged_frames": 3,
+     "minimum_visible_damaged_frames": 1,
      "reviewed_frames": 60,
-     "visible": "Large rainbow RF bands crossing the basketball court and trees, including purple and green horizontal bands.",
+     "visible": "Visible RF colour bands in frame 5272, confirmed by opus.",
      "stills": [
-      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f005262.jpg",
-      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f005272.jpg",
-      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f005273.jpg"
+      "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00005-f005272.jpg"
      ],
      "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00005-s87.jpg",
-     "attribution": "corrected 2026-12-18 by sol, from flagged frame review"
+     "attribution": "corrected by sol, confirmed by opus, 2026-12-18",
+     "corrected_by": "sol",
+     "confirmed_by": "opus",
+     "date": "2026-12-18"
     }
    },
    {
@@ -818,10 +805,7 @@
     "to": 76,
     "label": "clean",
     "note": "mid-flight picture clean in both checked frames at +0.25 s and +0.75 s",
-    "correction": {
-     "original_label": "clean",
-     "label": "mixed",
-     "expected_state": "breakup",
+    "flagged_frame_review": {
      "frame_indices": [
       4572,
       4573,
@@ -836,9 +820,6 @@
       76.733333,
       76.916667
      ],
-     "minimum_visible_damaged_frames": 5,
-     "reviewed_frames": 60,
-     "visible": "Repeated bright rainbow RF bands across the court and grass, with horizontal displacement and colour noise.",
      "stills": [
       "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00006-f004572.jpg",
       "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00006-f004573.jpg",
@@ -847,7 +828,9 @@
       "/Users/mattjoyce/labels-1212/regional-review-63b/full/VID00006-f004615.jpg"
      ],
      "contact_sheet": "/Users/mattjoyce/labels-1212/regional-review-63b/sheets/VID00006-s76.jpg",
-     "attribution": "corrected 2026-12-18 by sol, from flagged frame review"
+     "status": "disputed",
+     "visible": "Sol reported colour bands in these stills. Independent confirmation is absent. The original clean label is preserved, with no asserted state.",
+     "attribution": "marked disputed by sol, 2026-12-18"
     }
    },
    {

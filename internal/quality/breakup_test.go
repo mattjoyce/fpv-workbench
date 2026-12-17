@@ -234,10 +234,10 @@ func TestQualityReportDeterminismAndParams(t *testing.T) {
 	}
 	want := map[string]float64{
 		"colour_ratio": 0.1, "mad_multiplier": 6, "tearing_mad_multiplier": 3,
-		"chroma_mad_multiplier": 3, "regional_chroma_min": 0, "regional_match_max": 0.3, "regional_mad_multiplier": 6, "regional_radius_s": 1, "match_max": 0.1, "frozen_max": 0.1,
+		"chroma_mad_multiplier": 3, "regional_match_max": 0.3, "regional_mad_multiplier": 6, "regional_radius_s": 1, "match_max": 0.1, "frozen_max": 0.1,
 		"black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5,
 		"static_hf_min": 25, "static_diff_min": 30, "static_sat_max": 1,
-		"no_picture_share": 0.8, "breakup_min_frames": 3,
+		"no_picture_share": 0.8, "breakup_min_frames": 3, "regional_min_frames": 1,
 	}
 	if !reflect.DeepEqual(params, want) {
 		t.Fatal(params)
@@ -252,6 +252,7 @@ func TestInvalidQualityInputs(t *testing.T) {
 	}{
 		{"rate", func(c *Clip, _ *Params) { c.FPSNum = 0 }},
 		{"nonfinite frame", func(c *Clip, _ *Params) { c.Frames[0].Sat = math.NaN() }},
+		{"regional frame bar", func(_ *Clip, p *Params) { p.RegionalMinFrames = 0 }},
 		{"negative threshold", func(_ *Clip, p *Params) { p.BlackMax = -1 }},
 		{"nonfinite threshold", func(_ *Clip, p *Params) { p.MADMultiplier = math.Inf(1) }},
 		{"ratio", func(_ *Clip, p *Params) { p.ColourRatio = 2 }},
@@ -401,12 +402,12 @@ func TestRegionalSceneReferenceAndStateBar(t *testing.T) {
 	}
 	c.Frames[420].BandRowJit = 30
 	c.Frames[420].ChromaBurst = number(30)
-	if s := analyzeOne(t, c).Seconds[7]; s.State != "clean" || s.Regional != 1.0/60 {
+	if s := analyzeOne(t, c).Seconds[7]; s.State != "breakup" || s.Regional != 1.0/60 {
 		t.Fatal("isolated regional flag", s)
 	}
 	c.Frames[421] = c.Frames[420]
-	if s := analyzeOne(t, c).Seconds[7]; s.State != "clean" || s.Regional != 2.0/60 {
-		t.Fatal("two damaged frames remain under the bar", s)
+	if s := analyzeOne(t, c).Seconds[7]; s.State != "breakup" || s.Regional != 2.0/60 {
+		t.Fatal("two regional frames cross the bar", s)
 	}
 	c.Frames[422] = c.Frames[420]
 	out := analyzeOne(t, c)
@@ -420,19 +421,19 @@ func TestRegionalSceneReferenceAndStateBar(t *testing.T) {
 	}
 }
 
-func TestRegionalChromaCodeFloor(t *testing.T) {
+func TestRegionalZeroBurstThreshold(t *testing.T) {
 	t.Parallel()
 	f := madeClip("c", 1).Frames[0]
 	f.Match = number(0.2)
 	f.BandRowJit = 10
-	f.ChromaBurst = number(DefaultParams().RegionalChromaMin)
+	f.ChromaBurst = number(0)
 	b := &Baseline{Sat: Spread{20, 1}}
 	if got := signatures(f, b, DefaultParams()); got.any() {
-		t.Fatal("code floor equality", got)
+		t.Fatal("zero burst does not flag", got)
 	}
-	f.ChromaBurst = number(math.Nextafter(DefaultParams().RegionalChromaMin, math.Inf(1)))
+	f.ChromaBurst = number(math.Nextafter(0, math.Inf(1)))
 	if got := signatures(f, b, DefaultParams()); !got.regional || !got.tearing {
-		t.Fatal("above code floor", got)
+		t.Fatal("positive burst exceeds zero reference", got)
 	}
 }
 
@@ -483,5 +484,56 @@ func TestRegionalChromaGainInvariance(t *testing.T) {
 	after := analyzeOne(t, c)
 	if !reflect.DeepEqual(before.Seconds, after.Seconds) {
 		t.Fatal("regional colour gain changed shares")
+	}
+}
+
+func TestClipWithoutBursts(t *testing.T) {
+	t.Parallel()
+	for _, measured := range []bool{false, true} {
+		c := madeClip("no-bursts", 180)
+		for i := range c.Frames {
+			f := &c.Frames[i]
+			f.Match = number(0.2)
+			f.BandChromaHF = float64(i % 17)
+			f.BandRowJit = float64(i % 13)
+			if measured {
+				f.ChromaBurst = number(0)
+			}
+		}
+		out := analyzeOne(t, c)
+		if out.Baseline.ChromaBurst != (Spread{}) {
+			t.Fatal(out.Baseline)
+		}
+		for _, s := range out.Seconds {
+			wantCoverage := 0
+			if measured {
+				wantCoverage = s.PictureFrames
+			}
+			if s.State != "clean" || s.Regional != 0 || s.RegionalMeasuredFrames != wantCoverage {
+				t.Fatal(s)
+			}
+		}
+	}
+}
+
+func TestRegionalStateBarParam(t *testing.T) {
+	t.Parallel()
+	p := DefaultParams()
+	if p.RegionalMinFrames != 1 || p.BreakupMinFrames != 3 {
+		t.Fatal(p)
+	}
+	p.RegionalMinFrames = 2
+	seconds := []Second{
+		{Frames: 60, PictureFrames: 60, Breakup: 1, Regional: 1},
+		{Frames: 60, PictureFrames: 60, Breakup: 2, Regional: 2},
+		{Frames: 60, PictureFrames: 60, Breakup: 2},
+		{Frames: 60, PictureFrames: 60, Breakup: 3},
+		{Frames: 60, PictureFrames: 12, Breakup: 2, Regional: 2, NoPicture: 48},
+	}
+	finishSeconds(seconds, p)
+	for i, want := range []string{"clean", "breakup", "clean", "breakup", "no-picture"} {
+		if seconds[i].State != want {
+			t.Fatalf("bin %d got %s want %s", i, seconds[i].State, want)
+		}
 	}
 }

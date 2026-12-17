@@ -95,14 +95,14 @@ chroma burst measures positive colour change beyond co-located luminance
 motion. It selects the largest row median in the maximum-chroma-HF window,
 subtracts the median across all rows and clamps at zero. Equal-HF ties choose
 the larger local burst. The row background reduces broad colour shifts and row medians reject minority text. It must
-exceed its clip and local reference by strictly more than 6 MAD. Combining it
+exceed the larger clip and symmetric one-second-radius local median plus 6 times the larger unscaled MAD. A clip without measured bursts has a zero burst reference. Missing or measured-zero burst cannot flag even at that zero threshold. Combining it
 with band luma jitter above 6 MAD establishes regional tearing. Combining it
 with band chroma HF above 6 MAD establishes regional colour noise independently
 of snow. Snow requires excess HF and low match independently of
 chroma, so snow does not imply a colour frame. Plain hf only identifies receiver
 static, with hf at least 25, sat at most 1 and measured frame difference at least
 30. Flat and black frames also count as no-picture. These frames are excluded
-from baselines and damage. The report state uses zero picture frames or at least
+from baselines and damage. The reported Params use breakup_min_frames 3 and regional_min_frames 1. The report state uses zero picture frames or at least
 0.8 no-picture share first, then at least three flagged picture frames or one corroborated regional frame,
 otherwise clean. The report includes a regional share and regional_measured_frames coverage. The original integer bar
 still tolerates one or two isolated whole-frame flags. Transition picture shares remain
@@ -114,9 +114,9 @@ motion have no match. Snow is null without any matched picture frames in the
 bin. Partial coverage makes match-gated damage shares lower bounds over all
 picture frames. Colour loss and frozen remain available without motion. Regional evidence
 requires measured incoming match and chroma burst, with the same lower-bound coverage caveat.
-VID00002 s101 retains colour_loss 4/60. The retained colour
+VID00002 s101 retains colour_loss 4/60 and colour_noise 3/60. The retained colour
 ratio was selected on training clips, not to meet a requested s101 share.
-Known misses, including steady-picture narrow damage, remain in the oracle.
+Known misses, including steady-picture narrow damage, remain in the oracle. The regional path catches colour bands and does not yet catch light tearing. The 12-12 footage was reused across about 12 design candidates and is training data.
 
 Recording responses with picture quality add `basis`, containing baseline_basis,
 baseline_clips, optional baseline_note and optional skipped donor id/reason
