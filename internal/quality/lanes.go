@@ -54,9 +54,9 @@ var blackbox = []spec{
 var picture = []spec{
 	{"brightness", "luma_mean", "Brightness", "code", "none", 0, 255, "median", 1, 0},
 	{"contrast", "luma_sd", "Contrast", "code", "none", 0, 128, "median", 1, 0},
-	{"saturation", "sat", "Saturation", "code", "none", 0, 256, "median", 1, 0},
-	{"sharpness", "hf", "Sharpness", "code", "none", 0, 255, "median", 1, 0},
-	{"motion", "diff_prev", "Motion", "code", "none", 0, 255, "median", 1, 0},
+	{"saturation", "sat", "Saturation", "code", "none", 0, 40, "median", 1, 0},
+	{"sharpness", "hf", "Sharpness", "code", "none", 0, 30, "median", 1, 0},
+	{"motion", "diff_prev", "Motion", "code", "none", 0, 30, "median", 1, 0},
 }
 var match = []spec{
 	{"match", "quality", "Picture match", "peak", "low", 0, 1, "median", 1, 0},
