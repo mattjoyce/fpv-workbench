@@ -7,7 +7,7 @@ import (
 )
 
 // Version changes whenever the measured values or their trace encoding change.
-const Version = "1"
+const Version = "2"
 
 // Frame contains tightly packed full-size planes. Chroma dimensions round up.
 // Measure borrows the slices and never modifies them.
@@ -19,15 +19,18 @@ type Frame struct {
 // Stats holds raw code-value measurements. DiffPrev is nil on the first frame.
 // Sat and HF retain clean-proto's float32 arithmetic and sampling exactly.
 type Stats struct {
-	LumaMean float64  `json:"luma_mean"`
-	LumaSD   float64  `json:"luma_sd"`
-	Sat      float32  `json:"sat"`
-	HF       float32  `json:"hf"`
-	Mono     bool     `json:"mono"`
-	HFExc    float64  `json:"hf_exc"`
-	ChromaHF float64  `json:"chroma_hf"`
-	RowJit   float64  `json:"rowjit"`
-	DiffPrev *float64 `json:"diff_prev"`
+	LumaMean      float64  `json:"luma_mean"`
+	LumaSD        float64  `json:"luma_sd"`
+	Sat           float32  `json:"sat"`
+	HF            float32  `json:"hf"`
+	Mono          bool     `json:"mono"`
+	HFExc         float64  `json:"hf_exc"`
+	ChromaHF      float64  `json:"chroma_hf"`
+	RowJit        float64  `json:"rowjit"`
+	DiffPrev      *float64 `json:"diff_prev"`
+	BandRowJit    float64  `json:"band_rowjit"`
+	BandChromaHF  float64  `json:"band_chroma_hf"`
+	BandChromaJit float64  `json:"band_chroma_jit"`
 }
 
 // Measure measures one frame. A nil previous plane means frame zero; otherwise
@@ -62,7 +65,8 @@ func Measure(f Frame, previous []byte) (Stats, error) {
 	lo, hi := min(70, f.Height), min(330, f.Height)
 	cw := (f.Width + 1) / 2
 	s.ChromaHF = (horizontal(f.Cb, cw, lo/2, hi/2) + horizontal(f.Cr, cw, lo/2, hi/2)) / 2
-	s.RowJit = rowDifference(f, lo, hi, 1) - 0.5*rowDifference(f, lo, hi, 2)
+	s.RowJit = rowJitter(f.Y, f.Width, lo, hi)
+	s.BandRowJit, s.BandChromaHF, s.BandChromaJit = regional(f, lo, hi)
 	return s, nil
 }
 
@@ -140,11 +144,11 @@ func horizontal(p []byte, width, lo, hi int) float64 {
 	return float64(sum) / float64(count)
 }
 
-func rowDifference(f Frame, lo, hi, step int) float64 {
+func rowDifference(p []byte, width, lo, hi, step int) float64 {
 	var sum, count int64
 	for y := lo + step; y < hi; y++ {
-		for x := 0; x < f.Width; x++ {
-			sum += int64(abs(int(f.Y[y*f.Width+x]) - int(f.Y[(y-step)*f.Width+x])))
+		for x := 0; x < width; x++ {
+			sum += int64(abs(int(p[y*width+x]) - int(p[(y-step)*width+x])))
 			count++
 		}
 	}
@@ -159,4 +163,29 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+// regional takes the maximum over 16-luma-row windows, overlapping by eight
+// rows inside [70,330), clamped to the frame. The final window is anchored
+// at the lower boundary, so only frames with fewer than 16 band rows shorten it.
+// Row jitter is adjacent-row absolute difference minus half the two-row
+// difference. Chroma uses both planes at their native half resolution.
+// Maxima are independent and need not belong to the same window.
+func regional(f Frame, lo, hi int) (row, chromaHF, chromaJit float64) {
+	cw := (f.Width + 1) / 2
+	for start := lo; start < hi; start += 8 {
+		y := min(start, max(lo, hi-16))
+		end := min(y+16, hi)
+		row = max(row, rowJitter(f.Y, f.Width, y, end))
+		chromaHF = max(chromaHF, (horizontal(f.Cb, cw, y/2, end/2)+horizontal(f.Cr, cw, y/2, end/2))/2)
+		chromaJit = max(chromaJit, (rowJitter(f.Cb, cw, y/2, end/2)+rowJitter(f.Cr, cw, y/2, end/2))/2)
+		if end == hi {
+			break
+		}
+	}
+	return
+}
+
+func rowJitter(p []byte, width, lo, hi int) float64 {
+	return rowDifference(p, width, lo, hi, 1) - 0.5*rowDifference(p, width, lo, hi, 2)
 }
