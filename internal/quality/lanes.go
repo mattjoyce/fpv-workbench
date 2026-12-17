@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -50,6 +51,17 @@ var blackbox = []spec{
 	{"acc_z_mean", "acc_z", "Z acceleration", "g", "none", -8, 8, "mean", 2048, 0},
 }
 
+var picture = []spec{
+	{"brightness", "luma_mean", "Brightness", "code", "none", 0, 255, "median", 1, 0},
+	{"contrast", "luma_sd", "Contrast", "code", "none", 0, 128, "median", 1, 0},
+	{"saturation", "sat", "Saturation", "code", "none", 0, 256, "median", 1, 0},
+	{"sharpness", "hf", "Sharpness", "code", "none", 0, 255, "median", 1, 0},
+	{"motion", "diff_prev", "Motion", "code", "none", 0, 255, "median", 1, 0},
+}
+var match = []spec{
+	{"match", "quality", "Picture match", "peak", "low", 0, 1, "median", 1, 0},
+}
+
 // Bin returns one lane per available column. Second n contains samples in
 // [n,n+1) from the first sample, including a final partial second. Missing
 // cells are skipped independently per lane. It never modifies the input.
@@ -59,6 +71,10 @@ func Bin(kind string, log traces.Log) ([]Lane, error) {
 	case traces.KindRadio:
 	case traces.KindBlackbox:
 		specs, clock, ticks = blackbox, "time_us", 1000000
+	case traces.KindPicture:
+		specs, clock, ticks = picture, "time_us", 1000000
+	case traces.KindVideo:
+		specs, clock, ticks = match, "time_us", 1000000
 	default:
 		return nil, fmt.Errorf("unsupported lanes kind %q", kind)
 	}
@@ -82,7 +98,11 @@ func Bin(kind string, log traces.Log) ([]Lane, error) {
 		if s.key == "acc_z_mean" {
 			s.scale = acc1G(log.Info)
 		}
-		out = append(out, binColumn(s, c, bins))
+		if s.op == "median" {
+			out = append(out, binMedian(s, c, bins))
+		} else {
+			out = append(out, binColumn(s, c, bins))
+		}
 	}
 	return out, nil
 }
@@ -121,6 +141,37 @@ func binColumn(s spec, c traces.Column, bins []int) Lane {
 			v /= float64(count)
 		}
 		lane.V[i] = &v
+	}
+	return lane
+}
+
+func binMedian(s spec, c traces.Column, bins []int) Lane {
+	lane := Lane{Key: s.key, Label: s.label, Unit: s.unit, Lo: s.lo, Hi: s.hi, Bad: s.bad, V: make([]*float64, bins[len(bins)-1]+1)}
+	// Source clocks are ordered. Reuse one second's buffer rather than keeping
+	// a separate allocation for every frame of a long recording.
+	var values []float64
+	start := 0
+	for start < len(bins) {
+		end := start + 1
+		for end < len(bins) && bins[end] == bins[start] {
+			end++
+		}
+		values = values[:0]
+		for _, raw := range c.Data[start:end] {
+			if raw != traces.Missing {
+				values = append(values, float64(raw)/math.Pow10(c.Decimals))
+			}
+		}
+		if len(values) > 0 {
+			slices.Sort(values)
+			n := len(values)
+			v := values[n/2]
+			if n%2 == 0 {
+				v = (values[n/2-1] + v) / 2
+			}
+			lane.V[bins[start]] = &v
+		}
+		start = end
 	}
 	return lane
 }

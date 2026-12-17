@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
@@ -34,21 +35,41 @@ type staged struct {
 	f      *os.File
 	digest string
 	size   int64
+	refs   atomic.Int32
 }
 
-// Close frees the copy.
-func (s *staged) Close() error { return s.f.Close() }
+// Close releases one owner. The final owner frees the unnamed copy.
+func (s *staged) Close() error {
+	if s.refs.Add(-1) == 0 {
+		return s.f.Close()
+	}
+	return nil
+}
+
+func (s *staged) retain() { s.refs.Add(1) }
 
 func (s *staged) reader() io.Reader { return io.NewSectionReader(s.f, 0, s.size) }
 
 // stageFile copies a file of the data root into an unnamed file in dir. On an
 // error nothing is left open.
 func stageFile(dataRoot, dir, rel string) (*staged, error) {
+	return stageSource(dataRoot, dir, rel, openEvidence)
+}
+
+// evidenceOpener is the source boundary, permitting a counting reader over a
+// real evidence file without replacing staging, hashing, jobs or tools.
+type evidenceOpener func(string, string) (io.ReadCloser, error)
+
+func openEvidence(dataRoot, rel string) (io.ReadCloser, error) {
 	src, err := resolver.Evidence(dataRoot, rel)
 	if err != nil {
 		return nil, err
 	}
-	in, err := os.Open(src) //nolint:gosec,nolintlint // resolver.Evidence keeps it inside the data root.
+	return os.Open(src) //nolint:gosec,nolintlint // resolver.Evidence confines the path to the data root.
+}
+
+func stageSource(dataRoot, dir, rel string, open evidenceOpener) (*staged, error) {
+	in, err := open(dataRoot, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +82,9 @@ func stageFile(dataRoot, dir, rel string) (*staged, error) {
 	if err = errors.Join(err, in.Close()); err != nil {
 		return nil, errors.Join(fmt.Errorf("reading %s: %w", rel, err), f.Close())
 	}
-	return &staged{f: f, digest: hex.EncodeToString(h.Sum(nil)), size: n}, nil
+	st := &staged{f: f, digest: hex.EncodeToString(h.Sum(nil)), size: n}
+	st.refs.Store(1)
+	return st, nil
 }
 
 // unnamedFile makes a file in dir and unlinks it at once. A decode job clears
@@ -131,6 +154,18 @@ func (e *extractor) measure(ctx context.Context, rel string, st *staged, out *os
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
 	name := filepath.Join(work, "clip"+strings.ToLower(filepath.Ext(rel)))
+	if err := copyClip(name, rel, st); err != nil {
+		return err
+	}
+	s, err := video.Measure(ctx, video.Tools{FFmpeg: e.ffmpeg, FFprobe: e.ffprobe}, name)
+	if err != nil {
+		return err
+	}
+	return traces.Write(out, s.File())
+}
+
+// copyClip checks the bytes handed from the shared local stage to each tool.
+func copyClip(name, rel string, st *staged) error {
 	dst, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Inside the job's own work directory.
 	if err != nil {
 		return jobs.Transient(err)
@@ -143,11 +178,7 @@ func (e *extractor) measure(ctx context.Context, rel string, st *staged, out *os
 	if got := hex.EncodeToString(h.Sum(nil)); got != st.digest {
 		return jobs.Transient(digestMismatch(rel, got, st.digest))
 	}
-	s, err := video.Measure(ctx, video.Tools{FFmpeg: e.ffmpeg, FFprobe: e.ffprobe}, name)
-	if err != nil {
-		return err
-	}
-	return traces.Write(out, s.File())
+	return nil
 }
 
 // parseRadio reads a staged radio log and writes its traces. A radio log is

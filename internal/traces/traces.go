@@ -35,6 +35,8 @@ const (
 	KindRadio    = "radio"
 	// KindVideo is one clip's camera motion, a sample for each pair of frames.
 	KindVideo = "video"
+	// KindPicture holds full-size per-frame picture measurements.
+	KindPicture = "picture"
 )
 
 // maxRows bounds what a reader will allocate for one log.

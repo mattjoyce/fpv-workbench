@@ -28,6 +28,7 @@ type spec struct {
 // as microsecond pulse widths, the form the legacy matcher compared with the
 // blackbox rcCommand. Job version 2 added the signal to noise ratio, the
 // downlink signal and the battery sensors, and the sensor names of the header.
+// Version 3 adds transmitter SNR and RF mode.
 var specs = []spec{
 	{src: "1RSS(dBm)", name: "rss1", unit: "dBm"},
 	{src: "RQly(%)", name: "rqly", unit: "%"},
@@ -37,6 +38,8 @@ var specs = []spec{
 	// The link and battery sensors that the radio log fact (rung 3.3) summarises.
 	// One decimal is what the radio writes for the volts and amps, three are kept.
 	{src: "RSNR(dB)", name: "rsnr", unit: "dB"},
+	{src: "TSNR(dB)", name: "tsnr", unit: "dB"},
+	{src: "RFMD", name: "rfmd"},
 	{src: "TRSS(dBm)", name: "trss", unit: "dBm"},
 	{src: "RxBt(V)", name: "rxbt", unit: "V", decimals: 3},
 	{src: "Curr(A)", name: "curr", unit: "A", decimals: 3},
