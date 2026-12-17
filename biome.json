@@ -1,20 +1,45 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.3.11/schema.json",
-  "files": { "includes": ["internal/serve/static/**/*.js"] },
-  "formatter": { "enabled": false },
+  "files": {
+    "includes": [
+      "internal/serve/static/**/*.js"
+    ]
+  },
+  "formatter": {
+    "enabled": false
+  },
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
-      "complexity": { "useOptionalChain": "off" },
-      "correctness": { "noUnusedFunctionParameters": "off" },
-      "style": { "useConst": "off", "useTemplate": "off" },
-      "suspicious": {
-        "noAssignInExpressions": "off",
-        "noGlobalIsFinite": "off",
-        "noRedundantUseStrict": "off",
-        "useIterableCallbackReturn": "off"
+      "recommended": true
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "internal/serve/static/app.js"
+      ],
+      "linter": {
+        "rules": {
+          "recommended": true,
+          "complexity": {
+            "useOptionalChain": "off"
+          },
+          "correctness": {
+            "noUnusedFunctionParameters": "off"
+          },
+          "style": {
+            "useConst": "off",
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "noAssignInExpressions": "off",
+            "noGlobalIsFinite": "off",
+            "noRedundantUseStrict": "off",
+            "useIterableCallbackReturn": "off"
+          }
+        }
       }
     }
-  }
+  ]
 }

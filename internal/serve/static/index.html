@@ -69,6 +69,9 @@
       </label>
       <span class="small muted">Focus keeps now in the middle at full detail and squeezes time further away (asinh). Key: F.</span>
     </div>
+    <h2>Link and context over the session</h2>
+    <p class="muted small">One second per cell. Gaps have no reading. Click or drag a strip to seek. Shift-drag selects a span.</p>
+    <div id="lanes" aria-live="polite"></div>
     <div id="charts"></div>
   </section>
   <section class="notes">
@@ -85,6 +88,7 @@
 <div id="tip" class="tip" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.30/dist/uPlot.iife.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/lanes.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

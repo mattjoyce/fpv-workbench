@@ -129,6 +129,7 @@ async function openSession(sid, tParam) {
   showW();
   pack = null; rec = null; video.removeAttribute("src"); video.load();
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
+  window.workbenchLanes.load(B, scrubber);
   const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.recordings[0]?.start ?? Date.parse(B.session.at) / 1000));
   await seek(t ?? B.flights[0]?.start, false);
 }
