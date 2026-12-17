@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"syscall"
 
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
@@ -385,16 +384,15 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	if err != nil {
 		return Manifest{}, err
 	}
-	var wedge atomic.Pointer[WedgedError]
-	defer func() { err = errors.Join(err, releaseSlot(lock, wedge.Load() != nil)) }()
+	// The slot is released only once every tool the job started is decided, and
+	// it is not unlocked under a tool that would not die: that tool still holds
+	// the lock it inherited, and must keep the slot taken while it runs. This
+	// holds whether or not the run was abandoned and the marker written.
+	groups := newToolGroups()
+	defer func() { err = errors.Join(err, releaseSlot(lock, groups.settled() != nil)) }()
 	env := s.env
 	env.lock = lock
-	// The marker is written before the wedge is stored, so a run abandoned at
-	// that moment, which reads the wedge, returns only once the marker is there.
-	env.wedged = func(w *WedgedError) {
-		_ = s.writeWedge(w) // the error below still says it if this fails
-		wedge.Store(w)
-	}
+	env.groups = groups
 	ctx = context.WithValue(ctx, envKey{}, env)
 	if m, hit, err := s.cached(j.Key, retry); hit || err != nil {
 		return m, err
@@ -426,8 +424,8 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	}
 	// A wedged tool and a stop asked for by the caller are not the input's fault,
 	// so no result is stored for either: the same job may be asked again.
-	if w := wedge.Load(); w != nil {
-		return Manifest{}, errors.Join(runErr, w)
+	if w := groups.settled(); w != nil {
+		return Manifest{}, errors.Join(runErr, w, s.writeWedge(w))
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Manifest{}, errors.Join(runErr, ctx.Err())

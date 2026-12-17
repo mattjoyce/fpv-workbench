@@ -223,7 +223,8 @@ func TestAChildThatMissedTheKillIsKilledAgain(t *testing.T) {
 	t.Parallel()
 	childFile := filepath.Join(t.TempDir(), "child")
 	var kills atomic.Int32
-	env := toolEnv{bound: 5 * time.Second, kill: func(pgid int) error {
+	groups := newToolGroups()
+	env := toolEnv{bound: 5 * time.Second, groups: groups, kill: func(pgid int) error {
 		if kills.Add(1) == 1 {
 			return unix.Kill(pgid, unix.SIGKILL)
 		}
@@ -238,6 +239,13 @@ func TestAChildThatMissedTheKillIsKilledAgain(t *testing.T) {
 	go func() { done <- RunTool(ctx, cmd) }()
 	child := readPID(t, childFile)
 	t.Cleanup(func() { _ = unix.Kill(child, unix.SIGKILL) })
+	// Cancel only once RunTool waits on the tool, so the kill goes through it
+	// and not through the path for a Start that comes back late.
+	for deadline := time.Now().Add(10 * time.Second); openGroups(groups) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("RunTool never started waiting on the tool")
+		}
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -250,11 +258,117 @@ func TestAChildThatMissedTheKillIsKilledAgain(t *testing.T) {
 	if n := kills.Load(); n < 2 {
 		t.Fatalf("the group was killed %d times, want it killed again", n)
 	}
-	// Wait returned, so the child has exited; its new parent reaps it.
-	for deadline := time.Now().Add(5 * time.Second); unix.Kill(child, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the child %d is still there", child)
+	if w := groups.settled(); w != nil {
+		t.Fatalf("the store heard of a wedge: %v", w)
+	}
+	if !exited(t, child) {
+		t.Fatalf("the child %d is still running", child)
+	}
+}
+
+// A group seen first with its leader already reaped cannot be shown to be the
+// tool's: another group may have been given the id since. Such a group is never
+// signalled. Here the leader exits on its own and leaves a child in the group,
+// which is what a reused id with a dead leader would look like.
+func TestAGroupThatCannotBeShownOursIsNotKilled(t *testing.T) {
+	t.Parallel()
+	childFile := filepath.Join(t.TempDir(), "child")
+	cmd := exec.Command("sh", "-c", "sleep 34 & echo $! > "+childFile)
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	start := processStart(pid)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	child := readPID(t, childFile)
+	t.Cleanup(func() { _ = unix.Kill(child, unix.SIGKILL) })
+	var kills atomic.Int32
+	env := toolEnv{bound: 200 * time.Millisecond, kill: func(int) error { kills.Add(1); return nil }}
+	group := &groupWatch{pid: pid, start: start}
+	if reaped, _, _ := killUntilReaped(env, group, make(chan error)); reaped {
+		t.Fatal("reaped with nothing to wait for")
+	}
+	if n := kills.Load(); n != 0 {
+		t.Fatalf("a group that may not be ours was killed %d times", n)
+	}
+	if group.look() != groupUnknown {
+		t.Fatalf("look %v, want unknown", group.look())
+	}
+	if unix.Kill(child, 0) != nil {
+		t.Fatal("the child is gone")
+	}
+}
+
+// A group whose id now belongs to a later leader is gone for good, and a group
+// once seen gone is never killed, even if its id comes back.
+func TestAGroupWithAnotherLeaderIsNotKilled(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "35")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var kills atomic.Int32
+	env := toolEnv{bound: 200 * time.Millisecond, kill: func(int) error { kills.Add(1); return nil }}
+	for name, group := range map[string]*groupWatch{
+		"another leader": {pid: cmd.Process.Pid, start: "not the start"},
+		"seen gone":      {pid: cmd.Process.Pid, start: processStart(cmd.Process.Pid), last: groupGone},
+	} {
+		if reaped, _, killErr := killUntilReaped(env, group, make(chan error)); reaped || killErr != nil {
+			t.Fatalf("%s: reaped %v, kill %v", name, reaped, killErr)
 		}
+		if n := kills.Load(); n != 0 {
+			t.Fatalf("%s: killed %d times", name, n)
+		}
+		if group.look() != groupGone {
+			t.Fatalf("%s: look %v, want gone", name, group.look())
+		}
+	}
+}
+
+// A run can be abandoned before RunTool has decided that its tool would not die,
+// as when RunTool is slow to be scheduled. The store must not unlock the slot
+// under that tool: it waits for the decision, keeps the lock the tool holds, and
+// marks the slot before it returns.
+func TestAWedgeDecidedAfterTheRunIsAbandonedKeepsTheSlot(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.Timeout = 300 * time.Millisecond
+	s, q := fixture(t, p)
+	s.env.bound = 100 * time.Millisecond
+	var slow atomic.Bool
+	s.env.kill = func(int) error {
+		// The first kill takes longer than the run may, and no kill works.
+		if slow.CompareAndSwap(false, true) {
+			time.Sleep(500 * time.Millisecond)
+		}
+		return nil
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	j := job()
+	j.Run = func(ctx context.Context, _ *os.File) error {
+		return RunTool(ctx, exec.Command("sh", "-c", "echo $$ > "+pidFile+"; exec sleep 28"))
+	}
+	_, err := q.Do(t.Context(), j, false)
+	pid := readPID(t, pidFile)
+	t.Cleanup(func() { _ = unix.Kill(-pid, unix.SIGKILL) })
+	if !errors.Is(err, ErrWedged) {
+		t.Fatalf("got %v, want a wedge", err)
+	}
+	if _, ok := s.readWedge(); !ok {
+		t.Fatal("no marker when the wedge was returned")
+	}
+	f, err := s.root.OpenFile("heavy.lock", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := tryLock(f); !errors.Is(err, ErrBusy) {
+		t.Fatalf("the slot was unlocked under a running tool: %v", err)
 	}
 }
 
@@ -285,13 +399,9 @@ func TestAGroupOfZombiesIsNotAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Nothing reaps it until Wait, so it stays a zombie.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-		if err == nil && strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
-			break
-		}
+	for deadline := time.Now().Add(5 * time.Second); !zombie(pid); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d never became a zombie: %q %v", pid, state, err)
+			t.Fatalf("%d never became a zombie", pid)
 		}
 	}
 	if groupAlive(pid, pid, start) {
@@ -304,6 +414,32 @@ func TestAGroupOfZombiesIsNotAlive(t *testing.T) {
 	if groupAlive(pid, pid, start) {
 		t.Fatal("a reaped group counts as alive")
 	}
+}
+
+// openGroups counts the tool groups started and not yet decided.
+func openGroups(g *toolGroups) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.open
+}
+
+// exited waits up to five seconds for a process to exit, and reports whether it
+// did. A zombie has exited: whether its new parent reaps it promptly, as a
+// container's first process may not, is not the tool's doing.
+func exited(t *testing.T, pid int) bool {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if unix.Kill(pid, 0) != nil || zombie(pid) {
+			return true
+		}
+	}
+	return false
+}
+
+// zombie reports whether ps shows a process as a zombie.
+func zombie(pid int) bool {
+	state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
 }
 
 // readPID waits for a process to write its pid to a file and returns it.

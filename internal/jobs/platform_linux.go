@@ -88,7 +88,10 @@ func statFields(b []byte) []string {
 
 // groupRunning reports whether any process in the group is running, that is,
 // is neither a zombie waiting to be reaped nor dead. A process that ends while
-// /proc is read is skipped.
+// /proc is read is skipped, and so is one this user may not read, as /proc
+// mounted with hidepid shows another user's: a tool the workbench starts runs
+// as the workbench's user. Any other failure is returned, and the caller falls
+// back on kill(2).
 func groupRunning(pgid int) (bool, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -100,7 +103,7 @@ func groupRunning(pgid int) (bool, error) {
 			continue // not a process
 		}
 		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, fs.ErrPermission) {
 			continue
 		}
 		if err != nil {

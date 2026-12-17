@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -20,8 +21,8 @@ type toolEnv struct {
 	lock *os.File
 	// bound is how long a killed tool may take to be reaped.
 	bound time.Duration
-	// wedged records a tool that survived its kill, before RunTool returns.
-	wedged func(*WedgedError)
+	// groups hears of every tool group the job starts and what became of it.
+	groups *toolGroups
 	// kill stops a process group. Nil means SIGKILL. Tests replace it.
 	kill func(pgid int) error
 }
@@ -34,6 +35,59 @@ func envFrom(ctx context.Context) toolEnv {
 		e.bound = defaultBound
 	}
 	return e
+}
+
+// toolGroups follows the process groups of one job's tools, so the store knows
+// when the heavy slot's lock may be released. A group counts from its start
+// until RunTool decides it is gone or wedged. Every caller waits for its tools
+// before its Run returns, and RunTool decides within its bound once the job's
+// context ends, so a wait for the count to reach zero ends. Its methods do
+// nothing on a nil receiver, as for a tool run outside a store.
+type toolGroups struct {
+	mu      sync.Mutex
+	decided *sync.Cond
+	open    int          // started and not yet decided
+	wedge   *WedgedError // the first group that would not die
+}
+
+func newToolGroups() *toolGroups {
+	g := &toolGroups{}
+	g.decided = sync.NewCond(&g.mu)
+	return g
+}
+
+func (g *toolGroups) started() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open++
+}
+
+// ended records what became of a started group: nil for gone, or its wedge.
+func (g *toolGroups) ended(w *WedgedError) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open--
+	if w != nil && g.wedge == nil {
+		g.wedge = w
+	}
+	g.decided.Broadcast()
+}
+
+// settled waits until every started group is decided and returns the first
+// wedge, or nil when every group is gone.
+func (g *toolGroups) settled() *WedgedError {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.open > 0 {
+		g.decided.Wait()
+	}
+	return g.wedge
 }
 
 // WedgedError says a tool's process group survived SIGKILL, so it is still
