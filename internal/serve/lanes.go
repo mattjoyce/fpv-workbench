@@ -30,7 +30,7 @@ func (s *server) lanes(w http.ResponseWriter, r *http.Request) error {
 		return errors.New("Anam not answering") //nolint:staticcheck // Anam is the service's proper name.
 	}
 	if f, ok := view.Snap.find(typeRecording, id); ok {
-		lanes, err := s.recordingLanes(f, view.Tools)
+		lanes, err := s.recordingLanes(f, view.Tools, view.Snap)
 		if err != nil {
 			return laneError(err)
 		}
@@ -83,15 +83,76 @@ func laneError(err error) error {
 
 // A recording can have either job cached independently. Each available trace
 // contributes its own lanes, and no missing or failed job is started here.
-func (s *server) recordingLanes(f fact, tools Tools) ([]quality.Lane, error) {
+func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot) ([]quality.Lane, error) {
 	if s.store == nil || tools.FFmpeg.Version == "" {
 		return nil, problem(404, "no cached lanes")
 	}
+	logs, err := s.recordingLogs(f, tools)
+	if err != nil {
+		return nil, err
+	}
 	lanes := []quality.Lane{}
-	found := false
 	for _, kind := range []string{traces.KindPicture, traces.KindVideo} {
-		key := extract.TraceKey(kind, f.SHA256, tools.FFmpeg.Version)
-		file, err := s.cachedTraces(key, "no cached lanes")
+		if log := logs[kind]; log != nil {
+			part, err := quality.Bin(kind, *log)
+			if err != nil {
+				return nil, err
+			}
+			lanes = append(lanes, part...)
+		}
+	}
+	if len(logs) == 0 {
+		return nil, problem(404, "no cached lanes")
+	}
+	if pic := logs[traces.KindPicture]; pic != nil {
+		c, err := quality.PictureClip(f.ID, *pic, logs[traces.KindVideo])
+		if err != nil {
+			return nil, err
+		}
+		params := quality.DefaultParams()
+		results, err := quality.Analyze([]quality.Clip{c}, params)
+		if err != nil {
+			return nil, err
+		}
+		if results[0].ProvisionalFailShare > params.FallbackFailShare && snap != nil && f.SessionID != "" {
+			clips := []quality.Clip{c}
+			for _, sister := range snap.facts[typeRecording] {
+				if sister.ID == f.ID || sister.SessionID != f.SessionID {
+					continue
+				}
+				other, err := s.recordingLogs(sister, tools)
+				if err != nil {
+					return nil, err
+				}
+				if p := other[traces.KindPicture]; p != nil {
+					d, err := quality.PictureClip(sister.ID, *p, other[traces.KindVideo])
+					if err != nil {
+						return nil, err
+					}
+					if d.Recorder == c.Recorder {
+						clips = append(clips, d)
+					}
+				}
+			}
+			results, err = quality.Analyze(clips, params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, result := range results {
+			if result.ID == f.ID {
+				lanes = append(lanes, quality.BreakupLanes(result)...)
+				break
+			}
+		}
+	}
+	return lanes, nil
+}
+
+func (s *server) recordingLogs(f fact, tools Tools) (map[string]*traces.Log, error) {
+	logs := map[string]*traces.Log{}
+	for _, kind := range []string{traces.KindPicture, traces.KindVideo} {
+		file, err := s.cachedTraces(extract.TraceKey(kind, f.SHA256, tools.FFmpeg.Version), "no cached lanes")
 		var he httpError
 		if errors.As(err, &he) && he.code == 404 {
 			continue
@@ -103,21 +164,13 @@ func (s *server) recordingLanes(f fact, tools Tools) ([]quality.Lane, error) {
 			return nil, errors.New("recording trace kind differs from cache key")
 		}
 		for _, log := range file.Logs {
-			if log.Index != 1 {
-				continue
+			if log.Index == 1 {
+				logs[kind] = &log
+				break
 			}
-			found = true
-			part, err := quality.Bin(kind, log)
-			if err != nil {
-				return nil, err
-			}
-			lanes = append(lanes, part...)
 		}
 	}
-	if !found {
-		return nil, problem(404, "no cached lanes")
-	}
-	return lanes, nil
+	return logs, nil
 }
 
 func sendLaneValues(w http.ResponseWriter, r *http.Request, id string, lanes []quality.Lane) error {

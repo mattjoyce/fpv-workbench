@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	picturestats "github.com/mattjoyce/fpv-workbench/internal/picture"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"golang.org/x/sys/unix"
 )
@@ -46,16 +48,20 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg, sha256:abcdef"}}
 			for _, kind := range kinds {
 				columns := []traces.Column{{Name: "time_us", Type: traces.I64, Data: []int64{0, 500000, 1000000}}}
-				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev"}
+				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev", "rowjit", "hf_exc"}
 				if kind == traces.KindVideo {
 					names = []string{"quality"}
 				}
 				for _, name := range names {
-					columns = append(columns, traces.Column{Name: name, Type: traces.I32, Decimals: 1, Data: []int64{10, 30, traces.Missing}})
+					data := []int64{10, 30, traces.Missing}
+					if kind == traces.KindPicture && name != "diff_prev" && name != "hf" {
+						data = []int64{10, 30, 20}
+					}
+					columns = append(columns, traces.Column{Name: name, Type: traces.I32, Decimals: 1, Data: data})
 				}
 				key := extract.TraceKey(kind, rec.SHA256, tools.FFmpeg.Version)
 				m, err := q.Do(t.Context(), jobs.Job{Key: key, Run: func(_ context.Context, f *os.File) error {
-					return traces.Write(f, traces.File{Kind: kind, Logs: []traces.Log{{Index: 1, Rows: 3, Columns: columns}}})
+					return traces.Write(f, traces.File{Kind: kind, Logs: []traces.Log{{Index: 1, Rows: 3, Info: map[string]string{"fps": "2/1", "width": "720", "height": "480"}, Columns: columns}}})
 				}}, false)
 				if err != nil || m.Result != "ok" {
 					t.Fatalf("%+v %v", m, err)
@@ -93,7 +99,7 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 			var keys []string
 			for _, lane := range body.Lanes {
 				keys = append(keys, lane.Key)
-				if len(lane.V) != 2 || lane.V[0] == nil || *lane.V[0] != 2 || lane.V[1] != nil {
+				if lane.Unit != "share" && (len(lane.V) != 2 || lane.V[0] == nil || *lane.V[0] != 2 || ((lane.Key == "motion" || lane.Key == "sharpness" || lane.Key == "match") && lane.V[1] != nil)) {
 					t.Fatal(lane)
 				}
 			}
@@ -104,6 +110,9 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 				} else {
 					want = append(want, "match")
 				}
+			}
+			if len(kinds) > 0 && kinds[0] == traces.KindPicture {
+				want = append(want, "breakup", "colour", "tearing", "snow", "frozen", "black")
 			}
 			if !reflect.DeepEqual(keys, want) {
 				t.Fatal(keys, want)
@@ -164,5 +173,60 @@ func TestRecordingLaneFailures(t *testing.T) {
 				t.Fatalf("%d %s", w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+func TestRecordingBreakupUsesSessionBaseline(t *testing.T) {
+	t.Parallel()
+	store, q, _ := pictureLaneStore(t)
+	snap := fixture(t)
+	rec, _ := snap.find(typeRecording, "rec:cccccccccccc")
+	donor := rec
+	donor.ID = "rec:dddddddddddd"
+	donor.SHA256 = strings.Repeat("d", 64)
+	snap.facts[typeRecording] = append(snap.facts[typeRecording], donor)
+	tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg"}}
+	for _, f := range []fact{rec, donor} {
+		p := picturestats.NewLog(720, 480, 10, 1)
+		for i := range 10 {
+			diff, sat := 2.0, float32(20)
+			if f.ID == rec.ID {
+				sat = 2
+				if i < 7 {
+					diff = 0
+				}
+			}
+			picturestats.Append(&p, int64(i)*100000, picturestats.Stats{LumaMean: 100, LumaSD: 30, Sat: sat, HFExc: 3, RowJit: 2, DiffPrev: &diff})
+		}
+		m, err := q.Do(t.Context(), jobs.Job{Key: extract.TraceKey(traces.KindPicture, f.SHA256, tools.FFmpeg.Version), Run: func(_ context.Context, out *os.File) error {
+			return traces.Write(out, traces.File{Kind: traces.KindPicture, Logs: []traces.Log{p}})
+		}}, false)
+		if err != nil || m.Result != "ok" {
+			t.Fatal(m, err)
+		}
+	}
+	h := newHolder()
+	h.value.Store(&View{Snap: snap, Tools: tools})
+	srv := server{views: h, store: store, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := httptest.NewRecorder()
+	srv.handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/v2/lanes?id="+rec.ID, nil))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var body lanesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, lane := range body.Lanes {
+		if lane.Key == "colour" {
+			found = true
+			if len(lane.V) != 1 || lane.V[0] == nil || *lane.V[0] != 1 {
+				t.Fatal(lane)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no colour lane")
 	}
 }
