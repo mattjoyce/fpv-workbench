@@ -389,9 +389,11 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	defer func() { err = errors.Join(err, releaseSlot(lock, wedge.Load() != nil)) }()
 	env := s.env
 	env.lock = lock
+	// The marker is written before the wedge is stored, so a run abandoned at
+	// that moment, which reads the wedge, returns only once the marker is there.
 	env.wedged = func(w *WedgedError) {
-		wedge.Store(w)
 		_ = s.writeWedge(w) // the error below still says it if this fails
+		wedge.Store(w)
 	}
 	ctx = context.WithValue(ctx, envKey{}, env)
 	if m, hit, err := s.cached(j.Key, retry); hit || err != nil {
