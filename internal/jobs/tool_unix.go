@@ -236,19 +236,12 @@ func (g *groupWatch) look() groupState {
 }
 
 // mayRun reports, for the wedge decision after the bound, whether the group may
-// still have a running member. A group that is there but whose members are all
-// zombies holds nothing. Since a list of the members can miss a child forked
-// while it is read, it must find none running twice.
+// still have a running member. Only the kernel can prove a group gone: a list of
+// the members can miss a child forked while it is read, however often it is
+// taken, so a group that is still there counts as running even when every
+// member listed is a zombie. That keeps the slot, which is the safe direction.
 func (g *groupWatch) mayRun() bool {
-	if g.look() == groupGone {
-		return false
-	}
-	for range 2 {
-		if running, err := groupRunning(g.pid); err != nil || running {
-			return true
-		}
-	}
-	return false
+	return g.look() != groupGone
 }
 
 func killGroup(pgid int) error {
@@ -267,10 +260,10 @@ const killAgain = 50 * time.Millisecond
 // so a leader that is still there with a different start time means ours is
 // gone.
 //
-// A zombie does not count: it has exited and holds no lock, pipe or CPU, and
-// waits only for its parent to reap it. kill(2) cannot tell, since Linux answers
-// for a group of zombies as for a live one and macOS refuses it with EPERM, so
-// the members are listed. When they cannot be listed, kill's answer stands.
+// Only the kernel decides. A list of the members could show only zombies, but it
+// can miss a child forked while it is read, so a group of zombies still counts
+// as alive (Linux answers kill(2) for it as for a live one, macOS with EPERM).
+// That keeps the slot until the parent reaps them, the safe direction.
 func groupAlive(pid, pgid int, start string) bool {
 	err := unix.Kill(-pgid, 0)
 	if errors.Is(err, unix.ESRCH) {
@@ -278,9 +271,6 @@ func groupAlive(pid, pgid int, start string) bool {
 	}
 	if now := processStart(pid); start != "" && now != "" && now != start {
 		return false
-	}
-	if running, listErr := groupRunning(pgid); listErr == nil {
-		return running
 	}
 	return err == nil || errors.Is(err, unix.EPERM)
 }

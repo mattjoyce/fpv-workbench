@@ -441,9 +441,9 @@ func TestAReapedLeadersGroupStaysOursOnlyBriefly(t *testing.T) {
 }
 
 // A list of the members never makes a group gone: only kill(2) does. A group of
-// only zombies is still there, and still killed while it is ours, but it holds
-// nothing, so it does not wedge the slot.
-func TestAGroupOfZombiesIsThereButMayNotRun(t *testing.T) {
+// only zombies is still there, still killed while it is ours, and may still run
+// for the wedge decision, since a list cannot prove no member is running.
+func TestAGroupOfZombiesIsThereAndMayRun(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sleep", "37")
 	cmd.SysProcAttr = sysProcAttr()
@@ -470,8 +470,8 @@ func TestAGroupOfZombiesIsThereButMayNotRun(t *testing.T) {
 	if got := group.look(); got != groupOurs {
 		t.Fatalf("look %v at an unreaped zombie leader, want ours", got)
 	}
-	if group.mayRun() {
-		t.Fatal("a group of zombies may run")
+	if !group.mayRun() {
+		t.Fatal("a group of zombies was decided not running from a list")
 	}
 	reaped = true
 	_ = cmd.Wait()
@@ -480,11 +480,10 @@ func TestAGroupOfZombiesIsThereButMayNotRun(t *testing.T) {
 	}
 }
 
-// A group whose members have all exited but are not yet reaped holds nothing:
-// no lock, no pipe, no CPU. So it is not alive, and a tool that left only
-// zombies does not wedge the slot. kill(2) cannot tell: Linux answers for such
-// a group as for a live one, and macOS refuses it with EPERM.
-func TestAGroupOfZombiesIsNotAlive(t *testing.T) {
+// A group whose members have all exited but are not yet reaped still counts as
+// alive: only the kernel can prove a group gone, and it answers for zombies as
+// for live members. Once they are reaped the group is gone.
+func TestAGroupOfZombiesIsAliveUntilReaped(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sleep", "32")
 	cmd.SysProcAttr = sysProcAttr()
@@ -512,8 +511,8 @@ func TestAGroupOfZombiesIsNotAlive(t *testing.T) {
 			t.Fatalf("%d never became a zombie", pid)
 		}
 	}
-	if groupAlive(pid, pid, start) {
-		t.Fatal("a group of zombies counts as alive")
+	if !groupAlive(pid, pid, start) {
+		t.Fatal("a group of zombies counts as gone")
 	}
 	reaped = true
 	if err := cmd.Wait(); err == nil {
