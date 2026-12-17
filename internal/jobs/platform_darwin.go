@@ -36,3 +36,21 @@ func processStart(pid int) string {
 	}
 	return fmt.Sprintf("%d.%06d", k.Proc.P_starttime.Sec, k.Proc.P_starttime.Usec)
 }
+
+// sZomb is a zombie's p_stat, from <sys/proc.h>.
+const sZomb = 5
+
+// groupRunning reports whether any process in the group is running, that is,
+// is not a zombie waiting to be reaped.
+func groupRunning(pgid int) (bool, error) {
+	procs, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range procs {
+		if p.Proc.P_stat != sZomb {
+			return true, nil
+		}
+	}
+	return false, nil
+}

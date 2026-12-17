@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,113 @@ func TestSurvivingToolWedgesUntilItIsGone(t *testing.T) {
 	if m := mustRun(t, q, job(), false); m.Result != "ok" {
 		t.Fatal(m)
 	}
+}
+
+// A group kill reaches the members the group has when it is sent. On macOS a
+// child the tool is forking at that moment can miss it and run on, holding the
+// output pipe and the slot, as the signal test saw under load. RunTool kills the
+// group again while it waits, so that child stops and nothing is marked wedged.
+// The first kill here stops only the leader, which leaves the group as such a
+// miss does: the leader gone and its child running.
+func TestAChildThatMissedTheKillIsKilledAgain(t *testing.T) {
+	t.Parallel()
+	childFile := filepath.Join(t.TempDir(), "child")
+	var kills atomic.Int32
+	env := toolEnv{bound: 5 * time.Second, kill: func(pgid int) error {
+		if kills.Add(1) == 1 {
+			return unix.Kill(pgid, unix.SIGKILL)
+		}
+		return killGroup(pgid)
+	}}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), envKey{}, env))
+	defer cancel()
+	cmd := exec.Command("sh", "-c", "sleep 31 & echo $! > "+childFile+"; wait")
+	var out strings.Builder
+	cmd.Stdout = &out // the child holds the pipe, as a decoder's does
+	done := make(chan error, 1)
+	go func() { done <- RunTool(ctx, cmd) }()
+	child := readPID(t, childFile)
+	t.Cleanup(func() { _ = unix.Kill(child, unix.SIGKILL) })
+	cancel()
+	select {
+	case err := <-done:
+		if errors.Is(err, ErrWedged) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want the cancel and no wedge", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunTool did not return")
+	}
+	if n := kills.Load(); n < 2 {
+		t.Fatalf("the group was killed %d times, want it killed again", n)
+	}
+	// Wait returned, so the child has exited; its new parent reaps it.
+	for deadline := time.Now().Add(5 * time.Second); unix.Kill(child, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the child %d is still there", child)
+		}
+	}
+}
+
+// A group whose members have all exited but are not yet reaped holds nothing:
+// no lock, no pipe, no CPU. So it is not alive, and a tool that left only
+// zombies does not wedge the slot. kill(2) cannot tell: Linux answers for such
+// a group as for a live one, and macOS refuses it with EPERM.
+func TestAGroupOfZombiesIsNotAlive(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "32")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	start := processStart(pid)
+	if !groupAlive(pid, pid, start) {
+		t.Fatal("a running group is not alive")
+	}
+	if err := unix.Kill(pid, unix.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing reaps it until Wait, so it stays a zombie.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		if err == nil && strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d never became a zombie: %q %v", pid, state, err)
+		}
+	}
+	if groupAlive(pid, pid, start) {
+		t.Fatal("a group of zombies counts as alive")
+	}
+	reaped = true
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("a killed sleep exited cleanly")
+	}
+	if groupAlive(pid, pid, start) {
+		t.Fatal("a reaped group counts as alive")
+	}
+}
+
+// readPID waits for a process to write its pid to a file and returns it.
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if b, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return pid
+			}
+		}
+	}
+	t.Fatalf("no pid in %s", path)
+	return 0
 }
 
 // A marker whose leader pid now belongs to a different process, or that nobody

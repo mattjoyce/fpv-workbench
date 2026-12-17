@@ -1,7 +1,9 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -60,20 +62,53 @@ func sysProcAttr() *syscall.SysProcAttr {
 }
 
 // processStart names when a process started, in clock ticks since boot, or ""
-// if it is not there. The field is the 22nd of /proc/<pid>/stat, counted after
-// the command name, which may itself hold spaces and brackets.
+// if it is not there. The field is the 22nd of /proc/<pid>/stat.
 func processStart(pid int) string {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return ""
 	}
-	i := strings.LastIndex(string(b), ") ")
-	if i < 0 {
-		return ""
-	}
-	fields := strings.Fields(string(b)[i+2:])
+	fields := statFields(b)
 	if len(fields) < 20 {
 		return ""
 	}
 	return fields[19]
+}
+
+// statFields splits a /proc/<pid>/stat line into the fields after the command
+// name, which may itself hold spaces and brackets: the state is the first and
+// the process group the third. It returns nil for a line it cannot split.
+func statFields(b []byte) []string {
+	i := strings.LastIndex(string(b), ") ")
+	if i < 0 {
+		return nil
+	}
+	return strings.Fields(string(b)[i+2:])
+}
+
+// groupRunning reports whether any process in the group is running, that is,
+// is neither a zombie waiting to be reaped nor dead. A process that ends while
+// /proc is read is skipped.
+func groupRunning(pgid int) (bool, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, err
+	}
+	group := strconv.Itoa(pgid)
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue // not a process
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if f := statFields(b); len(f) >= 3 && f[2] == group && f[0] != "Z" && f[0] != "X" {
+			return true, nil
+		}
+	}
+	return false, nil
 }

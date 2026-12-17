@@ -48,10 +48,11 @@ var startProcess = func(cmd *exec.Cmd) error { return cmd.Start() }
 // stays taken until the tool is gone. On Linux the kernel also kills the tool
 // when the workbench dies.
 //
-// After the kill the tool has a bound to be reaped. A group that is still there
-// after it is wedged, and RunTool returns a *WedgedError after recording it. A
-// group that is gone while Wait still blocks, because something holds the
-// output pipe open, is not wedged: nothing is left running.
+// After the kill the tool has a bound to be reaped, and the group is killed
+// again while it is still there. A group that is still there after the bound is
+// wedged, and RunTool returns a *WedgedError after recording it. A group that is
+// gone while Wait still blocks, because something holds the output pipe open,
+// is not wedged: nothing is left running.
 func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -99,17 +100,9 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 		return err
 	case <-ctx.Done():
 	}
-	kill := env.kill
-	if kill == nil {
-		kill = killGroup
-	}
-	killErr := kill(pid)
-	timer := time.NewTimer(env.bound)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return errors.Join(ctx.Err(), err)
-	case <-timer.C:
+	reaped, waitErr, killErr := killUntilReaped(env, pid, start, done)
+	if reaped {
+		return errors.Join(ctx.Err(), waitErr)
 	}
 	if !groupAlive(pid, pid, start) {
 		return errors.Join(ctx.Err(), killErr, errors.New("the tool was stopped but its output did not close"))
@@ -121,6 +114,41 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	return errors.Join(ctx.Err(), killErr, w)
 }
 
+// killUntilReaped kills the tool's group and waits for Wait, through done, for
+// at most the bound. It reports whether Wait returned, and its error, and the
+// first kill that failed.
+//
+// A kill reaches the members the group has when it is sent. On macOS a child
+// the tool is forking at that moment can miss it and run on in the group,
+// holding the output pipe and the slot. So the group is killed again until it
+// is gone. The check before each kill keeps it from reaching a later group that
+// was given the same id.
+func killUntilReaped(env toolEnv, pid int, start string, done <-chan error) (reaped bool, waitErr, killErr error) {
+	kill := env.kill
+	if kill == nil {
+		kill = killGroup
+	}
+	killErr = kill(pid)
+	timer := time.NewTimer(env.bound)
+	defer timer.Stop()
+	again := time.NewTicker(killAgain)
+	defer again.Stop()
+	for {
+		select {
+		case err := <-done:
+			return true, err, killErr
+		case <-again.C:
+			if groupAlive(pid, pid, start) {
+				if err := kill(pid); err != nil && killErr == nil {
+					killErr = err
+				}
+			}
+		case <-timer.C:
+			return false, nil, killErr
+		}
+	}
+}
+
 func killGroup(pgid int) error {
 	err := unix.Kill(-pgid, unix.SIGKILL)
 	if errors.Is(err, unix.ESRCH) {
@@ -129,9 +157,18 @@ func killGroup(pgid int) error {
 	return err
 }
 
-// groupAlive reports whether the process group still exists. The group id is its
-// leader's pid, which the system may give to a later process, so a leader that
-// is still there with a different start time means ours is gone.
+// killAgain is how often RunTool kills a group again while it waits for it.
+const killAgain = 50 * time.Millisecond
+
+// groupAlive reports whether the process group still has a running member. The
+// group id is its leader's pid, which the system may give to a later process,
+// so a leader that is still there with a different start time means ours is
+// gone.
+//
+// A zombie does not count: it has exited and holds no lock, pipe or CPU, and
+// waits only for its parent to reap it. kill(2) cannot tell, since Linux answers
+// for a group of zombies as for a live one and macOS refuses it with EPERM, so
+// the members are listed. When they cannot be listed, kill's answer stands.
 func groupAlive(pid, pgid int, start string) bool {
 	err := unix.Kill(-pgid, 0)
 	if errors.Is(err, unix.ESRCH) {
@@ -139,6 +176,9 @@ func groupAlive(pid, pgid int, start string) bool {
 	}
 	if now := processStart(pid); start != "" && now != "" && now != start {
 		return false
+	}
+	if running, listErr := groupRunning(pgid); listErr == nil {
+		return running
 	}
 	return err == nil || errors.Is(err, unix.EPERM)
 }
