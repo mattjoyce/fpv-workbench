@@ -97,7 +97,9 @@ func TestReplayCache(t *testing.T) {
 		case "VID00004.mov":
 			seconds = []int{221, 235, 298, 299, 300, 301}
 		case "VID00005.mov":
-			seconds = []int{25}
+			seconds = []int{25, 30, 87, 133, 166, 246}
+		case "VID00006.mov":
+			seconds = []int{27, 76, 140, 158, 258}
 		}
 		for _, n := range seconds {
 			matches, rows, excess, chroma := []float64{}, []float64{}, []float64{}, []float64{}

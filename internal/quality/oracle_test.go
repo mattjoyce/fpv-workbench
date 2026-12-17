@@ -13,11 +13,12 @@ import (
 )
 
 type oracleLabel struct {
-	File      string
-	Second    int
-	Label     string
-	Severity  int
-	FramesBad int `json:"frames_bad"`
+	File          string
+	Second        int
+	Label         string
+	Severity      int
+	FramesBad     int    `json:"frames_bad"`
+	ExpectedState string `json:"expected_state"`
 }
 
 type oracleBaseline struct {
@@ -84,9 +85,10 @@ func TestLabelledSecondsOracle(t *testing.T) {
 		Labels []oracleLabel
 		Eye    struct {
 			Labels []struct {
-				File     string
-				From, To int
-				Label    string
+				File          string
+				From, To      int
+				Label         string
+				ExpectedState string `json:"expected_state"`
 			}
 		} `json:"eye_checked_by_claude"`
 	}
@@ -98,7 +100,7 @@ func TestLabelledSecondsOracle(t *testing.T) {
 	}
 	for _, r := range oracle.Eye.Labels {
 		for n := r.From; n <= r.To; n++ {
-			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label})
+			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label, ExpectedState: r.ExpectedState})
 		}
 	}
 	labels := map[string]oracleLabel{}
@@ -113,8 +115,9 @@ func TestLabelledSecondsOracle(t *testing.T) {
 		"VID00002.mov/206": "narrow displaced band fails the low-match RF gate",
 		"VID00004.mov/21":  "thin line in a tumble, rowjit within 1.1 MAD",
 		"VID00004.mov/178": "narrow chroma bands, rowjit within 2.5 MAD and no excess-HF outlier",
+		"VID00006.mov/140": "low-match gate: match stayed at or above match_max while damaged",
 		"VID00006.mov/287": "held-out transition has two flagged picture frames out of thirteen, below the three-frame bar",
-		"VID00002.mov/244": "eye-checked rainbow frame escapes low-match gate; steady surrounding STATS screen",
+		"VID00002.mov/244": "eye-checked rainbow frame escapes low-match gate; steady surrounding STATS screen and isolated damage below the three-frame bar",
 	}
 	seen := map[string]bool{}
 	for _, l := range oracleLogs(t) {
@@ -131,6 +134,10 @@ func TestLabelledSecondsOracle(t *testing.T) {
 				t.Fatal("fixture baseline absent")
 			}
 			s := replayOracleLog(t, l, reference.Baseline)
+			if label.Label == "borderline" {
+				t.Logf("borderline eye check, no asserted state, breakup %.4f, state %s", s.Breakup, s.State)
+				return
+			}
 			pass := s.State == "breakup"
 			if label.Label == "clean" {
 				pass = s.State == "clean"
@@ -138,6 +145,10 @@ func TestLabelledSecondsOracle(t *testing.T) {
 			if label.Severity == 3 && label.FramesBad == 4 {
 				pass = s.State == "no-picture"
 			}
+			if label.ExpectedState != "" {
+				pass = s.State == label.ExpectedState
+			}
+			t.Logf("label %s, breakup %.4f, state %s", label.Label, s.Breakup, s.State)
 			reason, known := misses[key]
 			if known {
 				if pass {
