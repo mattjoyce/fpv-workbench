@@ -594,5 +594,32 @@
    "note": "static in all four; two bright two dark"
   }
  ],
- "note": "Labels by eye for 65 seconds of 12-12, drawn blind to the measures by a Sonnet agent from four frames per second at 0.1, 0.35, 0.6 and 0.85 s. Seconds were picked per clip as the three lowest saturation, three highest sharpness, two lowest match, five at random, and VID00002 100 to 103 (Matt's note, colour loss and snow for 17 frames at 101.6 s). Matt handed confirmation to Claude on 2026-12-17. Claude checked VID00002 101 and one full-static still by eye. Full static (severity 3, four bad frames) is the receiver with no signal and is graded as no-picture, not snow."
+ "note": "Labels by eye for 65 seconds of 12-12, drawn blind to the measures by a Sonnet agent from four frames per second at 0.1, 0.35, 0.6 and 0.85 s. Seconds were picked per clip as the three lowest saturation, three highest sharpness, two lowest match, five at random, and VID00002 100 to 103 (Matt's note, colour loss and snow for 17 frames at 101.6 s). Matt handed confirmation to Claude on 2026-12-17. Claude checked VID00002 101 and one full-static still by eye. Full static (severity 3, four bad frames) is the receiver with no signal and is graded as no-picture, not snow.",
+ "eye_checked_by_claude": {
+  "checked": "2026-12-17, stills at +0.2 s and +0.7 s",
+  "why": "Opus review: whole-clip replay flagged long runs of breakup on unlabelled seconds",
+  "labels": [
+   {
+    "file": "VID00004.mov",
+    "from": 221,
+    "to": 235,
+    "label": "clean",
+    "note": "landed on grass, post-flight STATS OSD screen up, camera still; no link damage seen in 8 frames"
+   },
+   {
+    "file": "VID00002.mov",
+    "from": 245,
+    "to": 257,
+    "label": "clean",
+    "note": "landed by the shelter, STATS OSD screen up, legs walking past; no link damage seen"
+   },
+   {
+    "file": "VID00002.mov",
+    "from": 244,
+    "to": 244,
+    "label": "mixed",
+    "note": "frame at 244.2 s shows rainbow breakup top left; 244.7 s clean"
+   }
+  ]
+ }
 }
