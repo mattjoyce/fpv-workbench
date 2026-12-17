@@ -52,11 +52,12 @@ including future recording lanes, without a list of known lane keys.
 | motion | diff_prev | code | median | 0 to 255 | none |
 | match | camera-motion quality | peak | median | 0 to 1 | low |
 | breakup | union of picture signatures | share | flagged frames / all frames | 0 to 1 | high |
-| colour | sat relative to baseline | share | colour dropout frames / all frames | 0 to 1 | high |
+| colour | sat or chroma_hf with hf_exc relative to baseline | share | colour dropout frames / all frames | 0 to 1 | high |
 | tearing | rowjit relative to baseline | share | tearing frames / all frames | 0 to 1 | high |
-| snow | hf_exc and incoming camera match | share | snow frames / all frames | 0 to 1 | high |
+| snow | hf_exc, chroma_hf and incoming camera match | share | snow frames / all frames | 0 to 1 | high |
 | frozen | diff_prev | share | frozen frames / all frames | 0 to 1 | high |
 | black | luma_mean | share | black frames / all frames | 0 to 1 | high |
+| no_picture | flat, black or receiver-static measures | share | no-picture frames / all frames | 0 to 1 | high |
 
 Recording picture lanes use full-size 8-bit code values. Match is the existing
 camera-motion phase-correlation peak height, not an alignment score. Its sample
@@ -70,8 +71,9 @@ Breakup lanes require a complete picture-stats log. They are appended after the
 existing raw lanes and computed with `quality.DefaultParams`, also named by the
 `workbench.quality/1` report. The report contract in [ARCHITECTURE](ARCHITECTURE.md)
 defines the baseline, thresholds, failure selection and states. Breakup bins use
-the clip's rational frame rate from frame zero. All six shares lie in [0,1].
-No-picture frames remain in their denominators. Empty seconds are null.
+the clip's rational frame rate from frame zero. All seven shares lie in [0,1].
+No-picture frames remain in their denominators and never contribute to breakup.
+Black is an explanatory no-picture share. Empty seconds are null.
 
 The baseline normally comes from that clip's picture frames. If more than half
 its frames fail under that baseline, the route also reads other recording caches
@@ -82,16 +84,28 @@ caches are skipped. No donor leaves the clip baseline in use. A donor cache
 change can therefore change this recording's response and ETag. Placement times
 still have no effect. Nothing is persisted and no job starts.
 
-Snow uses whole-frame hf_exc above its clip baseline plus 6 MAD, with incoming
-camera-motion match below 0.1. Plain hf never enters breakup. The raw match lane
-keeps its original earlier-frame clock; the snow signature attaches each pair's
-match to its later picture frame. Frame zero and absent motion have no match.
-Snow is null in bins without any measured match. Otherwise its denominator is
-all frames, so incomplete match coverage makes snow and breakup lower bounds.
-The report exposes matched-frame counts; this lane response retains its existing
-shape. The other signatures remain available with picture-only caches.
-Whole-frame hf_exc is provisional for whole-frame snow and dilutes local bands.
-The labels oracle and measured VID00002 check remain pending Matt's confirmation.
+Colour uses saturation below 0.1 times baseline median, or simultaneous
+chroma_hf above baseline plus 3 MAD and hf_exc above baseline plus 6 MAD.
+Tearing uses rowjit above baseline plus 3 MAD. Snow requires both chroma and
+excess outliers with incoming camera-motion match below 0.1. Plain hf only
+identifies receiver static, with hf at least 25, sat at most 1 and measured
+frame difference at least 30. Flat and black frames also count as no-picture.
+These frames are excluded from baselines and breakup. `no_picture` exposes
+their share independently of `black`. The report state uses at least 0.8
+no-picture share first, then breakup strictly above 0.05, otherwise clean.
+Signature shares are retained for picture frames in transition seconds.
+
+The raw match lane keeps its original earlier-frame clock; the snow signature
+attaches each pair's match to its later picture frame. Frame zero and absent
+motion have no match. Snow is null in bins without any measured match.
+Otherwise its denominator is all frames, so incomplete match coverage makes
+snow and breakup lower bounds. The report exposes matched-frame counts; this
+lane response retains its existing shape. The other signatures remain
+available with picture-only caches. The oracle confirms the VID00002 second
+101 colour share at 0.2333. Thresholds were frozen on VID00002 through VID00004
+before grading VID00005 and VID00006. Known misses remain for narrow bands and
+scene fringe. Whole-frame measures cannot reliably distinguish those cases;
+the picture measurement contract and cache version remain unchanged.
 
 Column decimals are applied before conversion. Values are neither clamped nor
 normalised. `lo` and `hi` are fixed display hints, without per-log baselines.
