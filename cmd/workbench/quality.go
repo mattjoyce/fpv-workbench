@@ -60,7 +60,9 @@ func qualityReadCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, extract.ErrNotExtracted):
+	case errors.Is(err, extract.ErrNotExtracted), errors.Is(err, extract.ErrUnverified):
+		// A damaged entry is rebuilt by extract, as align and events say, so
+		// it is a step the caller missed, not a dependency to retry.
 		return exitUsage
 	case errors.Is(err, extract.ErrCache), errors.Is(err, extract.ErrNoFFmpeg), errors.Is(err, config.ErrNotAnswering), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return exitDependency
