@@ -3,11 +3,11 @@ package quality
 // SummaryMethod is the identity of this interpretation of cached picture stats.
 // A changed algorithm or Params requires a new method identity.
 const (
-	SummaryMethod = "workbench-breakup-1"
+	SummaryMethod = "workbench-breakup-2"
 	// These pins describe SummaryMethod, independent of the workbench release.
 	// Change the method identity before changing its algorithm or defaults.
-	summaryAlgorithm    = "picture-signatures-1/30s-picture-bins/merge-0.3s"
-	summaryParamsSHA256 = "40136c240c3ce8fa4dd1353ba1c0dc49e587ee97848d70a294fb48fa75c6d93e"
+	summaryAlgorithm    = "picture-signatures-2/30s-picture-bins/merge-0.3s"
+	summaryParamsSHA256 = "375b8e07b3c9edb75facbb53bf30d7e6af2705fb8278d0461baee527dfc61f27"
 )
 
 // SummaryBinSeconds and SummaryMergeGapSeconds are on the clip's own clock.
@@ -81,7 +81,7 @@ func countSummary(c Clip, b *Baseline, p Params) (bins []summaryCount, all summa
 		}
 		all.picture++
 		bins[n].picture++
-		if !signatures(f, b, p).any() {
+		if !signatures(f, frameBaseline(c, i, b, p), p).any() {
 			continue
 		}
 		all.bad++

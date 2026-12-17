@@ -89,22 +89,32 @@ still have no effect. Nothing is persisted and no job starts.
 Colour loss uses saturation below 0.1 times baseline median. Colour noise requires
 chroma_hf above baseline plus 3 MAD and hf_exc above baseline plus 6 MAD,
 with incoming match below 0.1. Tearing requires rowjit above baseline plus 3 MAD
-and the same low match. Snow requires excess HF and low match independently of
+and the same low match. Regional tearing and colour noise also use picture
+version 3 band maxima with incoming match strictly below 0.3. A regional
+chroma burst measures positive colour change beyond co-located luminance
+motion. It selects the largest row median in the maximum-chroma-HF window,
+subtracts the median across all rows and clamps at zero. Equal-HF ties choose
+the larger local burst. The row background reduces broad colour shifts and row medians reject minority text. It must
+exceed its clip and local reference by strictly more than 6 MAD. Combining it
+with band luma jitter above 6 MAD establishes regional tearing. Combining it
+with band chroma HF above 6 MAD establishes regional colour noise independently
+of snow. Snow requires excess HF and low match independently of
 chroma, so snow does not imply a colour frame. Plain hf only identifies receiver
 static, with hf at least 25, sat at most 1 and measured frame difference at least
 30. Flat and black frames also count as no-picture. These frames are excluded
 from baselines and damage. The report state uses zero picture frames or at least
-0.8 no-picture share first, then at least three flagged picture frames, otherwise
-clean. This integer bar tolerates one or two isolated flags and includes exactly
-three without a floating-point share boundary. Transition picture shares remain
+0.8 no-picture share first, then at least three flagged picture frames or one corroborated regional frame,
+otherwise clean. The report includes a regional share and regional_measured_frames coverage. The original integer bar
+still tolerates one or two isolated whole-frame flags. Transition picture shares remain
 visible even in a no-picture second.
 
 The raw match lane keeps its original earlier-frame clock. Damage signatures
 attach each pair's match to its later picture frame. Frame zero and absent
 motion have no match. Snow is null without any matched picture frames in the
 bin. Partial coverage makes match-gated damage shares lower bounds over all
-picture frames. Colour loss and frozen remain available without motion.
-VID00002 s101 has colour_loss 4/60 and colour_noise 1/60. The retained colour
+picture frames. Colour loss and frozen remain available without motion. Regional evidence
+requires measured incoming match and chroma burst, with the same lower-bound coverage caveat.
+VID00002 s101 retains colour_loss 4/60. The retained colour
 ratio was selected on training clips, not to meet a requested s101 share.
 Known misses, including steady-picture narrow damage, remain in the oracle.
 

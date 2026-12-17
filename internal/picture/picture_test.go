@@ -111,7 +111,7 @@ func TestTraceEncoding(t *testing.T) {
 	l := NewLog(24, 80, 30000, 1001)
 	d := 1.25
 	Append(&l, 0, Stats{Mono: true})
-	Append(&l, 33366, Stats{LumaMean: 42.123456, Sat: 5, DiffPrev: &d})
+	Append(&l, 33366, Stats{LumaMean: 42.123456, Sat: 5, DiffPrev: &d, ChromaBurst: &d})
 	l.DurationUs = 66733
 	f := traces.File{Kind: traces.KindPicture, Logs: []traces.Log{l}}
 	var a, b bytes.Buffer
@@ -131,5 +131,9 @@ func TestTraceEncoding(t *testing.T) {
 	diff, _ := got.Logs[0].Column("diff_prev")
 	if !reflect.DeepEqual(diff.Data, []int64{traces.Missing, 1250000}) {
 		t.Fatal(diff)
+	}
+	burst, _ := got.Logs[0].Column("chroma_burst")
+	if !reflect.DeepEqual(burst.Data, []int64{traces.Missing, 1250000}) {
+		t.Fatal(burst)
 	}
 }

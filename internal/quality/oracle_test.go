@@ -9,10 +9,17 @@ import (
 	"strconv"
 	"testing"
 
+	picturestats "github.com/mattjoyce/fpv-workbench/internal/picture"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
+type oracleCorrection struct {
+	Label         string
+	ExpectedState string `json:"expected_state"`
+}
+
 type oracleLabel struct {
+	Correction    *oracleCorrection
 	File          string
 	Second        int
 	Label         string
@@ -22,8 +29,9 @@ type oracleLabel struct {
 }
 
 type oracleBaseline struct {
-	Params Params
-	Clips  map[string]struct{ Baseline *Baseline }
+	PictureVersion string `json:"picture_version"`
+	Params         Params
+	Clips          map[string]struct{ Baseline *Baseline }
 }
 
 func readOracleJSON(t *testing.T, path string, out any) {
@@ -73,10 +81,11 @@ func replayOracleLog(t *testing.T, l traces.Log, b *Baseline) Second {
 		}
 	}
 	out := binBreakup(c, b, DefaultParams())
-	if len(out) != 1 {
-		t.Fatalf("fixture second has %d bins", len(out))
+	target, err := strconv.Atoi(l.Info["target_bin"])
+	if err != nil || target < 0 || target >= len(out) {
+		t.Fatalf("fixture target %q outside %d bins", l.Info["target_bin"], len(out))
 	}
-	return out[0]
+	return out[target]
 }
 
 func TestLabelledSecondsOracle(t *testing.T) {
@@ -85,6 +94,7 @@ func TestLabelledSecondsOracle(t *testing.T) {
 		Labels []oracleLabel
 		Eye    struct {
 			Labels []struct {
+				Correction    *oracleCorrection
 				File          string
 				From, To      int
 				Label         string
@@ -95,16 +105,23 @@ func TestLabelledSecondsOracle(t *testing.T) {
 	readOracleJSON(t, "testdata/labels-2026-12-12.json", &oracle)
 	var references oracleBaseline
 	readOracleJSON(t, "testdata/labelled-baselines-2026-12-12.json", &references)
+	if references.PictureVersion != picturestats.Version {
+		t.Fatal("picture version changed, regenerate the full-cache oracle")
+	}
 	if !reflect.DeepEqual(references.Params, DefaultParams()) {
 		t.Fatal("changed params require a full-cache baseline replay and a new held-out evaluation")
 	}
 	for _, r := range oracle.Eye.Labels {
 		for n := r.From; n <= r.To; n++ {
-			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label, ExpectedState: r.ExpectedState})
+			oracle.Labels = append(oracle.Labels, oracleLabel{File: r.File, Second: n, Label: r.Label, ExpectedState: r.ExpectedState, Correction: r.Correction})
 		}
 	}
 	labels := map[string]oracleLabel{}
 	for _, l := range oracle.Labels {
+		if l.Correction != nil {
+			l.Label = l.Correction.Label
+			l.ExpectedState = l.Correction.ExpectedState
+		}
 		labels[fmt.Sprintf("%s/%d", l.File, l.Second)] = l
 	}
 	// These are asserted failures, not skips. A resolved miss must be removed

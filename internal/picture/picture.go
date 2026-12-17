@@ -7,7 +7,7 @@ import (
 )
 
 // Version changes whenever the measured values or their trace encoding change.
-const Version = "2"
+const Version = "3"
 
 // Frame contains tightly packed full-size planes. Chroma dimensions round up.
 // Measure borrows the slices and never modifies them.
@@ -18,19 +18,20 @@ type Frame struct {
 
 // Stats holds raw code-value measurements. DiffPrev is nil on the first frame.
 // Sat and HF retain clean-proto's float32 arithmetic and sampling exactly.
+// ChromaBurst is filled separately when previous chroma planes are available.
 type Stats struct {
-	LumaMean      float64  `json:"luma_mean"`
-	LumaSD        float64  `json:"luma_sd"`
-	Sat           float32  `json:"sat"`
-	HF            float32  `json:"hf"`
-	Mono          bool     `json:"mono"`
-	HFExc         float64  `json:"hf_exc"`
-	ChromaHF      float64  `json:"chroma_hf"`
-	RowJit        float64  `json:"rowjit"`
-	DiffPrev      *float64 `json:"diff_prev"`
-	BandRowJit    float64  `json:"band_rowjit"`
-	BandChromaHF  float64  `json:"band_chroma_hf"`
-	BandChromaJit float64  `json:"band_chroma_jit"`
+	LumaMean     float64  `json:"luma_mean"`
+	LumaSD       float64  `json:"luma_sd"`
+	Sat          float32  `json:"sat"`
+	HF           float32  `json:"hf"`
+	Mono         bool     `json:"mono"`
+	HFExc        float64  `json:"hf_exc"`
+	ChromaHF     float64  `json:"chroma_hf"`
+	RowJit       float64  `json:"rowjit"`
+	DiffPrev     *float64 `json:"diff_prev"`
+	BandRowJit   float64  `json:"band_rowjit"`
+	BandChromaHF float64  `json:"band_chroma_hf"`
+	ChromaBurst  *float64 `json:"chroma_burst"`
 }
 
 // Measure measures one frame. A nil previous plane means frame zero; otherwise
@@ -66,7 +67,8 @@ func Measure(f Frame, previous []byte) (Stats, error) {
 	cw := (f.Width + 1) / 2
 	s.ChromaHF = (horizontal(f.Cb, cw, lo/2, hi/2) + horizontal(f.Cr, cw, lo/2, hi/2)) / 2
 	s.RowJit = rowJitter(f.Y, f.Width, lo, hi)
-	s.BandRowJit, s.BandChromaHF, s.BandChromaJit = regional(f, lo, hi)
+	regionalLo := min(48, f.Height)
+	s.BandRowJit, s.BandChromaHF = regional(f, regionalLo, hi)
 	return s, nil
 }
 
@@ -165,20 +167,16 @@ func abs(n int) int {
 	return n
 }
 
-// regional takes the maximum over 16-luma-row windows, overlapping by eight
-// rows inside [70,330), clamped to the frame. The final window is anchored
-// at the lower boundary, so only frames with fewer than 16 band rows shorten it.
-// Row jitter is adjacent-row absolute difference minus half the two-row
-// difference. Chroma uses both planes at their native half resolution.
-// Maxima are independent and need not belong to the same window.
-func regional(f Frame, lo, hi int) (row, chromaHF, chromaJit float64) {
+// regional takes independent maxima over 16-luma-row windows, overlapping by
+// eight rows inside [48,330), clamped to the frame. The final full window
+// anchors at the lower boundary. Short frames can have a shorter window.
+func regional(f Frame, lo, hi int) (row, chromaHF float64) {
 	cw := (f.Width + 1) / 2
 	for start := lo; start < hi; start += 8 {
 		y := min(start, max(lo, hi-16))
 		end := min(y+16, hi)
 		row = max(row, rowJitter(f.Y, f.Width, y, end))
 		chromaHF = max(chromaHF, (horizontal(f.Cb, cw, y/2, end/2)+horizontal(f.Cr, cw, y/2, end/2))/2)
-		chromaJit = max(chromaJit, (rowJitter(f.Cb, cw, y/2, end/2)+rowJitter(f.Cr, cw, y/2, end/2))/2)
 		if end == hi {
 			break
 		}
@@ -188,4 +186,88 @@ func regional(f Frame, lo, hi int) (row, chromaHF, chromaJit float64) {
 
 func rowJitter(p []byte, width, lo, hi int) float64 {
 	return rowDifference(p, width, lo, hi, 1) - 0.5*rowDifference(p, width, lo, hi, 2)
+}
+
+// ChromaBurst measures row-local colour change in excess of co-located luma
+// motion. The result is the maximum row median inside the maximum-chroma-HF
+// window minus the median across all measured rows, clamped at zero. Equal-HF
+// ties choose greater row change. Chroma changes average both planes and luma
+// averages the corresponding 2x2 pixels. Nil previous planes give nil.
+func ChromaBurst(f Frame, previousY, previousCb, previousCr []byte) (*float64, error) {
+	if err := f.validate(previousY); err != nil {
+		return nil, err
+	}
+	if previousY == nil && previousCb == nil && previousCr == nil {
+		return nil, nil
+	}
+	if len(previousY) != len(f.Y) || len(previousCb) != len(f.Cb) || len(previousCr) != len(f.Cr) {
+		return nil, errors.New("previous picture plane length differs from dimensions")
+	}
+	cw := (f.Width + 1) / 2
+	lo, hi := min(48, f.Height)/2, min(330, f.Height)/2
+	var rows [2041]int
+	rowCount := 0
+	var rowChanges [165]int
+	for y := lo; y < hi; y++ {
+		var pixels [1021]int
+		for x := range cw {
+			i := y*cw + x
+			n := abs(int(f.Cb[i])-int(previousCb[i])) + abs(int(f.Cr[i])-int(previousCr[i]))
+			luma, cellPixels := 0, 0
+			for yy := 2 * y; yy < min(2*y+2, f.Height); yy++ {
+				for xx := 2 * x; xx < min(2*x+2, f.Width); xx++ {
+					j := yy*f.Width + xx
+					luma += abs(int(f.Y[j]) - int(previousY[j]))
+					cellPixels++
+				}
+			}
+			// Both changes are in quarter-code units. Chroma averages two
+			// planes, while luma averages the corresponding 2x2 block.
+			pixels[max(0, 2*n-luma*(4/cellPixels))]++
+		}
+		n := histogramMiddle(pixels[:], cw)
+		rows[n]++
+		rowCount++
+		rowChanges[y] = n
+	}
+	peak, bestHF := 0, -1.0
+	regionalLo, regionalHi := min(48, f.Height), min(330, f.Height)
+	for start := regionalLo; start < regionalHi; start += 8 {
+		y := min(start, max(regionalLo, regionalHi-16))
+		end := min(y+16, regionalHi)
+		hf := (horizontal(f.Cb, cw, y/2, end/2) + horizontal(f.Cr, cw, y/2, end/2)) / 2
+		local := 0
+		for row := y / 2; row < end/2; row++ {
+			local = max(local, rowChanges[row])
+		}
+		if hf > bestHF {
+			bestHF, peak = hf, local
+		} else if hf == bestHF {
+			peak = max(peak, local)
+		}
+		if end == regionalHi {
+			break
+		}
+	}
+	value := 0.0
+	if rowCount > 0 {
+		value = max(0, float64(2*peak-histogramMiddle(rows[:], rowCount))/16)
+	}
+	return &value, nil
+}
+
+// histogramMiddle returns the sum of the two central bins. Duplicating the
+// middle value for odd sizes keeps caller-scaled medians exact.
+func histogramMiddle(histogram []int, count int) int {
+	total, lower := 0, -1
+	for n, c := range histogram {
+		total += c
+		if lower < 0 && total > (count-1)/2 {
+			lower = n
+		}
+		if total > count/2 {
+			return lower + n
+		}
+	}
+	return 0
 }

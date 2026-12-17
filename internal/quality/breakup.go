@@ -13,27 +13,31 @@ const ReportSchema = "workbench.quality/1"
 // Params contains every signature, state and baseline-selection threshold. These are
 // measured defaults on the 12-12 training clips, not calibrated probabilities.
 type Params struct {
-	ColourRatio          float64 `json:"colour_ratio"`
-	MADMultiplier        float64 `json:"mad_multiplier"`
-	TearingMADMultiplier float64 `json:"tearing_mad_multiplier"`
-	ChromaMADMultiplier  float64 `json:"chroma_mad_multiplier"`
-	StaticHFMin          float64 `json:"static_hf_min"`
-	StaticDiffMin        float64 `json:"static_diff_min"`
-	StaticSatMax         float64 `json:"static_sat_max"`
-	NoPictureShare       float64 `json:"no_picture_share"`
-	BreakupMinFrames     int     `json:"breakup_min_frames"`
-	MatchMax             float64 `json:"match_max"`
-	FrozenMax            float64 `json:"frozen_max"`
-	BlackMax             float64 `json:"black_max"`
-	NoPictureSDMax       float64 `json:"no_picture_sd_max"`
-	FallbackFailShare    float64 `json:"fallback_fail_share"`
+	ColourRatio           float64 `json:"colour_ratio"`
+	MADMultiplier         float64 `json:"mad_multiplier"`
+	TearingMADMultiplier  float64 `json:"tearing_mad_multiplier"`
+	ChromaMADMultiplier   float64 `json:"chroma_mad_multiplier"`
+	RegionalMatchMax      float64 `json:"regional_match_max"`
+	RegionalChromaMin     float64 `json:"regional_chroma_min"`
+	RegionalMADMultiplier float64 `json:"regional_mad_multiplier"`
+	RegionalRadiusSeconds float64 `json:"regional_radius_s"`
+	StaticHFMin           float64 `json:"static_hf_min"`
+	StaticDiffMin         float64 `json:"static_diff_min"`
+	StaticSatMax          float64 `json:"static_sat_max"`
+	NoPictureShare        float64 `json:"no_picture_share"`
+	BreakupMinFrames      int     `json:"breakup_min_frames"`
+	MatchMax              float64 `json:"match_max"`
+	FrozenMax             float64 `json:"frozen_max"`
+	BlackMax              float64 `json:"black_max"`
+	NoPictureSDMax        float64 `json:"no_picture_sd_max"`
+	FallbackFailShare     float64 `json:"fallback_fail_share"`
 }
 
 // DefaultParams returns a fresh value so callers cannot mutate shared defaults.
 func DefaultParams() Params {
 	return Params{
 		ColourRatio: 0.1, MADMultiplier: 6, TearingMADMultiplier: 3,
-		ChromaMADMultiplier: 3, MatchMax: 0.1, FrozenMax: 0.1,
+		ChromaMADMultiplier: 3, RegionalMatchMax: 0.3, RegionalChromaMin: 0, RegionalMADMultiplier: 6, RegionalRadiusSeconds: 1, MatchMax: 0.1, FrozenMax: 0.1,
 		BlackMax: 16, NoPictureSDMax: 5, FallbackFailShare: 0.5,
 		StaticHFMin: 25, StaticDiffMin: 30, StaticSatMax: 1,
 		NoPictureShare: 0.8, BreakupMinFrames: 3,
@@ -46,6 +50,8 @@ func DefaultParams() Params {
 type Frame struct {
 	Sat, RowJit, HFExc, LumaMean, LumaSD, HF, ChromaHF float64
 	DiffPrev, Match                                    *float64
+	BandRowJit, BandChromaHF                           float64
+	ChromaBurst                                        *float64
 }
 
 // Clip is the entire input to the index. There is deliberately no radio input.
@@ -64,28 +70,34 @@ type Spread struct {
 
 // Baseline contains the relative signature references.
 type Baseline struct {
-	Sat      Spread `json:"sat"`
-	RowJit   Spread `json:"rowjit"`
-	HFExc    Spread `json:"hf_exc"`
-	ChromaHF Spread `json:"chroma_hf"`
+	Sat          Spread `json:"sat"`
+	RowJit       Spread `json:"rowjit"`
+	HFExc        Spread `json:"hf_exc"`
+	ChromaHF     Spread `json:"chroma_hf"`
+	BandRowJit   Spread `json:"band_rowjit"`
+	BandChromaHF Spread `json:"band_chroma_hf"`
+	ChromaBurst  Spread `json:"chroma_burst"`
 }
 
 // Second divides damage counts by picture frames. Black and NoPicture use all
 // frames. MatchedFrames counts picture frames with measured incoming match.
-// Snow is null without such matches. Missing matches make damage a lower bound.
+// Snow is null without such matches. RegionalMeasuredFrames requires both
+// incoming match and chroma burst. Missing inputs make damage a lower bound.
 type Second struct {
-	Frames        int      `json:"frames"`
-	PictureFrames int      `json:"picture_frames"`
-	MatchedFrames int      `json:"matched_frames"`
-	Breakup       float64  `json:"breakup"`
-	ColourLoss    float64  `json:"colour_loss"`
-	ColourNoise   float64  `json:"colour_noise"`
-	Tearing       float64  `json:"tearing"`
-	Snow          *float64 `json:"snow"`
-	Frozen        float64  `json:"frozen"`
-	Black         float64  `json:"black"`
-	NoPicture     float64  `json:"no_picture"`
-	State         string   `json:"state"`
+	Frames                 int      `json:"frames"`
+	PictureFrames          int      `json:"picture_frames"`
+	MatchedFrames          int      `json:"matched_frames"`
+	RegionalMeasuredFrames int      `json:"regional_measured_frames"`
+	Breakup                float64  `json:"breakup"`
+	Regional               float64  `json:"regional"`
+	ColourLoss             float64  `json:"colour_loss"`
+	ColourNoise            float64  `json:"colour_noise"`
+	Tearing                float64  `json:"tearing"`
+	Snow                   *float64 `json:"snow"`
+	Frozen                 float64  `json:"frozen"`
+	Black                  float64  `json:"black"`
+	NoPicture              float64  `json:"no_picture"`
+	State                  string   `json:"state"`
 }
 
 // ClipQuality names baseline provenance and the source-relative bins.
@@ -146,8 +158,8 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 			return nil, fmt.Errorf("%s: %w", c.ID, err)
 		}
 		local[i] = baseline(c.Frames, p)
-		for _, f := range c.Frames {
-			if s := signatures(f, local[i], p); s.any() || noPicture(f, p) {
+		for j, f := range c.Frames {
+			if s := signatures(f, frameBaseline(c, j, local[i], p), p); s.any() || noPicture(f, p) {
 				failed[i]++
 			}
 		}
@@ -186,7 +198,7 @@ func validateParams(p Params) error {
 	if p.BreakupMinFrames < 1 {
 		return errors.New("breakup minimum frames must be positive")
 	}
-	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
+	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalChromaMin, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return errors.New("quality params must be finite and nonnegative")
 		}
@@ -206,8 +218,8 @@ func validateClip(c Clip) error {
 		return ErrClock
 	}
 	for _, f := range c.Frames {
-		values := []float64{f.Sat, f.RowJit, f.HFExc, f.LumaMean, f.LumaSD, f.HF, f.ChromaHF}
-		for _, v := range []*float64{f.DiffPrev, f.Match} {
+		values := []float64{f.Sat, f.RowJit, f.HFExc, f.LumaMean, f.LumaSD, f.HF, f.ChromaHF, f.BandRowJit, f.BandChromaHF}
+		for _, v := range []*float64{f.DiffPrev, f.Match, f.ChromaBurst} {
 			if v != nil {
 				values = append(values, *v)
 			}
@@ -227,19 +239,28 @@ func noPicture(f Frame, p Params) bool {
 }
 
 func baseline(frames []Frame, p Params) *Baseline {
-	var sat, row, hf, chroma []float64
+	var sat, row, hf, chroma, bandRow, bandChroma, bursts []float64
 	for _, f := range frames {
 		if !noPicture(f, p) {
 			sat = append(sat, f.Sat)
 			row = append(row, f.RowJit)
 			hf = append(hf, f.HFExc)
 			chroma = append(chroma, f.ChromaHF)
+			bandRow = append(bandRow, f.BandRowJit)
+			bandChroma = append(bandChroma, f.BandChromaHF)
+			if f.ChromaBurst != nil {
+				bursts = append(bursts, *f.ChromaBurst)
+			}
 		}
 	}
 	if len(sat) == 0 {
 		return nil
 	}
-	return &Baseline{spread(sat), spread(row), spread(hf), spread(chroma)}
+	burst := Spread{}
+	if len(bursts) > 0 {
+		burst = spread(bursts)
+	}
+	return &Baseline{spread(sat), spread(row), spread(hf), spread(chroma), spread(bandRow), spread(bandChroma), burst}
 }
 
 func spread(v []float64) Spread {
@@ -258,7 +279,7 @@ func middle(v []float64) float64 {
 	return v[n/2]
 }
 
-type signature struct{ colourLoss, colourNoise, tearing, snow, frozen, black bool }
+type signature struct{ colourLoss, colourNoise, tearing, snow, frozen, black, regional bool }
 
 func (s signature) any() bool {
 	return s.colourLoss || s.colourNoise || s.tearing || s.snow || s.frozen
@@ -279,6 +300,15 @@ func signatures(f Frame, b *Baseline, p Params) signature {
 		s.colourLoss = f.Sat < p.ColourRatio*b.Sat.Median
 		s.colourNoise = chroma && excess && lowMatch
 		s.tearing = f.RowJit > b.RowJit.Median+float64(p.TearingMADMultiplier*b.RowJit.MAD) && lowMatch
+
+		// Two independent regional derivatives corroborate local damage.
+		// The regional path tolerates a weaker camera match than the global path.
+		bandRow := f.BandRowJit > b.BandRowJit.Median+float64(p.RegionalMADMultiplier*b.BandRowJit.MAD)
+		bandHF := f.BandChromaHF > b.BandChromaHF.Median+float64(p.RegionalMADMultiplier*b.BandChromaHF.MAD)
+		burst := f.Match != nil && *f.Match < p.RegionalMatchMax && f.ChromaBurst != nil && *f.ChromaBurst > max(p.RegionalChromaMin, b.ChromaBurst.Median+float64(p.RegionalMADMultiplier*b.ChromaBurst.MAD))
+		s.tearing = s.tearing || bandRow && burst
+		s.colourNoise = s.colourNoise || bandHF && burst
+		s.regional = burst && (bandRow || bandHF)
 		s.snow = excess && lowMatch
 	}
 	return s
@@ -293,9 +323,12 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		}
 		s := &out[n]
 		s.Frames++
-		sig := signatures(f, b, p)
+		sig := signatures(f, frameBaseline(c, i, b, p), p)
 		if sig.any() {
 			s.Breakup++
+		}
+		if sig.regional {
+			s.Regional++
 		}
 		if sig.colourLoss {
 			s.ColourLoss++
@@ -317,6 +350,9 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		}
 		if f.Match != nil && !noPicture(f, p) {
 			s.MatchedFrames++
+			if f.ChromaBurst != nil {
+				s.RegionalMeasuredFrames++
+			}
 			if s.Snow == nil {
 				v := 0.0
 				s.Snow = &v
@@ -345,6 +381,7 @@ func finishSeconds(out []Second, p Params) {
 		if s.PictureFrames > 0 {
 			n := float64(s.PictureFrames)
 			s.Breakup /= n
+			s.Regional /= n
 			s.ColourLoss /= n
 			s.ColourNoise /= n
 			s.Tearing /= n
@@ -382,4 +419,41 @@ func BreakupLanes(c ClipQuality) []Lane {
 		}
 	}
 	return out
+}
+
+// frameBaseline keeps the clip's references for whole-frame signatures. Each
+// regional reference also respects the surrounding picture frames within the
+// reported radius. Taking the larger median and MAD prevents a sustained OSD
+// or scene from becoming damage solely because the rest of the clip differs.
+// The full cached clip is available, so this symmetric window adds no state.
+func frameBaseline(c Clip, i int, b *Baseline, p Params) *Baseline {
+	f := c.Frames[i]
+	if b == nil || noPicture(f, p) || f.Match == nil || *f.Match >= p.RegionalMatchMax || f.ChromaBurst == nil || *f.ChromaBurst <= p.RegionalChromaMin {
+		return b
+	}
+	radius := int(math.Min(float64(len(c.Frames)), p.RegionalRadiusSeconds*float64(c.FPSNum)/float64(c.FPSDen)))
+	var rows, hf, chromaRows []float64
+	for _, f := range c.Frames[max(0, i-radius):min(len(c.Frames), i+radius+1)] {
+		if !noPicture(f, p) {
+			rows = append(rows, f.BandRowJit)
+			hf = append(hf, f.BandChromaHF)
+			if f.ChromaBurst != nil {
+				chromaRows = append(chromaRows, *f.ChromaBurst)
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return b
+	}
+	out := *b
+	conservative := func(clip Spread, v []float64) Spread {
+		local := spread(v)
+		return Spread{max(clip.Median, local.Median), max(clip.MAD, local.MAD)}
+	}
+	out.BandRowJit = conservative(b.BandRowJit, rows)
+	out.BandChromaHF = conservative(b.BandChromaHF, hf)
+	if len(chromaRows) > 0 {
+		out.ChromaBurst = conservative(b.ChromaBurst, chromaRows)
+	}
+	return &out
 }

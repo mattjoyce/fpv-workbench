@@ -22,19 +22,37 @@ bounds and checks a fractional saturation against float32(7)/3.
 
 The workbench decodes with bit-exact flags and clean-proto uses default sws flags (`video_io.go:184`). The functions agree bit for bit on the same planes, but on a clip that is not yuv420p the chroma conversion rounds differently, so `sat` on real clips may differ slightly from the cleaner's.
 
-Picture version 2 adds independent maxima of row jitter, horizontal chroma
-second difference and chroma row jitter in 16-luma-row windows. Windows start
-at 70, 78 and so on below 330. Both ends clamp to the frame, and the final
-window anchors at the lower boundary. Only bands shorter than 16 rows
-produce a shorter window. Chroma windows use integer half rows and average Cb
-and Cr. Empty stencils and negative jitter give zero. These bands exclude
-the lower OSD but do not mask a central STATS overlay. They are raw spatial
-measurements, with no camera match, baseline or damage threshold.
+Picture version 3 adds independent maximum luma row jitter and chroma HF in
+16-luma-row windows inside [48,330), starting at 48, 56 and so on. Both ends
+clamp to the frame. The final full window anchors at the lower boundary, so
+only bands shorter than 16 rows produce a shorter window. Chroma uses integer
+half rows at native resolution. Empty stencils give zero. The old whole-frame
+statistics retain their existing bands and arithmetic.
+
+`ChromaBurst` is a separate pure function over the current frame and previous
+Cb and Cr planes. For each native chroma row inside that band, it takes the
+median of positive chroma change in excess of co-located luma change. Chroma
+averages absolute Cb and Cr change, while luma averages absolute change over
+the corresponding 2x2 block.
+The burst selects the largest row median inside the maximum-chroma-HF
+window, subtracts the median across all measured rows and clamps at zero.
+Equal-HF ties choose the larger local burst. Histograms
+keep the two central values exact, including even widths. This rejects minority
+text, preserves opposite-sign colour changes and subtracts ordinary global
+colour motion. Nil previous planes give a nil first measurement. All previous Y, Cb and Cr
+planes must be supplied together. The extraction
+process owns and copies previous planes; the picture package retains no state.
+The trace encodes the first chroma_burst as Missing, separately from zero.
 
 The tiled vectors retain their old measures. Horizontal chroma stripes give
 the same four or six codes in each window and vertical luma stripes give
 80 codes of jitter. `regional_test.go` derives a narrow luma impulse as
-160/15 minus 80/14, or 104/21. A single Cb row impulse gives half of
-32/7 minus 16/6, or 20/21. Another vector confines eight horizontal chroma
-stripe rows to one window and proves that its four-code maximum survives
-the dilution of the 130-row chroma band.
+160/15 minus 80/14, or 104/21. The final-window impulse at row 328 gives
+160/15 minus 40/14, or 164/21, in the anchored [314,330) window.
+
+A full-width Cb change of 16 with unchanged Cr gives a row change of eight.
+Exactly half a row averages middle values zero and eight to four. A minority
+leaves the row median at zero. Opposite-sign Cb changes have the same magnitude
+and retain eight. Changing every row equally subtracts itself to zero. The
+vectors assert that neither current nor previous planes are modified and that
+bad previous-plane lengths fail. The first nil and an empty band remain distinct.
