@@ -104,6 +104,14 @@ func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot) ([]quality.
 	if len(logs) == 0 {
 		return nil, problem(404, "no cached lanes")
 	}
+	breakup, err := s.recordingBreakup(f, tools, snap, logs)
+	if err != nil {
+		return nil, err
+	}
+	return append(lanes, breakup...), nil
+}
+
+func (s *server) recordingBreakup(f fact, tools Tools, snap *Snapshot, logs map[string]*traces.Log) ([]quality.Lane, error) {
 	if pic := logs[traces.KindPicture]; pic != nil {
 		c, err := quality.PictureClip(f.ID, *pic, logs[traces.KindVideo])
 		if err != nil {
@@ -141,12 +149,11 @@ func (s *server) recordingLanes(f fact, tools Tools, snap *Snapshot) ([]quality.
 		}
 		for _, result := range results {
 			if result.ID == f.ID {
-				lanes = append(lanes, quality.BreakupLanes(result)...)
-				break
+				return quality.BreakupLanes(result), nil
 			}
 		}
 	}
-	return lanes, nil
+	return nil, nil
 }
 
 func (s *server) recordingLogs(f fact, tools Tools) (map[string]*traces.Log, error) {

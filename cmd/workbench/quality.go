@@ -103,24 +103,15 @@ func readQuality(ctx context.Context, cfg config.Config, r *quality.Report) (cod
 			return exitDependency, ctx.Err()
 		}
 		file, e := reader.ReadPicture(ctx, ev)
+		pic, e := qualityLog(file, e)
 		if e != nil {
 			record(ev.Path, e)
 			continue
 		}
-		pic := qualityLog(file)
-		if pic == nil {
-			record(ev.Path, extract.ErrNotExtracted)
-			continue
-		}
 		motionFile, e := reader.Read(ctx, ev)
-		var motion *traces.Log
+		motion, e := qualityLog(motionFile, e)
 		if e != nil {
 			record(ev.Path+"/camera-motion", e)
-		} else {
-			motion = qualityLog(motionFile)
-			if motion == nil {
-				record(ev.Path+"/camera-motion", extract.ErrNotExtracted)
-			}
 		}
 		c, e := quality.PictureClip(ev.Path, *pic, motion)
 		if e != nil {
@@ -136,11 +127,14 @@ func readQuality(ctx context.Context, cfg config.Config, r *quality.Report) (cod
 	return code, errors.Join(issues...)
 }
 
-func qualityLog(file traces.File) *traces.Log {
+func qualityLog(file traces.File, err error) (*traces.Log, error) {
+	if err != nil {
+		return nil, err
+	}
 	for _, log := range file.Logs {
 		if log.Index == 1 {
-			return &log
+			return &log, nil
 		}
 	}
-	return nil
+	return nil, extract.ErrNotExtracted
 }

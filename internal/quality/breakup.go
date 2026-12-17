@@ -40,11 +40,13 @@ type Clip struct {
 	Frames         []Frame
 }
 
+// Spread records a median and its unscaled median absolute deviation.
 type Spread struct {
 	Median float64 `json:"median"`
 	MAD    float64 `json:"mad"`
 }
 
+// Baseline contains the three relative signature references.
 type Baseline struct {
 	Sat    Spread `json:"sat"`
 	RowJit Spread `json:"rowjit"`
@@ -66,6 +68,7 @@ type Second struct {
 	State         string   `json:"state"`
 }
 
+// ClipQuality names baseline provenance and the source-relative bins.
 type ClipQuality struct {
 	ID                   string    `json:"id"`
 	Baseline             *Baseline `json:"baseline"`
@@ -75,6 +78,7 @@ type ClipQuality struct {
 	Seconds              []Second  `json:"seconds"`
 }
 
+// Report is the quality command's sole stdout document.
 type Report struct {
 	Schema      string        `json:"schema"`
 	Version     string        `json:"version"`
@@ -86,6 +90,7 @@ type Report struct {
 	Unavailable []Unavailable `json:"unavailable"`
 }
 
+// Unavailable names a missing or failed cache input and its reason.
 type Unavailable struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
@@ -279,6 +284,11 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 			s.State = "picture"
 		}
 	}
+	finishSeconds(out)
+	return out
+}
+
+func finishSeconds(out []Second) {
 	for i := range out {
 		s := &out[i]
 		if s.Frames == 0 {
@@ -300,7 +310,6 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 			}
 		}
 	}
-	return out
 }
 
 // BreakupLanes appends to the raw recording lanes without placements or cache.
