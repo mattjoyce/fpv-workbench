@@ -29,6 +29,11 @@ var ErrNoDecoder = errors.New("blackbox_decode is not available")
 // dependency failure so callers can retry or rebuild the derived entry.
 var ErrCache = errors.New("the cache could not be read")
 
+// ErrUnverified distinguishes an unusable derived entry from missing input or
+// disk I/O. It accompanies ErrCache so proposals retry rather than invent a
+// lower bound, while align can keep requesting an extract rebuild.
+var ErrUnverified = errors.New("cached traces failed verification")
+
 // ErrNoFFmpeg means ffmpeg, named in the config, did not answer, so the cache key
 // of a clip cannot be built.
 var ErrNoFFmpeg = errors.New("ffmpeg is not available")
@@ -155,6 +160,8 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return traces.File{}, ErrNotExtracted
+	case errors.Is(err, jobs.ErrDamaged):
+		return traces.File{}, fmt.Errorf("%w: %w: %w", ErrCache, ErrUnverified, err)
 	case err != nil:
 		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	case m.Result != StatusOK:
@@ -166,9 +173,9 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 	data, err := t.store.ReadVerified(key)
 	switch {
 	case errors.Is(err, jobs.ErrNoOutputDigest):
-		return traces.File{}, fmt.Errorf("%w: the cache entry is older and records no output digest: %w", ErrCache, err)
+		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is older and records no output digest: %w", ErrCache, ErrUnverified, err)
 	case errors.Is(err, jobs.ErrDamaged):
-		return traces.File{}, fmt.Errorf("%w: the cache entry is damaged or its output is not the recorded one: %w", ErrCache, err)
+		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is damaged or its output is not the recorded one: %w", ErrCache, ErrUnverified, err)
 	case err != nil:
 		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
 	}

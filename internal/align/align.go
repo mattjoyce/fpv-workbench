@@ -329,7 +329,7 @@ func (l *loader) read(out loaded) loaded {
 	var failed *extract.FailedError
 	switch {
 	case err == nil:
-	case errors.Is(err, extract.ErrNotExtracted):
+	case errors.Is(err, extract.ErrNotExtracted), errors.Is(err, extract.ErrUnverified):
 		out.status, out.reason, out.retry, out.code = StatusSkipped, "no cached traces; run `workbench extract` on the session first", true, exitMissedStep
 		if err.Error() != extract.ErrNotExtracted.Error() { // it says which entry is unusable and why
 			out.reason = err.Error() + "; run `workbench extract` on the session first"

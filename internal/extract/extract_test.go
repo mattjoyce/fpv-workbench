@@ -640,7 +640,7 @@ func TestTracesVerificationFailuresAreNotMissing(t *testing.T) {
 					}
 					write(t, filepath.Join(dir, "manifest.json"), string(raw))
 				}
-				if _, err := tr.Read(t.Context(), ev); !errors.Is(err, ErrCache) || errors.Is(err, ErrNotExtracted) {
+				if _, err := tr.Read(t.Context(), ev); !errors.Is(err, ErrCache) || errors.Is(err, ErrNotExtracted) || errors.Is(err, ErrUnverified) != (damage != "unreadable") {
 					t.Fatalf("cache failure must permit retry, not missing-input fallback: %v", err)
 				}
 				return

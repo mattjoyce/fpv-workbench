@@ -227,7 +227,7 @@ func TestQualityCancellationWritesNothing(t *testing.T) {
 func TestQualityReadFailuresBlockWithRetry(t *testing.T) {
 	t.Parallel()
 	for _, input := range []string{"picture-stats", "camera-motion"} {
-		for _, readErr := range []error{extract.ErrCache, errors.New("verification failed"), &extract.FailedError{File: clipPath, Reason: "decoder stopped", RetryMayHelp: true}} {
+		for _, readErr := range []error{extract.ErrCache, extract.ErrUnverified, errors.New("verification failed"), &extract.FailedError{File: clipPath, Reason: "decoder stopped", RetryMayHelp: true}} {
 			t.Run(input+"/"+readErr.Error(), func(t *testing.T) {
 				t.Parallel()
 				r := newRig(t).withQuality()
