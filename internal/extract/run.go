@@ -12,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
@@ -35,18 +35,27 @@ type staged struct {
 	f      *os.File
 	digest string
 	size   int64
-	refs   atomic.Int32
+	mu     sync.Mutex
+	refs   int
 }
 
 // Close releases one owner. The final owner frees the unnamed copy.
 func (s *staged) Close() error {
-	if s.refs.Add(-1) == 0 {
+	s.mu.Lock()
+	s.refs--
+	last := s.refs == 0
+	s.mu.Unlock()
+	if last {
 		return s.f.Close()
 	}
 	return nil
 }
 
-func (s *staged) retain() { s.refs.Add(1) }
+func (s *staged) retain() {
+	s.mu.Lock()
+	s.refs++
+	s.mu.Unlock()
+}
 
 func (s *staged) reader() io.Reader { return io.NewSectionReader(s.f, 0, s.size) }
 
@@ -82,8 +91,7 @@ func stageSource(dataRoot, dir, rel string, open evidenceOpener) (*staged, error
 	if err = errors.Join(err, in.Close()); err != nil {
 		return nil, errors.Join(fmt.Errorf("reading %s: %w", rel, err), f.Close())
 	}
-	st := &staged{f: f, digest: hex.EncodeToString(h.Sum(nil)), size: n}
-	st.refs.Store(1)
+	st := &staged{f: f, digest: hex.EncodeToString(h.Sum(nil)), size: n, refs: 1}
 	return st, nil
 }
 
