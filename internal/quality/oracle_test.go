@@ -42,7 +42,11 @@ func oracleLogs(t *testing.T) []traces.Log {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	data, err := traces.Read(f)
 	if err != nil {
 		t.Fatal(err)
