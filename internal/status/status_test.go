@@ -221,6 +221,10 @@ func (a *invented) serve(w http.ResponseWriter, r *http.Request) {
 			at, _ = strconv.ParseUint(q, 10, 64)
 			if historical, ok := a.history[at]; ok {
 				snapshot = historical
+			} else if at != head {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"unknown snapshot"}`))
+				return
 			}
 		}
 		entries := snapshot[r.URL.Query().Get("type")]

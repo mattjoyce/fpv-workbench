@@ -107,6 +107,9 @@ func TestProposalHandoff(t *testing.T) {
 				line = strings.Replace(line, "1.0", "2.0", 1)
 			}
 			w.anam.holdProposal(t, propose.SourceRecords, recordsLine)
+			if tc.name == "older unchanged" {
+				w.anam.remember(t, 6)
+			}
 			write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, tc.header, line))
 			write(t, proposalPath(w.root, propose.SourceRecords), proposalText(propose.SourceRecords, "// watermark: 7\n", recordsLine))
 			// Another session and an unrelated outbox file never enter this handoff.
@@ -275,13 +278,13 @@ func (a *invented) remember(t *testing.T, w uint64) {
 
 func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"unrelated session", "named id changed", "unnamed session member changed", "analysis landed then records", "reversion", "history unavailable", "zero watermark"} {
+	for _, kind := range []string{"unrelated session", "named id changed", "unnamed session member changed", "analysis landed then records", "unlinked named id reversion is stricter than check_state", "history unavailable", "zero watermark"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
 			header := "// watermark: 7\n"
 			// Before proposing, a session member may already exist with another payload.
-			if kind == "named id changed" || kind == "reversion" {
+			if kind == "named id changed" || kind == "unlinked named id reversion is stricter than check_state" {
 				w.anam.holdProposal(t, propose.Source, strings.Replace(qualityLine, "1.0", "0.0", 1))
 			}
 			w.anam.remember(t, 7)
@@ -303,8 +306,7 @@ func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
 			case "analysis landed then records":
 				w.anam.holdProposal(t, propose.Source, qualityLine)
 				sends = 1
-			case "reversion":
-				w.anam.remember(t, 8)
+			case "unlinked named id reversion is stricter than check_state":
 				w.anam.mu.Lock()
 				delete(w.anam.entries, propose.TypeVideoQuality)
 				w.anam.mu.Unlock()
@@ -330,7 +332,7 @@ func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
 			if kind != "history unavailable" {
 				facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
 				w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 2, Kind: "superseded"}}
-				if kind == "reversion" {
+				if kind == "unlinked named id reversion is stricter than check_state" {
 					w.anam.changes = append(w.anam.changes, anam.Change{Seq: 9, FacetID: facet, ArtifactVersion: 3, Kind: "superseded"})
 				}
 			}
@@ -351,6 +353,139 @@ func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
 			}
 			if kind == "history unavailable" && r.ExitCode() != 3 {
 				t.Fatal(r)
+			}
+		})
+	}
+}
+
+func TestProposalFreshnessThroughSessionMembershipJoins(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, typ, anchor, member string
+	}{
+		{
+			name:   "flight arms",
+			typ:    propose.TypeBlackbox,
+			anchor: `{"type":"activity.flight","payload":{"id":"flight:joined","session_id":"session:SESSION","arms":[{"log_id":"bblog:joined"}]}}`,
+			member: `{"type":"activity.flight.betaflight","payload":{"id":"bblog:joined","value":1.0}}`,
+		},
+		{
+			name:   "flight recordings",
+			typ:    propose.TypeRecording,
+			anchor: `{"type":"activity.flight","payload":{"id":"flight:joined","session_id":"session:SESSION","recordings":[{"recording_id":"rec:joined"}]}}`,
+			member: `{"type":"media.recording","payload":{"id":"rec:joined","value":1.0}}`,
+		},
+		{
+			name:   "path folder",
+			typ:    propose.TypeRecording,
+			member: `{"type":"media.recording","payload":{"id":"rec:joined","path":"flights/SESSION/evidence/video/clip.mov","value":1.0}}`,
+		},
+		{
+			name:   "file.path folder",
+			typ:    propose.TypeRadio,
+			member: `{"type":"activity.flight.edgetx","payload":{"id":"txlog:joined","file":{"path":"flights/SESSION/evidence/RadioLogs/log.csv"},"value":1.0}}`,
+		},
+		{
+			name:   "flight_id",
+			typ:    propose.TypeEvent,
+			anchor: `{"type":"activity.flight","payload":{"id":"flight:joined","session_id":"session:SESSION"}}`,
+			member: `{"type":"activity.flight-event","payload":{"id":"event:joined","flight_id":"flight:joined","value":1.0}}`,
+		},
+		{
+			name:   "log_id",
+			typ:    propose.TypeEvent,
+			anchor: `{"type":"activity.flight.betaflight","payload":{"id":"bblog:joined","session_id":"session:SESSION"}}`,
+			member: `{"type":"activity.flight-event","payload":{"id":"event:joined","log_id":"bblog:joined","value":1.0}}`,
+		},
+		{
+			name:   "recording_id",
+			typ:    propose.TypeVideoQuality,
+			anchor: `{"type":"media.recording","payload":{"id":"rec:joined","session_id":"session:SESSION"}}`,
+			member: `{"type":"media.video-quality","payload":{"id":"vq:joined","recording_id":"rec:joined","value":1.0}}`,
+		},
+		{
+			name:   "placement target",
+			typ:    propose.TypePlacement,
+			anchor: `{"type":"activity.flight.betaflight","payload":{"id":"bblog:joined","session_id":"session:SESSION"}}`,
+			member: `{"type":"analysis.placement","payload":{"id":"placement:joined","target":{"id":"bblog:joined"},"value":1.0}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, session := range []string{name, name + "-other"} {
+				t.Run(session, func(t *testing.T) {
+					t.Parallel()
+					w := newWorld(t)
+					source, line := propose.Source, qualityLine
+					if tc.typ == propose.TypeEvent {
+						source, line = propose.SourceRecords, recordsLine
+					}
+					if tc.anchor != "" {
+						w.anam.holdProposal(t, source, strings.ReplaceAll(tc.anchor, "SESSION", session))
+					}
+					member := strings.ReplaceAll(tc.member, "SESSION", session)
+					w.anam.holdProposal(t, source, member)
+					w.anam.remember(t, 7)
+					w.anam.mu.Lock()
+					delete(w.anam.entries, tc.typ)
+					w.anam.head = 8
+					w.anam.mu.Unlock()
+					w.anam.holdProposal(t, source, strings.Replace(member, "1.0", "2.0", 1))
+					w.anam.mu.Lock()
+					facet := w.anam.entries[tc.typ][0]["facet_id"].(string)
+					w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 2, Kind: "superseded"}}
+					w.anam.mu.Unlock()
+					write(t, proposalPath(w.root, source), proposalText(source, "// watermark: 7\n", line))
+
+					r := w.status(Options{})
+					if r.ExitCode() != 0 || len(r.Proposals.Files) != 1 {
+						t.Fatalf("%+v", r)
+					}
+					fresh := session != name
+					state, verdict, sends := "stale", "stale", 0
+					if fresh {
+						state, verdict, sends = "ready", "pending", 1
+					}
+					f := r.Proposals.Files[0]
+					if f.WatermarkMatches == nil || *f.WatermarkMatches != fresh || f.State != state || f.Verdict != verdict || r.Proposals.State != state || len(r.Proposals.Send) != sends || f.Counts == nil || *f.Counts != (propose.Counts{New: 1}) {
+						t.Fatalf("file %+v, proposals %+v", f, r.Proposals)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProposalFreshnessRequiresRememberedHistory(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"none", "header", "event"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			if missing != "header" {
+				w.anam.remember(t, 7)
+			}
+			w.anam.holdProposal(t, propose.Source, `{"type":"media.video-quality","payload":{"id":"vq:elsewhere","session_id":"session:other"}}`)
+			if missing != "event" {
+				w.anam.remember(t, 8)
+			}
+			w.anam.mu.Lock()
+			w.anam.head = 9
+			facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
+			w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 1, Kind: "admitted"}}
+			w.anam.mu.Unlock()
+			write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 7\n", qualityLine))
+			r := w.status(Options{})
+			if len(r.Proposals.Files) != 1 {
+				t.Fatal(r.Proposals)
+			}
+			f := r.Proposals.Files[0]
+			if missing == "none" {
+				if r.ExitCode() != 0 || r.Proposals.State != "ready" || f.Verdict != "pending" || f.WatermarkMatches == nil || !*f.WatermarkMatches || len(r.Proposals.Send) != 1 {
+					t.Fatalf("file %+v, proposals %+v", f, r.Proposals)
+				}
+			} else if r.ExitCode() != 3 || r.Proposals.State != Unknown || f.State != Unknown || f.Verdict != "unknown" || !strings.Contains(f.Reason, "HTTP 500") || f.Counts != nil || f.WatermarkMatches != nil || len(r.Proposals.Send) != 0 {
+				t.Fatalf("file %+v, proposals %+v", f, r.Proposals)
 			}
 		})
 	}

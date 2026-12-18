@@ -19,10 +19,11 @@ type History interface {
 	Changes(context.Context, uint64) ([]anam.Change, error)
 }
 
-// Fresh matches fpv scripts/anam_submit.py check_state, lines 250-339, read on
-// the ThinkPad on 2026-12-18. Compare guarded session facets by facet id, source
-// and content hash at header W and current W, then inspect both sides of every
-// intervening event to catch reversions and transient or moved members. The
+// Fresh guards a superset of fpv scripts/anam_submit.py check_state, lines
+// 250-339, read on the ThinkPad on 2026-12-18, stricter in the safe direction.
+// Compare guarded session facets by facet id, source and content hash at header
+// W and current W, then inspect both sides of every intervening event to catch
+// reversions and transient or moved members. The
 // membership join follows session_members, lines 215-247. Status has no accepted
 // batches of its own. Held header validation (lines 341-355) stays with fpv.
 // Named identities are also guarded even if their payload lacks session links.
