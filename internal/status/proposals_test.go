@@ -355,3 +355,15 @@ func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedAlignmentDoesNotConsumeProposalFreshnessDeadline(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 7\n", qualityLine))
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	r := w.status(Options{Deadline: 2 * time.Second, Align: aligner{block: block}})
+	if r.ExitCode() != 3 || r.Proposals.State != "ready" || r.Proposals.Files[0].Verdict != "pending" || len(r.Proposals.Send) != 1 {
+		t.Fatal(r.Proposals)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/propose"
@@ -110,6 +111,20 @@ func readProposal(root *os.Root, file, session, source string) (p propose.Pendin
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	return propose.ReadPending(f, session, source)
+}
+
+// startFreshness starts as soon as holdings and the outbox are read, independently
+// of cache and alignment. A blocked history read gets only the remaining deadline.
+func startFreshness(ctx context.Context, h Holdings, proposals outcome[proposalView], holdings outcome[anam.Holdings], session string) <-chan outcome[proposalView] {
+	if proposals.err != nil || holdings.err != nil {
+		done := make(chan outcome[proposalView], 1)
+		done <- proposals
+		return done
+	}
+	deadline, _ := ctx.Deadline()
+	return start(ctx, "proposal freshness", max(time.Until(deadline), time.Millisecond), func(ctx context.Context) (proposalView, error) {
+		return checkFreshness(ctx, h, proposals.v, holdings.v, session)
+	})
 }
 
 // checkFreshness returns values only, under the same source deadline as holdings.

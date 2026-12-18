@@ -230,22 +230,11 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		return readProposals(cfg.DataRoot, r.Session)
 	})
 	holdings := <-anamDone
-	proposals := <-proposalDone
-	var freshness <-chan outcome[proposalView]
-	if proposals.err == nil && holdings.err == nil {
-		view := proposals.v
-		deadline, _ := sourceCtx.Deadline()
-		freshness = start(sourceCtx, "proposal freshness", max(time.Until(deadline), time.Millisecond), func(ctx context.Context) (proposalView, error) {
-			return checkFreshness(ctx, opt.Anam, view, holdings.v, r.AnamSession)
-		})
-	}
+	freshness := startFreshness(sourceCtx, opt.Anam, <-proposalDone, holdings, r.AnamSession)
 	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
 	dependency = r.markAnam(files, holdings) || dependency
 	dependency = markAligned(files, <-alignDone) || dependency
-	if freshness != nil {
-		proposals = <-freshness
-	}
-	dependency = r.markProposals(proposals, holdings) || dependency
+	dependency = r.markProposals(<-freshness, holdings) || dependency
 	r.Files = files
 	r.Summary = summarize(files)
 	if dependency {
