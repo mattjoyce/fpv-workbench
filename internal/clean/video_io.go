@@ -120,11 +120,8 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 		return videoMeta{}, fmt.Errorf("ffprobe %s: invalid video dimensions %dx%d (must be even and >=32x32)", path, w, h)
 	}
 	fpsStr := strings.TrimSpace(st.RFrameRate)
-	fps, err := parseRationalFPS(fpsStr)
+	fps, err := steadyFPS(fpsStr, st.AvgRate)
 	if err != nil {
-		return videoMeta{}, fmt.Errorf("ffprobe %s: %w", path, err)
-	}
-	if err := constantRate(fpsStr, st.AvgRate); err != nil {
 		return videoMeta{}, fmt.Errorf("ffprobe %s: %w", path, err)
 	}
 	var dur float64
@@ -167,6 +164,15 @@ func parseRationalFPS(s string) (float64, error) {
 		return 0, fmt.Errorf("invalid frame rate %q", s)
 	}
 	return f, nil
+}
+
+// steadyFPS reads the base frame rate and refuses a variable-rate clip.
+func steadyFPS(base, avg string) (float64, error) {
+	fps, err := parseRationalFPS(base)
+	if err != nil {
+		return 0, err
+	}
+	return fps, constantRate(base, avg)
 }
 
 // constantRate refuses a clip whose base and average frame rates differ, as
