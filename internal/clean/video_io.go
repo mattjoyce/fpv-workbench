@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
 
 // clipRange models the active temporal window of a source video.
@@ -85,7 +86,7 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 
 	cmd := exec.Command(ffprobe, "-v", "error", //nolint:gosec // The machine config selects ffprobe; the input is read only.
 		"-select_streams", "v:0",
-		"-show_entries", "stream=width,height,r_frame_rate,duration:format=duration",
+		"-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,duration:format=duration",
 		"-of", "json", path)
 	var out bytes.Buffer
 	errBuf := newLimitedBuffer(16 * 1024)
@@ -100,6 +101,7 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 			Width      int    `json:"width"`
 			Height     int    `json:"height"`
 			RFrameRate string `json:"r_frame_rate"`
+			AvgRate    string `json:"avg_frame_rate"`
 			Duration   string `json:"duration"`
 		} `json:"streams"`
 		Format struct {
@@ -120,6 +122,9 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 	fpsStr := strings.TrimSpace(st.RFrameRate)
 	fps, err := parseRationalFPS(fpsStr)
 	if err != nil {
+		return videoMeta{}, fmt.Errorf("ffprobe %s: %w", path, err)
+	}
+	if err := constantRate(fpsStr, st.AvgRate); err != nil {
 		return videoMeta{}, fmt.Errorf("ffprobe %s: %w", path, err)
 	}
 	var dur float64
@@ -162,6 +167,25 @@ func parseRationalFPS(s string) (float64, error) {
 		return 0, fmt.Errorf("invalid frame rate %q", s)
 	}
 	return f, nil
+}
+
+// constantRate refuses a clip whose base and average frame rates differ, as
+// internal/video does. The decode passes frames through at their own timing,
+// so a variable-rate clip would put every frame after a gap early on the gyro
+// clock and come out short when encoded at a constant rate.
+func constantRate(base, avg string) error {
+	bn, bd, bok := strings.Cut(strings.TrimSpace(base), "/")
+	an, ad, aok := strings.Cut(strings.TrimSpace(avg), "/")
+	if bok && aok {
+		x, e1 := strconv.ParseInt(bn, 10, 64)
+		y, e2 := strconv.ParseInt(bd, 10, 64)
+		u, e3 := strconv.ParseInt(an, 10, 64)
+		v, e4 := strconv.ParseInt(ad, 10, 64)
+		if e1 == nil && e2 == nil && e3 == nil && e4 == nil && y > 0 && v > 0 && u > 0 && x*v == u*y {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: it is %s as the stream's base and %s on average", video.ErrVariableRate, base, avg)
 }
 
 // buildDecodeArgs constructs accurate ffmpeg decode arguments for a clipRange.
