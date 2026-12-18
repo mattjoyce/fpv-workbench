@@ -15,13 +15,15 @@ import (
 // adds cache-only heat strips alongside the version 1 explorer. The session
 // notes keep to the left column so the sticky events panel does not cover them.
 // The speed menu gains 0.75 and its choice survives a new clip and a reload.
+// Rung 5.3 adds the stick overlay: a centred pair of gimbals on a canvas over the video, drawn
+// from the blackbox stick commands, with a Sticks checkbox and the G key.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "d08c935c849ba40cf0f109d802a58c2a6ecfd33db3c7305d1b66ff69182d3e35",
-		"app.js":     "f7dc1429ace9beb321731f9b26e9303580809384b11d6c43863100db9196a131",
+		"app.css":    "a4d83a00ffa9b5227ce060dbdc4ea927acaafce811b89348f6f02b766e6eefcd",
+		"app.js":     "6f0a682cc91e2ef24c5c8d23b2f6223ff57a6d799b0306b7b528a97283c8e5b6",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"index.html": "7b601c5dfa71e4df298c84a845ed6e8c8c0398c98283a07441a728f1e8c32604"} {
+		"index.html": "4cc368ef2edb9ef5b03f8acf75751f884e5dccb07a16dec76f09cf49f2f73d32"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
