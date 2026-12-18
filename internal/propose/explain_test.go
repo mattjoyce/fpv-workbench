@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/events"
+
 	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
@@ -38,7 +40,7 @@ func TestExplainSaysWhatTheDetectorFoundHowTheKindWasGivenAndWhereTheClipIs(t *t
 		t.Errorf("%+v", rep)
 	}
 	text := strings.Join(rep.Why, "\n")
-	for _, want := range []string{"accelerometer-jolts/1", "marked inferred", "twelve digits"} {
+	for _, want := range []string{events.Method, "marked inferred", "twelve digits"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}

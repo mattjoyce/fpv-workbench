@@ -284,6 +284,17 @@ func eventValues(e events.Event) map[string]wire.Num {
 	if e.Values.WidthMs != nil {
 		v["width_ms"] = wire.Int(int64(*e.Values.WidthMs))
 	}
+	if r := e.Values.Rest; r != nil {
+		v["ended_s"] = wire.Fixed(*e.Values.EndedS, 1)
+		v["rest_start_s"] = wire.Fixed(r.StartS, 3)
+		v["rest_s"] = wire.Fixed(r.DurationS, 3)
+		v["rest_z_min_g"] = wire.Fixed(r.ZMinG, 3)
+		v["rest_z_max_g"] = wire.Fixed(r.ZMaxG, 3)
+		v["rest_throttle_max"] = wire.Int(int64(r.ThrottleMax))
+		if r.GyroMaxDPS != nil {
+			v["rest_gyro_max_dps"] = wire.Fixed(*r.GyroMaxDPS, 1)
+		}
+	}
 	return v
 }
 
@@ -331,7 +342,13 @@ func (b *recBuild) addEvent(f *recFact, flightID, log string) error {
 	words := func(j session.Judgement) map[string]string {
 		return map[string]string{"title": j.Title, "detail": j.Summary, "note": j.Note}
 	}
-	if err := b.settle(f, m, defaults, fieldLists{eventMeasured, eventJudged, eventLinks}, func(fields) {}, words); err != nil {
+	if err := b.settle(f, m, defaults, fieldLists{eventMeasured, eventJudged, eventLinks}, func(live fields) {
+		if refreshLateCrash(*f.Detected, live) {
+			for _, k := range []string{"severity", "title", "detail", "note"} {
+				live[k] = defaults[k]
+			}
+		}
+	}, words); err != nil {
 		return err
 	}
 	if f.Live != nil {
@@ -354,6 +371,9 @@ func (b *recBuild) kept(f *recFact, defaults fields) *Kept {
 	k := &Kept{Type: f.Type, ID: f.ID, Fields: []string{}}
 	for _, name := range eventJudged {
 		held, hasHeld := live[name]
+		if final, ok := f.Fields[name]; ok != hasHeld || !bytes.Equal(final, held) {
+			continue
+		}
 		def, hasDef := defaults[name]
 		if hasHeld == hasDef && bytes.Equal(held, def) {
 			continue
@@ -375,4 +395,31 @@ func unquote(raw json.RawMessage) []byte {
 		return []byte(s)
 	}
 	return raw
+}
+
+// refreshLateCrash replaces only an inferred v1 knock's exact machine defaults.
+// A human note, title, detail, severity or evidence blocks the refresh. Its id
+// has already been matched by evidence and never changes with the class.
+func refreshLateCrash(e events.Event, live fields) bool {
+	if e.Class != events.Crash || e.Values.Rest == nil {
+		return false
+	}
+	prefix, _, ok := strings.Cut(e.Detail, ", then stayed down")
+	if !ok {
+		return false
+	}
+	expected := map[string]string{
+		"kind": "crash", "severity": "minor", "title": "knock, flew on",
+		"detail": prefix + ", then flying went on.",
+		"note":   "Classed from the accelerometer by workbench events (accelerometer-jolts/1); not yet checked on video.",
+	}
+	for k, v := range expected {
+		if jtext(live[k]) != v {
+			return false
+		}
+	}
+	var inferred bool
+	var evidence []string
+	return json.Unmarshal(live["inferred"], &inferred) == nil && inferred &&
+		json.Unmarshal(live["evidence"], &evidence) == nil && len(evidence) == 1 && evidence[0] == "blackbox"
 }

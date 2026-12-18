@@ -13,7 +13,7 @@ import (
 
 // Method names the detector. A change of the rules gives a new number, so an
 // event says which rules found it.
-const Method = "accelerometer-jolts/1"
+const Method = "accelerometer-jolts/2"
 
 // Params are every threshold the detector reads. They are a value, and each event
 // carries the copy that found it, so a changed threshold is visible in the output
@@ -27,8 +27,19 @@ type Params struct {
 	// GroupS is how close, in seconds, jolts must be to be one incident.
 	GroupS float64 `json:"group_s"`
 	// ArmEndS is how close, in seconds, the arm must end to the last jolt for that
-	// incident to be how the arm ended.
+	// incident to be how the arm ended without continuous rest evidence.
 	ArmEndS float64 `json:"arm_end_s"`
+	// SettleS bounds the impact and pilot throttle-cut transient, not the wait to disarm.
+	SettleS float64 `json:"settle_s"`
+	// RestWindowS is the duration of each attitude and stillness window.
+	RestWindowS float64 `json:"rest_window_s"`
+	// RestGapS is the largest allowed gap between samples in a rest interval.
+	RestGapS float64 `json:"rest_gap_s"`
+	// StillGyroDPS and StillAccelG bound window RMS rotation and departure from 1 g.
+	StillGyroDPS float64 `json:"still_gyro_dps"`
+	StillAccelG  float64 `json:"still_accel_g"`
+	// ZeroThrottle is the raw rcCommand throttle at zero stick.
+	ZeroThrottle int `json:"zero_throttle"`
 	// TakeoffS is the window at the start of an arm in which a jolt is a bump on
 	// takeoff.
 	TakeoffS float64 `json:"takeoff_s"`
@@ -48,16 +59,18 @@ type Params struct {
 	CountsPerG float64 `json:"counts_per_g"`
 }
 
-// DefaultParams are the thresholds of scripts/flight_events.py, which the 12-12
-// events were found with.
+// DefaultParams retain the original jolt thresholds and add post-impact rest
+// evidence for a delayed disarm. ArmEndS remains four seconds.
 func DefaultParams() Params {
 	return Params{JoltG: 4, PeakSeparationS: 1, GroupS: 2, ArmEndS: 4, TakeoffS: 2, PullWidthMs: 150,
+		SettleS: 2, RestWindowS: 0.25, RestGapS: 0.1, StillGyroDPS: 20, StillAccelG: 0.2, ZeroThrottle: 1000,
 		WidthFloorG: 2, UprightG: 0.5, AttitudeSamples: 50, CountsPerG: 2048}
 }
 
 func (p Params) valid() error {
 	switch {
 	case p.JoltG <= 0, p.CountsPerG <= 0, p.AttitudeSamples < 1, p.PullWidthMs < 0,
+		p.SettleS < 0, p.RestWindowS <= 0, p.RestGapS <= 0, p.StillGyroDPS <= 0, p.StillAccelG <= 0, p.ZeroThrottle < 0,
 		p.PeakSeparationS < 0, p.GroupS < 0, p.ArmEndS < 0, p.TakeoffS < 0, p.WidthFloorG < 0, p.UprightG < 0:
 		return fmt.Errorf("the thresholds %+v are not usable", p)
 	}
@@ -105,7 +118,8 @@ type Incident struct {
 	Peak  int    `json:"peak"`
 	// EndedS is how long after the last jolt the arm ended, for the incident that
 	// ends an arm.
-	EndedS *float64 `json:"ended_s,omitempty"`
+	EndedS *float64      `json:"ended_s,omitempty"`
+	Rest   *RestEvidence `json:"rest,omitempty"`
 }
 
 // OffsetS is the time of an incident's first jolt. Anam's events of 12-12 sit
@@ -145,6 +159,7 @@ var ErrUnusable = errors.New("the log cannot be read for events")
 type series struct {
 	t, acc, z []float64 // seconds since the first frame, total g, z g (NaN where missing)
 	throttle  []int
+	gyro      []float64
 	vbat      []float64
 	mode      []int64
 	modeNames []string
@@ -161,6 +176,8 @@ func read(l traces.Log, p Params) (series, error) {
 	n := l.Rows
 	s := series{t: make([]float64, n), acc: make([]float64, n), z: make([]float64, n), throttle: make([]int, n)}
 	for i := range n {
+		s.throttle[i] = traces.Missing
+		s.acc[i] = math.NaN()
 		if tc.Data[i] == traces.Missing {
 			return series{}, fmt.Errorf("%w: row %d has no time", ErrUnusable, i)
 		}
@@ -188,6 +205,7 @@ func read(l traces.Log, p Params) (series, error) {
 			}
 		}
 	}
+	s.gyro = readGyro(l)
 	if c, ok := l.Column("vbat"); ok {
 		s.vbat = make([]float64, n)
 		scale := math.Pow10(c.Decimals)
@@ -254,6 +272,19 @@ func Detect(l traces.Log, p Params) (Arm, error) {
 		return arm, nil
 	}
 	arm.Incidents = classify(arm, jolts, s.t[n-1], p)
+	if !arm.Turtle && arm.Complete != nil && *arm.Complete {
+		for i := range arm.Incidents {
+			inc := &arm.Incidents[i]
+			last := jolts[len(jolts)-1].OffsetS
+			if inc.Class != Knock && inc.Class != Takeoff || inc.Jolts[len(inc.Jolts)-1].OffsetS != last {
+				continue
+			}
+			if rest := s.rest(last, p); rest != nil && arm.End != Upright {
+				gap := arm.DurationS - last
+				inc.Class, inc.EndedS, inc.Rest = Crash, &gap, rest
+			}
+		}
+	}
 	return arm, nil
 }
 

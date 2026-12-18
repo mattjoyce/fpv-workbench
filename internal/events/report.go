@@ -25,6 +25,8 @@ type Source struct {
 // Values are the numbers an event was judged by. A field that does not apply to
 // an event is left out.
 type Values struct {
+	// Rest is continuous post-impact evidence for a late disarm crash.
+	Rest *RestEvidence `json:"rest,omitempty"`
 	// Jolts is how many jolts the incident had, JoltG each one's total acceleration
 	// in g in time order, PeakG the strongest and WidthMs the width of that one at
 	// half its peak.
