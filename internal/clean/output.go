@@ -91,6 +91,10 @@ func resolvePath(path string) (string, error) {
 			}
 			return real, nil
 		}
+		// A dangling symlink must not be treated as a new output leaf.
+		if info, lerr := os.Lstat(cur); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", err
+		}
 		if !errors.Is(err, fs.ErrNotExist) || cur == filepath.Dir(cur) {
 			return "", err
 		}

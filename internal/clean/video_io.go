@@ -83,10 +83,10 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := exec.Command(ffprobe, "-v", "error",
+	cmd := exec.Command(ffprobe, "-v", "error", //nolint:gosec // The machine config selects ffprobe; the input is read only.
 		"-select_streams", "v:0",
 		"-show_entries", "stream=width,height,r_frame_rate,duration:format=duration",
-		"-of", "json", path) //nolint:gosec // The machine config selects ffprobe; the input is read only.
+		"-of", "json", path)
 	var out bytes.Buffer
 	errBuf := newLimitedBuffer(16 * 1024)
 	cmd.Stdout = &out

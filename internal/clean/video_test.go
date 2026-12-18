@@ -94,7 +94,7 @@ func TestCleanFailurePreservesOutputAndReleasesSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if err := store.WithHeavySlot(t.Context(), func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}

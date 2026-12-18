@@ -41,13 +41,22 @@ type osdMap struct {
 // identifies stationary MAX7456 OSD cells while rejecting moving backlit twigs/clouds.
 // Enforces a minimum decode quorum so broken inputs fail loudly with ffmpeg stderr.
 func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMeta, r clipRange, grid int) (*osdMap, error) {
-	if grid <= 0 {
-		grid = 64
+	grid = osdGrid(grid)
+	samples, err := sampleOSDFrames(ctx, ffmpeg, inPath, m, osdSampleTimes(m, r))
+	if err != nil {
+		return nil, err
 	}
+	valid, err := osdQuorum(samples)
+	if err != nil {
+		return nil, err
+	}
+	return assembleOSDMap(m, grid, valid), nil
+}
+
+func osdSampleTimes(m videoMeta, r clipRange) []float64 {
 	startS, endS := r.effectiveBounds(m.Duration)
 	span := endS - startS
-	// If the trimmed window is very short (< 15s) inside a longer clip, widen slightly around
-	// the clip only if needed; otherwise sample strictly within the active clipRange.
+	// Sample within the selected clip range.
 	numSamples := 28
 	if span > 0 && span < 6.0 {
 		numSamples = max(6, int(math.Round(span*4)))
@@ -70,12 +79,17 @@ func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMe
 		}
 	}
 
-	type sampleFrame struct {
-		y, cb, cr []uint8
-		clean     bool
-		err       error
-	}
-	samples := make([]sampleFrame, numSamples)
+	return times
+}
+
+type sampleFrame struct {
+	y, cb, cr []uint8
+	clean     bool
+	err       error
+}
+
+func sampleOSDFrames(ctx context.Context, ffmpeg, inPath string, m videoMeta, times []float64) ([]sampleFrame, error) {
+	samples := make([]sampleFrame, len(times))
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -108,6 +122,10 @@ func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMe
 		return nil, err
 	}
 
+	return samples, nil
+}
+
+func osdQuorum(samples []sampleFrame) ([]sampleFrame, error) {
 	var firstErr error
 	var decoded, cleanSamples []sampleFrame
 	for _, s := range samples {
@@ -125,18 +143,23 @@ func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMe
 		}
 	}
 
-	minQuorum := min(4, numSamples)
+	minQuorum := min(4, len(samples))
 	if len(decoded) < minQuorum {
 		if firstErr != nil {
-			return nil, fmt.Errorf("OSD map quorum not met (%d/%d frames decoded): %w", len(decoded), numSamples, firstErr)
+			return nil, fmt.Errorf("OSD map quorum not met (%d/%d frames decoded): %w", len(decoded), len(samples), firstErr)
 		}
-		return nil, fmt.Errorf("OSD map quorum not met (%d/%d frames decoded)", len(decoded), numSamples)
+		return nil, fmt.Errorf("OSD map quorum not met (%d/%d frames decoded)", len(decoded), len(samples))
 	}
 	valid := cleanSamples
 	if len(valid) < minQuorum {
 		valid = decoded
 	}
 
+	return valid, nil
+}
+
+//nolint:funlen // Keep the prototype pixel-consensus and stationary-cell seed loops together for this import.
+func assembleOSDMap(m videoMeta, grid int, valid []sampleFrame) *osdMap {
 	W, H := m.W, m.H
 	geom := newGridGeometry(m, grid)
 	whiteHits := make([]uint16, m.N)
@@ -184,7 +207,7 @@ func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMe
 	S := len(valid)
 	minCellHits := max(min(5, S), S/4)
 	staticPixThresh := uint16((S*65 + 99) / 100) //nolint:gosec // S is at most 28 sampled frames.
-	rimPixThresh := uint16((S*55 + 99) / 100)    // >= 55% of samples
+	rimPixThresh := uint16((S*55 + 99) / 100)    //nolint:gosec // S is at most 28 sampled frames.
 
 	om := &osdMap{
 		Grid:      grid,
@@ -248,7 +271,7 @@ func buildStationaryOSDMap(ctx context.Context, ffmpeg, inPath string, m videoMe
 			}
 		}
 	}
-	return om, nil
+	return om
 }
 
 // classifyOSDPixels marks dst[i] = 1 (white glyph core) or 2 (dark border).

@@ -16,7 +16,7 @@ type ControlPoint struct {
 }
 
 // Spec is a declarative, serializable colour-grade recipe shared identically
-// by full-clip export, contact-sheet rendering, and the live WebGL studio.
+// by cleaning and grading operations.
 // Contract: applies to scene luma/chroma ONLY; OSD glyphs are composited after grading.
 // Operates on full-range 8-bit Y [0,255] and centered Cb/Cr around 128.
 type Spec struct {
@@ -142,7 +142,7 @@ func Lookup(spec string) (Spec, error) {
 		return g, nil
 	}
 	if strings.HasPrefix(s, "@") {
-		raw, err := os.ReadFile(s[1:]) //nolint:gosec // The caller explicitly selects a grade recipe file.
+		raw, err := os.ReadFile(s[1:])
 		if err != nil {
 			return Spec{}, fmt.Errorf("read grade file %s: %w", s[1:], err)
 		}

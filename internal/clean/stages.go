@@ -96,7 +96,10 @@ func readFrame(r io.Reader, m videoMeta, idx int) (*frame, error) {
 			if plane == 0 && errors.Is(err, io.EOF) {
 				return nil, io.EOF
 			}
-			return nil, fmt.Errorf("decode frame %d plane %d: %w", idx, plane, errors.Join(io.ErrUnexpectedEOF, err))
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, fmt.Errorf("decode frame %d plane %d: %w", idx, plane, err)
 		}
 	}
 	return f, nil

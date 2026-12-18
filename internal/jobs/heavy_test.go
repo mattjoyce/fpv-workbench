@@ -13,7 +13,7 @@ func TestUncachedHeavySlotSharesJobLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	wanted := errors.New("operation failed")
 	err = store.WithHeavySlot(t.Context(), func(ctx context.Context) error {
 		if _, err := store.slot(); !errors.Is(err, ErrBusy) {

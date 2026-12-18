@@ -140,19 +140,11 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 	if err != nil {
 		return gyroSpan{}, fmt.Errorf("read header %s: %w", path, err)
 	}
-	col := func(name string) int {
-		for i, h := range hdr {
-			if strings.TrimSpace(h) == name {
-				return i
-			}
-		}
-		return -1
+	cols, err := gyroColumns(hdr)
+	if err != nil {
+		return gyroSpan{}, fmt.Errorf("%s: %w", path, err)
 	}
-	iT := col("time (us)")
-	iX, iY, iZ := col("gyroADC[0]"), col("gyroADC[1]"), col("gyroADC[2]")
-	if iT < 0 || iX < 0 || iY < 0 || iZ < 0 {
-		return gyroSpan{}, fmt.Errorf("missing time/gyroADC columns in %s", path)
-	}
+	iT, iX, iY, iZ := cols[0], cols[1], cols[2], cols[3]
 	var samples []gyroSample
 	var t0 float64
 	first := true
@@ -342,8 +334,6 @@ func med4i(a, b, c, d uint8) int {
 // --- Stage A1: frame Analysis + OSD Mask + NTSC Subcarrier Notch (runs once per frame) ---
 
 func analyzeAndNotch(f *frame, m videoMeta, osdMap *osdMap) error {
-	W, H := m.W, m.H
-
 	st, err := picture.Measure(picture.Frame{Width: m.W, Height: m.H, Y: f.Y, Cb: f.Cb, Cr: f.Cr}, nil)
 	if err != nil {
 		return err
@@ -358,9 +348,13 @@ func analyzeAndNotch(f *frame, m videoMeta, osdMap *osdMap) error {
 	} else {
 		detectFallbackStripOSD(f, m)
 	}
-	osd := f.OSD
-	yPlane := f.Y
+	notchLuma(f, m)
+	return nil
+}
 
+func notchLuma(f *frame, m videoMeta) {
+	W, H := m.W, m.H
+	yPlane, osd := f.Y, f.OSD
 	// Adaptive horizontal subcarrier notch
 	ny := f.NotchedY
 	copy(ny, yPlane)
@@ -411,7 +405,6 @@ func analyzeAndNotch(f *frame, m videoMeta, osdMap *osdMap) error {
 			}
 		}
 	}
-	return nil
 }
 
 // --- Per-Worker Private scratch (Armstrong: zero shared mutable state) ---
@@ -515,6 +508,7 @@ func healRainbow5C(m videoMeta, f0, f1, cur, f3, f4 *frame, outCb, outCr []uint8
 
 // --- Stage C: Row-Major float32 Guided Filters + Fused Unsharp ---
 
+//nolint:funlen // Preserve the profiled row-major sliding sums and their float32 accumulation order.
 func boxMeanRowMajor(src, dst, tmp, colSum []float32, w, h, r int) {
 	if r <= 0 || w <= 2*r || h <= 2*r {
 		copy(dst[:w*h], src[:w*h])
@@ -691,6 +685,8 @@ type frameWindow struct {
 
 // accumulateLumaRow warps ONE neighbor plane across one full row using 16px span-interpolated homography
 // and inlined bilinear sampling (single sequential neighbor stream -> high L1 hit rate, zero function call overhead).
+//
+//nolint:funlen // Keep the profiled span interpolation and bilinear luma loop in one numerical kernel.
 func accumulateLumaRow(
 	curRow []uint8,
 	nbPlane []uint8,
@@ -780,6 +776,7 @@ func accumulateLumaRow(
 	}
 }
 
+//nolint:funlen // Keep the profiled span interpolation and paired chroma loop in one numerical kernel.
 func accumulateChromaRow(
 	nbCb, nbCr []uint8,
 	sumCb, sumCr, sumWC []float32,
@@ -850,6 +847,7 @@ func accumulateChromaRow(
 	}
 }
 
+//nolint:funlen // Preserve the prototype motion-compensation stages and neighbor-outer float32 loop order for this import.
 func processFrame(
 	sc *scratch,
 	win frameWindow,
@@ -1056,3 +1054,20 @@ func processFrame(
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+func gyroColumns(hdr []string) ([4]int, error) {
+	col := func(name string) int {
+		for i, h := range hdr {
+			if strings.TrimSpace(h) == name {
+				return i
+			}
+		}
+		return -1
+	}
+	iT := col("time (us)")
+	iX, iY, iZ := col("gyroADC[0]"), col("gyroADC[1]"), col("gyroADC[2]")
+	if iT < 0 || iX < 0 || iY < 0 || iZ < 0 {
+		return [4]int{}, fmt.Errorf("missing time/gyroADC columns")
+	}
+	return [4]int{iT, iX, iY, iZ}, nil
+}

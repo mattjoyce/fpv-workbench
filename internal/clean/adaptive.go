@@ -76,8 +76,7 @@ func newGridGeometry(m videoMeta, g int) gridGeometry {
 
 // --- Pure Per-Cell RF Noise & Chroma Anomaly Scoring ---
 
-// cellMetrics holds raw physical per-cell measurements (before threshold mapping),
-// allowing both Go blending and the Option-B live WebGL studio to evaluate any [LumaLo, LumaHi].
+// cellMetrics holds masked per-cell measurements before cleaner threshold mapping.
 type cellMetrics struct {
 	Grid       int
 	CellExc    []float32 // horizontal excess HF per cell (non-OSD pixels)
@@ -86,6 +85,7 @@ type cellMetrics struct {
 	CleanSat   []float32 // mean clean chroma deviation per cell
 }
 
+//nolint:funlen // Keep the prototype cell stencil and chroma sampling loops together, preserving float32 evaluation order.
 func measureCellMetrics(cur *frame, cleanCb, cleanCr []uint8, m videoMeta, geom gridGeometry) cellMetrics {
 	G := geom.G
 	cm := cellMetrics{
