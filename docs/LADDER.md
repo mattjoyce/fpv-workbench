@@ -36,6 +36,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 4.3 | `4.3-harden-records` | Records proposal and submitter hardened after the 4.2 audit |
 | 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
+| 5.3 | `5.3-stick-overlay` | Two Mode 2 stick gimbals over the video, from the blackbox, with a toggle |
 | 6 | `6-quality-indices` | Per-second quality lanes |
 | 6.5a | `6.5a-cleaner-in` | The cleaner and grader under `internal/clean` and `internal/grade`, with `workbench clean` |
 | 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |

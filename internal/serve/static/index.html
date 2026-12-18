@@ -22,12 +22,14 @@
 <div id="help" hidden>
   <b>Keys.</b> Space play or pause. Left and right 2 s, with Shift 10 s. Comma and full stop one frame.
   [ and ] previous and next event. Click or drag either row of the bottom timeline to scrub (top: whole session, bottom: the clip on screen); Shift-drag selects a span. I and O set the span's start and end, Esc clears it, C copies the span (or the moment) with its video and blackbox times and a link. Click any chart to jump. F switches the charts' time axis to focus on now. Drag on a chart to zoom, double-click to reset.
+  G shows or hides the stick gimbals over the video (Mode 2: throttle and yaw on the left, pitch and roll on the right).
   Each event's link icon copies a link that opens at that moment.
 </div>
 <main>
   <section class="stage">
     <div class="video-wrap">
       <video id="video" playsinline preload="auto"></video>
+      <canvas id="sticks-cv" class="sticks-cv" aria-hidden="true"></canvas>
       <div id="novideo" class="novideo" hidden>No video at this moment</div>
       <div id="loading" class="novideo" hidden>Preparing clip (first open remuxes it once)</div>
     </div>
@@ -40,6 +42,7 @@
       <label class="small">speed
         <select id="rate"><option>0.25</option><option>0.5</option><option>0.75</option><option selected>1</option><option>2</option></select>
       </label>
+      <label class="small" title="Show the stick gimbals over the video (G)"><input type="checkbox" id="sticks" checked> Sticks</label>
       <span id="clipinfo" class="muted small"></span>
     </div>
     <div class="transport">
