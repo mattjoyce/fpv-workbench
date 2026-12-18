@@ -21,9 +21,9 @@ func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css":    "a4d83a00ffa9b5227ce060dbdc4ea927acaafce811b89348f6f02b766e6eefcd",
-		"app.js":     "ccdd6a3f11537d17c85dfbd05ad97528bcfbea39d6870711ca6c021ff6a863f6",
+		"app.js":     "6f0a682cc91e2ef24c5c8d23b2f6223ff57a6d799b0306b7b528a97283c8e5b6",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"index.html": "880dc89582cfb9013af7cc35818fb4b593f52468278dadf5c81cb33d264e8328"} {
+		"index.html": "4cc368ef2edb9ef5b03f8acf75751f884e5dccb07a16dec76f09cf49f2f73d32"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

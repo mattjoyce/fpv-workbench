@@ -351,8 +351,14 @@ function stickPositions(s) {
 }
 function sticksNow() {
   const b = tele.flat?.bb;
-  if (!b) return null;
-  return stickPositions({ roll: at(b.roll, b.t, T), pitch: at(b.pitch, b.t, T), yaw: at(b.yaw, b.t, T), thr: at(b.thr, b.t, T) });
+  if (!b?.t?.length) return null;
+  // Only the 40 ms bin holding T counts, so a gap between arms (or outside the
+  // log) draws the gimbals dimmed rather than the next arm's first sticks, and
+  // the sticks do not lead the picture by a bin.
+  let i = lowerBound(b.t, T);
+  if (i === b.t.length || b.t[i] > T) i -= 1;
+  if (i < 0 || T - b.t[i] >= 0.04) return null;
+  return stickPositions({ roll: b.roll[i], pitch: b.pitch[i], yaw: b.yaw[i], thr: b.thr[i] });
 }
 
 let STICKS_ON = true;
@@ -768,7 +774,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "o") $("mark-out").click();
   else if (k === "Escape") setSpan(null);
   else if (k === "c") (SPAN ? $("copy-span") : $("copy-now")).click();
-  else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) $("sticks").click();
+  else if ((k === "g" || k === "G") && !e.metaKey && !e.ctrlKey && !e.altKey) $("sticks").click();
   else if (k === "f") { const s = $("axis"); s.value = s.value === "focus" ? "linear" : "focus"; s.onchange({ target: s }); }
 });
 window.addEventListener("hashchange", () => {
