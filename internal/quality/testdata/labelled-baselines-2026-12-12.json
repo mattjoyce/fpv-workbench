@@ -1,6 +1,9 @@
 {
-  "picture_version": "3",
+  "picture_version": "5",
   "params": {
+    "row_shift_min": 1,
+    "row_shift_mad_multiplier": 6,
+    "row_shift_min_frames": 1,
     "colour_ratio": 0.1,
     "mad_multiplier": 6,
     "tearing_mad_multiplier": 3,
@@ -50,6 +53,10 @@
         "chroma_burst": {
           "median": 0,
           "mad": 0
+        },
+        "row_shift": {
+          "median": 0,
+          "mad": 0
         }
       },
       "source_sha256": "3df589fca0f71b841407abc64534a344ded3148205ffb790827801b4972bebdd"
@@ -81,6 +88,10 @@
           "mad": 0.24406400000000006
         },
         "chroma_burst": {
+          "median": 0,
+          "mad": 0
+        },
+        "row_shift": {
           "median": 0,
           "mad": 0
         }
@@ -116,6 +127,10 @@
         "chroma_burst": {
           "median": 0,
           "mad": 0
+        },
+        "row_shift": {
+          "median": 0,
+          "mad": 0
         }
       },
       "source_sha256": "5f3a7c09752e29da18748a6b0a3e96556a3ec356391fff65266c539af9fade03"
@@ -147,6 +162,10 @@
           "mad": 0.41279749999999993
         },
         "chroma_burst": {
+          "median": 0,
+          "mad": 0
+        },
+        "row_shift": {
           "median": 0,
           "mad": 0
         }
@@ -182,6 +201,10 @@
         "chroma_burst": {
           "median": 0,
           "mad": 0
+        },
+        "row_shift": {
+          "median": 0,
+          "mad": 0
         }
       },
       "source_sha256": "d384667fe229e57f859da8d168e0e7144b7d2c5ee2022053a57758c73a3b7c8d"
@@ -213,6 +236,10 @@
           "mad": 0.4038060000000001
         },
         "chroma_burst": {
+          "median": 0,
+          "mad": 0
+        },
+        "row_shift": {
           "median": 0,
           "mad": 0
         }
