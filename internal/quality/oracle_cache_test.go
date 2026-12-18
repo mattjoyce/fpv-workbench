@@ -3,6 +3,7 @@
 package quality
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -86,6 +88,7 @@ func TestReplayCache(t *testing.T) {
 		}
 		clips = append(clips, c)
 	}
+	slices.SortFunc(clips, func(a, b Clip) int { return cmp.Compare(a.ID, b.ID) })
 	if *oracleFrames != "" {
 		writeOracleJSON(t, *oracleFrames, clips)
 	}

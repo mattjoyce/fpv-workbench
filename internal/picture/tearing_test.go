@@ -146,3 +146,30 @@ func TestRowShiftRequiresTemporalFit(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestRowMatchShiftAndTies(t *testing.T) {
+	t.Parallel()
+	above, row := make([]byte, 128), make([]byte, 128)
+	for x := range above {
+		above[x] = byte(x)
+		row[x] = byte(x + 3)
+	}
+	m := matchRows(above, row, 0, 128, false)
+	// Forty-eight samples each differ by three codes until a +3 shift gives
+	// exact agreement. A periodic half-cycle has equal +/-4 fits and takes -4.
+	if m.shift != 3 || m.zero != 144 || m.best != 0 {
+		t.Fatal(m)
+	}
+	for x := range above {
+		above[x] = byte((x / 4) % 2 * 80)
+		row[x] = byte(((x + 4) / 4) % 2 * 80)
+	}
+	m = matchRows(above, row, 0, 128, false)
+	if m.shift != -4 || m.best != 0 {
+		t.Fatal(m)
+	}
+	m = matchRows(above, above, 0, 128, false)
+	if m.shift != 0 || m.best != 0 {
+		t.Fatal(m)
+	}
+}
