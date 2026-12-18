@@ -35,6 +35,12 @@ go run ./cmd/workbench doctor
 go run ./cmd/workbench status 2026-12-12-peace-park --json
 ```
 
+Rung 6.5a adds `clean`, which cleans and grades one clip to an MP4 path you give. The output must be outside the configured data root, so a clip is never written beside the evidence, and `clean` refuses any destination that resolves under it. It runs in the machine's heavy slot, one clip at a time, with the configured `ffmpeg` and `ffprobe`. The report is one JSON document on stdout. Preview, studio and cached jobs come in 6.5b.
+
+```bash
+go run ./cmd/workbench clean -in clip.mov -out ~/cleaned/clip.mp4 --grade none
+```
+
 Rung 3.3 adds `propose`. It writes the session's measured facts, the blackbox, radio log and recording facts and the placements of the blackbox logs, as a facts file in the envelope `anam_submit.py` takes, and reports what each line would do to Anam: new, supersede (with the fields that change) or unchanged, predicted from Anam's own hash rule. It needs Anam, validates every payload against the live definition, and posts nothing. While the questions of the review of rung 3.3 are open, write to a scratch folder with `--out`.
 
 ```bash
