@@ -15,7 +15,7 @@ import (
 )
 
 // statusCommand says, per evidence file of one session, what is extracted,
-// aligned, proposed and on Anam, as text or as the workbench.status/1 document.
+// aligned and on Anam, plus proposal files, as text or workbench.status/2.
 func statusCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("workbench status", flag.ContinueOnError)
 	fs.SetOutput(stderr)

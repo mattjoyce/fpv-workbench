@@ -265,6 +265,10 @@ func (b *recBuild) readRecord(ctx context.Context) error {
 		return fmt.Errorf("%w: reading the facts Anam holds: %w", ErrNotAnswering, err)
 	}
 	b.facets, b.rr.W = got, got.W
+	b.live, err = liveIndex(got.Entries, SourceRecords)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
 	for _, e := range got.Entries {
 		var p struct {
 			ID string `json:"id"`
@@ -272,7 +276,6 @@ func (b *recBuild) readRecord(ctx context.Context) error {
 		if json.Unmarshal(e.Payload, &p) != nil || p.ID == "" {
 			continue
 		}
-		b.live[e.Type+"\x00"+p.ID] = e
 		if e.Type != TypeFlight && e.Type != TypeEvent {
 			b.known[p.ID] = true
 		}

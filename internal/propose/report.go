@@ -216,26 +216,15 @@ func (b *build) validate() error {
 // which is Anam's own rule (review 3.3 Q1, B2), so the prediction needs no Anam
 // code and no submission.
 func (b *build) diff(ctx context.Context) error {
-	var err error
 	b.rep.Anam = &AnamInfo{W: b.facets.W}
 	for _, l := range b.lines {
-		f := FactReport{Type: l.typ, ID: l.id, Hash: l.hash, Outcome: OutcomeNew, Kept: b.kept[l.id]}
-		c := b.rep.Summary[l.typ]
-		if e, ok := b.live[l.typ+"\x00"+l.id]; ok {
-			f.Held = e.ContentHash
-			if e.ContentHash == l.hash {
-				f.Outcome = OutcomeUnchanged
-				c.Unchanged++
-			} else {
-				f.Outcome = OutcomeSupersede
-				c.Supersede++
-				if f.Changes, err = diffPayloads(e.Payload, l.payload); err != nil {
-					return err
-				}
-			}
-		} else {
-			c.New++
+		f, predictErr := predict(l, b.live)
+		if predictErr != nil {
+			return predictErr
 		}
+		f.Kept = b.kept[l.id]
+		c := b.rep.Summary[l.typ]
+		c.add(f.Outcome)
 		b.rep.Summary[l.typ] = c
 		b.rep.Facts = append(b.rep.Facts, f)
 	}

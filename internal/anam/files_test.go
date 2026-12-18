@@ -20,6 +20,8 @@ func TestHoldings(t *testing.T) {
 		`{"id":"rec:v","path":"flights/2026-01-02-test/evidence/video/VID00002.mov","sha256":"`+upper+`"}`)
 	f.add(typeRadio, "x4", "2020-01-01T00:00:00.000000000Z", "admitted",
 		`{"id":"txlog:far","at":"2020-01-01T11:00:00+11:00","file":{"path":"flights/far/RadioLogs/a.csv","sha256":"`+upper+`"}}`)
+	f.add("media.video-quality", "q1", "2026-01-01T23:05:00.000000000Z", "admitted", `{"id":"vq:test"}`)
+	f.add(typeFlight, "flight1", "2026-01-01T23:05:00.000000000Z", "admitted", `{"id":"flight:test"}`)
 	f.bump = true // a write lands after every read; the holdings stay at the first W
 	h, err := NewReader(f.client()).Holdings(t.Context(), sid)
 	if err != nil {
@@ -27,6 +29,12 @@ func TestHoldings(t *testing.T) {
 	}
 	if h.W != 100 || !h.Session {
 		t.Fatalf("W %d, session %v", h.W, h.Session)
+	}
+	for _, typ := range []string{"media.video-quality", typeFlight} {
+		i := slices.IndexFunc(h.Entries, func(e Entry) bool { return e.Type == typ })
+		if i < 0 || h.Entries[i].ContentHash == "" || h.Entries[i].Source == "" {
+			t.Fatalf("proposal identity missing from holdings for %s", typ)
+		}
 	}
 	got := map[string]FileFact{}
 	for _, ff := range h.Files {
@@ -55,7 +63,7 @@ func TestHoldings(t *testing.T) {
 	for _, q := range f.requests() {
 		types = append(types, q.Get("type"))
 	}
-	if !slices.Equal(types, []string{typeSession, typeBlackbox, typeRadio, typeRecord}) {
+	if !slices.Equal(types, []string{typeSession, typeBlackbox, typeRadio, typeRecord, "analysis.placement", "media.video-quality", typeFlight, typeEvent}) {
 		t.Fatal(types)
 	}
 

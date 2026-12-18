@@ -156,6 +156,9 @@ type invented struct {
 
 	mu      sync.Mutex
 	entries map[string][]map[string]any
+	history map[uint64]map[string][]map[string]any
+	head    uint64
+	changes []anam.Change
 	refuse  bool
 	echo    bool // every /v1 call is a 503 whose body echoes the Authorization header
 }
@@ -175,7 +178,7 @@ func (a *invented) add(typ, status string, payload map[string]any) {
 	defer a.mu.Unlock()
 	raw, _ := json.Marshal(payload)
 	a.entries[typ] = append(a.entries[typ], map[string]any{
-		"facet_id": fmt.Sprintf("facet-%d", len(a.entries[typ])), "type": typ, "status": status, "payload": json.RawMessage(raw),
+		"facet_id": fmt.Sprintf("%s-facet-%d", typ, len(a.entries[typ])), "content_hash": "sha256:" + sum(string(raw)), "type": typ, "status": status, "payload": json.RawMessage(raw),
 	})
 }
 
@@ -198,15 +201,33 @@ func (a *invented) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 		return
 	}
+	head := a.head
+	if head == 0 {
+		head = 7
+	}
 	switch r.URL.Path {
+	case "/v1/changes":
+		changes := a.changes
+		if changes == nil {
+			changes = []anam.Change{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"w": head, "index_seq": head, "changes": changes})
 	case "/v1/status":
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v0-test", "subject": "matt-fpv", "w": 7})
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "v0-test", "subject": "matt-fpv", "w": head})
 	case "/v1/timeline":
-		entries := a.entries[r.URL.Query().Get("type")]
+		snapshot := a.entries
+		at := head
+		if q := r.URL.Query().Get("w"); q != "" {
+			at, _ = strconv.ParseUint(q, 10, 64)
+			if historical, ok := a.history[at]; ok {
+				snapshot = historical
+			}
+		}
+		entries := snapshot[r.URL.Query().Get("type")]
 		if entries == nil {
 			entries = []map[string]any{}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"w": 7, "entries": entries})
+		_ = json.NewEncoder(w).Encode(map[string]any{"w": at, "entries": entries})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -239,25 +260,25 @@ func TestStatusAfterExtract(t *testing.T) {
 	if r.Anam.State != "answering" || r.Anam.W == nil || *r.Anam.W != 7 || r.Anam.Session == nil || !*r.Anam.Session {
 		t.Fatalf("%+v", r.Anam)
 	}
-	type row struct{ extracted, aligned, proposed, anam string }
+	type row struct{ extracted, aligned, anam string }
 	want := map[string]row{
-		"blackbox/btfl_001.bbl":                 {Yes, Unknown, Unknown, Yes},
-		"blackbox/btfl_002.bbl":                 {Yes, Unknown, Unknown, No},
-		"blackbox/btfl_003.bbl":                 {Yes, Unknown, Unknown, No},
-		"blackbox/btfl_004.bbl":                 {No, Unknown, Unknown, No},
-		"RadioLogs/Model-2026-01-02-100000.csv": {Yes, NotApplicable, Unknown, Yes},
-		"RadioLogs/broken.csv":                  {Failed, NotApplicable, Unknown, No},
-		"video/VID00002.mov":                    {NotApplicable, NotApplicable, Unknown, Yes},
-		"video/VID00003.mov":                    {NotApplicable, NotApplicable, Unknown, Yes},
-		"photos/IMG_0001.jpg":                   {NotApplicable, NotApplicable, NotApplicable, NotApplicable},
-		"weather.csv":                           {NotApplicable, NotApplicable, NotApplicable, NotApplicable},
+		"blackbox/btfl_001.bbl":                 {Yes, Unknown, Yes},
+		"blackbox/btfl_002.bbl":                 {Yes, Unknown, No},
+		"blackbox/btfl_003.bbl":                 {Yes, Unknown, No},
+		"blackbox/btfl_004.bbl":                 {No, Unknown, No},
+		"RadioLogs/Model-2026-01-02-100000.csv": {Yes, NotApplicable, Yes},
+		"RadioLogs/broken.csv":                  {Failed, NotApplicable, No},
+		"video/VID00002.mov":                    {NotApplicable, NotApplicable, Yes},
+		"video/VID00003.mov":                    {NotApplicable, NotApplicable, Yes},
+		"photos/IMG_0001.jpg":                   {NotApplicable, NotApplicable, NotApplicable},
+		"weather.csv":                           {NotApplicable, NotApplicable, NotApplicable},
 	}
 	if len(r.Files) != len(want) {
 		t.Fatalf("%d files: %+v", len(r.Files), r.Files)
 	}
 	for rel, wr := range want {
 		f := file(t, r, rel)
-		if got := (row{f.Extracted.State, f.Aligned.State, f.Proposed.State, f.Anam.State}); got != wr {
+		if got := (row{f.Extracted.State, f.Aligned.State, f.Anam.State}); got != wr {
 			t.Errorf("%s: got %+v, want %+v", rel, got, wr)
 		}
 	}
@@ -294,7 +315,7 @@ func TestStatusAfterExtract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"schema":"workbench.status/1"`, `"anam_session":"` + sid + `"`, `"on_anam":{"state":"yes"}`, `"session_on_anam":true`, `"digest_declared":false`} {
+	for _, field := range []string{`"schema":"workbench.status/2"`, `"anam_session":"` + sid + `"`, `"on_anam":{"state":"yes"}`, `"session_on_anam":true`, `"digest_declared":false`} {
 		if !bytes.Contains(raw, []byte(field)) {
 			t.Errorf("no %s in %s", field, raw)
 		}

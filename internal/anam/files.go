@@ -22,6 +22,8 @@ type Holdings struct {
 	// radio logs and recordings, of any session. A file's bytes are its
 	// identity, so a caller matches by sha256 and needs no session link.
 	Files []FileFact
+	// Entries keeps proposal identities and hashes at the same W as Files.
+	Entries []Entry
 }
 
 // filePayload is the part of a file fact the match reads. A blackbox or radio
@@ -37,7 +39,7 @@ type filePayload struct {
 }
 
 // Holdings reads, at one watermark, whether Anam holds the session and every
-// live fact that names an evidence file. Each read follows every page, so a
+// live evidence and proposal fact. Each read follows every page, so a
 // list is whole or the call fails.
 func (r *Reader) Holdings(ctx context.Context, sessionID string) (Holdings, error) {
 	rd := &read{c: r.c}
@@ -52,12 +54,16 @@ func (r *Reader) Holdings(ctx context.Context, sessionID string) (Holdings, erro
 			break
 		}
 	}
-	for _, typ := range []string{typeBlackbox, typeRadio, typeRecord} {
+	for _, typ := range []string{typeBlackbox, typeRadio, typeRecord, "analysis.placement", "media.video-quality", typeFlight, typeEvent} {
 		facts, err := live[filePayload](ctx, rd, typ, window{})
 		if err != nil {
 			return Holdings{}, err
 		}
 		for _, it := range facts {
+			h.Entries = append(h.Entries, it.e)
+			if typ != typeBlackbox && typ != typeRadio && typ != typeRecord {
+				continue
+			}
 			f := FileFact{Type: typ, ID: it.p.ID, Path: it.p.Path, SHA256: it.p.SHA256}
 			if it.p.File != nil {
 				f.Path, f.SHA256 = it.p.File.Path, it.p.File.SHA256
