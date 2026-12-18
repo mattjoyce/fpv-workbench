@@ -7,7 +7,7 @@ import (
 )
 
 // Version changes whenever the measured values or their trace encoding change.
-const Version = "3"
+const Version = "4"
 
 // Frame contains tightly packed full-size planes. Chroma dimensions round up.
 // Measure borrows the slices and never modifies them.
@@ -32,6 +32,7 @@ type Stats struct {
 	BandRowJit   float64  `json:"band_rowjit"`
 	BandChromaHF float64  `json:"band_chroma_hf"`
 	ChromaBurst  *float64 `json:"chroma_burst"`
+	RowShift     *float64 `json:"row_shift"`
 }
 
 // Measure measures one frame. A nil previous plane means frame zero; otherwise

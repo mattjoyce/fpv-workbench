@@ -13,6 +13,9 @@ const ReportSchema = "workbench.quality/1"
 // Params contains every signature, state and baseline-selection threshold. These are
 // measured defaults on the 12-12 training clips, not calibrated probabilities.
 type Params struct {
+	RowShiftMin           float64 `json:"row_shift_min"`
+	RowShiftMADMultiplier float64 `json:"row_shift_mad_multiplier"`
+	RowShiftMinFrames     int     `json:"row_shift_min_frames"`
 	ColourRatio           float64 `json:"colour_ratio"`
 	MADMultiplier         float64 `json:"mad_multiplier"`
 	TearingMADMultiplier  float64 `json:"tearing_mad_multiplier"`
@@ -36,6 +39,7 @@ type Params struct {
 // DefaultParams returns a fresh value so callers cannot mutate shared defaults.
 func DefaultParams() Params {
 	return Params{
+		RowShiftMin: 1, RowShiftMADMultiplier: 6, RowShiftMinFrames: 1,
 		ColourRatio: 0.1, MADMultiplier: 6, TearingMADMultiplier: 3,
 		ChromaMADMultiplier: 3, RegionalMatchMax: 0.3, RegionalMADMultiplier: 6, RegionalRadiusSeconds: 1, MatchMax: 0.1, FrozenMax: 0.1,
 		BlackMax: 16, NoPictureSDMax: 5, FallbackFailShare: 0.5,
@@ -52,6 +56,7 @@ type Frame struct {
 	DiffPrev, Match                                    *float64
 	BandRowJit, BandChromaHF                           float64
 	ChromaBurst                                        *float64
+	RowShift                                           *float64
 }
 
 // Clip is the entire input to the index. There is deliberately no radio input.
@@ -77,6 +82,7 @@ type Baseline struct {
 	BandRowJit   Spread `json:"band_rowjit"`
 	BandChromaHF Spread `json:"band_chroma_hf"`
 	ChromaBurst  Spread `json:"chroma_burst"`
+	RowShift     Spread `json:"row_shift"`
 }
 
 // Second divides damage counts by picture frames. Black and NoPicture use all
@@ -84,6 +90,8 @@ type Baseline struct {
 // Snow is null without such matches. RegionalMeasuredFrames requires both
 // incoming match and chroma burst. Missing inputs make damage a lower bound.
 type Second struct {
+	RowShiftMeasuredFrames int      `json:"row_shift_measured_frames"`
+	RowShift               float64  `json:"row_shift"`
 	Frames                 int      `json:"frames"`
 	PictureFrames          int      `json:"picture_frames"`
 	MatchedFrames          int      `json:"matched_frames"`
@@ -195,10 +203,10 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 }
 
 func validateParams(p Params) error {
-	if p.BreakupMinFrames < 1 || p.RegionalMinFrames < 1 {
+	if p.BreakupMinFrames < 1 || p.RegionalMinFrames < 1 || p.RowShiftMinFrames < 1 {
 		return errors.New("breakup and regional minimum frames must be positive")
 	}
-	for _, v := range []float64{p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
+	for _, v := range []float64{p.RowShiftMin, p.RowShiftMADMultiplier, p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return errors.New("quality params must be finite and nonnegative")
 		}
@@ -219,7 +227,7 @@ func validateClip(c Clip) error {
 	}
 	for _, f := range c.Frames {
 		values := []float64{f.Sat, f.RowJit, f.HFExc, f.LumaMean, f.LumaSD, f.HF, f.ChromaHF, f.BandRowJit, f.BandChromaHF}
-		for _, v := range []*float64{f.DiffPrev, f.Match, f.ChromaBurst} {
+		for _, v := range []*float64{f.DiffPrev, f.Match, f.ChromaBurst, f.RowShift} {
 			if v != nil {
 				values = append(values, *v)
 			}
@@ -239,7 +247,7 @@ func noPicture(f Frame, p Params) bool {
 }
 
 func baseline(frames []Frame, p Params) *Baseline {
-	var sat, row, hf, chroma, bandRow, bandChroma, bursts []float64
+	var sat, row, hf, chroma, bandRow, bandChroma, bursts, shifts []float64
 	for _, f := range frames {
 		if !noPicture(f, p) {
 			sat = append(sat, f.Sat)
@@ -248,6 +256,9 @@ func baseline(frames []Frame, p Params) *Baseline {
 			chroma = append(chroma, f.ChromaHF)
 			bandRow = append(bandRow, f.BandRowJit)
 			bandChroma = append(bandChroma, f.BandChromaHF)
+			if f.RowShift != nil {
+				shifts = append(shifts, *f.RowShift)
+			}
 			if f.ChromaBurst != nil {
 				bursts = append(bursts, *f.ChromaBurst)
 			}
@@ -262,7 +273,11 @@ func baseline(frames []Frame, p Params) *Baseline {
 	if len(bursts) > 0 {
 		burst = spread(bursts)
 	}
-	return &Baseline{spread(sat), spread(row), spread(hf), spread(chroma), spread(bandRow), spread(bandChroma), burst}
+	shift := Spread{}
+	if len(shifts) > 0 {
+		shift = spread(shifts)
+	}
+	return &Baseline{spread(sat), spread(row), spread(hf), spread(chroma), spread(bandRow), spread(bandChroma), burst, shift}
 }
 
 func spread(v []float64) Spread {
@@ -281,7 +296,7 @@ func middle(v []float64) float64 {
 	return v[n/2]
 }
 
-type signature struct{ colourLoss, colourNoise, tearing, snow, frozen, black, regional bool }
+type signature struct{ colourLoss, colourNoise, tearing, snow, frozen, black, regional, rowShift bool }
 
 func (s signature) any() bool {
 	return s.colourLoss || s.colourNoise || s.tearing || s.snow || s.frozen
@@ -308,7 +323,8 @@ func signatures(f Frame, b *Baseline, p Params) signature {
 		bandRow := f.BandRowJit > b.BandRowJit.Median+float64(p.RegionalMADMultiplier*b.BandRowJit.MAD)
 		bandHF := f.BandChromaHF > b.BandChromaHF.Median+float64(p.RegionalMADMultiplier*b.BandChromaHF.MAD)
 		burst := f.Match != nil && *f.Match < p.RegionalMatchMax && f.ChromaBurst != nil && *f.ChromaBurst > max(0, b.ChromaBurst.Median+float64(p.RegionalMADMultiplier*b.ChromaBurst.MAD))
-		s.tearing = s.tearing || bandRow && burst
+		s.rowShift = f.RowShift != nil && *f.RowShift > max(p.RowShiftMin, b.RowShift.Median+float64(p.RowShiftMADMultiplier*b.RowShift.MAD))
+		s.tearing = s.tearing || bandRow && burst || s.rowShift
 		s.colourNoise = s.colourNoise || bandHF && burst
 		s.regional = burst && (bandRow || bandHF)
 		s.snow = excess && lowMatch
@@ -328,6 +344,9 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		sig := signatures(f, frameBaseline(c, i, b, p), p)
 		if sig.any() {
 			s.Breakup++
+		}
+		if sig.rowShift {
+			s.RowShift++
 		}
 		if sig.regional {
 			s.Regional++
@@ -349,6 +368,9 @@ func binBreakup(c Clip, b *Baseline, p Params) []Second {
 		}
 		if !noPicture(f, p) {
 			s.PictureFrames++
+			if f.RowShift != nil {
+				s.RowShiftMeasuredFrames++
+			}
 		}
 		if f.Match != nil && !noPicture(f, p) {
 			s.MatchedFrames++
@@ -377,13 +399,14 @@ func finishSeconds(out []Second, p Params) {
 		if s.Frames == 0 {
 			continue
 		}
-		flagged, regional := int(s.Breakup), int(s.Regional)
+		flagged, regional, shift := int(s.Breakup), int(s.Regional), int(s.RowShift)
 		s.Black /= float64(s.Frames)
 		s.NoPicture /= float64(s.Frames)
 		if s.PictureFrames > 0 {
 			n := float64(s.PictureFrames)
 			s.Breakup /= n
 			s.Regional /= n
+			s.RowShift /= n
 			s.ColourLoss /= n
 			s.ColourNoise /= n
 			s.Tearing /= n
@@ -395,7 +418,7 @@ func finishSeconds(out []Second, p Params) {
 		s.State = "clean"
 		if s.PictureFrames == 0 || s.NoPicture >= p.NoPictureShare {
 			s.State = "no-picture"
-		} else if flagged >= p.BreakupMinFrames || regional >= p.RegionalMinFrames {
+		} else if flagged >= p.BreakupMinFrames || regional >= p.RegionalMinFrames || shift >= p.RowShiftMinFrames {
 			s.State = "breakup"
 		}
 	}
@@ -430,13 +453,18 @@ func BreakupLanes(c ClipQuality) []Lane {
 // The full cached clip is available, so this symmetric window adds no state.
 func frameBaseline(c Clip, i int, b *Baseline, p Params) *Baseline {
 	f := c.Frames[i]
-	if b == nil || noPicture(f, p) || f.Match == nil || *f.Match >= p.RegionalMatchMax || f.ChromaBurst == nil || *f.ChromaBurst <= 0 {
+	regionalCandidate := f.Match != nil && *f.Match < p.RegionalMatchMax && f.ChromaBurst != nil && *f.ChromaBurst > 0
+	shiftCandidate := f.RowShift != nil && *f.RowShift > p.RowShiftMin
+	if b == nil || noPicture(f, p) || !regionalCandidate && !shiftCandidate {
 		return b
 	}
 	radius := int(math.Min(float64(len(c.Frames)), p.RegionalRadiusSeconds*float64(c.FPSNum)/float64(c.FPSDen)))
-	var rows, hf, chromaRows []float64
+	var rows, hf, chromaRows, shifts []float64
 	for _, f := range c.Frames[max(0, i-radius):min(len(c.Frames), i+radius+1)] {
 		if !noPicture(f, p) {
+			if f.RowShift != nil {
+				shifts = append(shifts, *f.RowShift)
+			}
 			rows = append(rows, f.BandRowJit)
 			hf = append(hf, f.BandChromaHF)
 			if f.ChromaBurst != nil {
@@ -451,6 +479,9 @@ func frameBaseline(c Clip, i int, b *Baseline, p Params) *Baseline {
 	conservative := func(clip Spread, v []float64) Spread {
 		local := spread(v)
 		return Spread{max(clip.Median, local.Median), max(clip.MAD, local.MAD)}
+	}
+	if len(shifts) > 0 {
+		out.RowShift = conservative(b.RowShift, shifts)
 	}
 	out.BandRowJit = conservative(b.BandRowJit, rows)
 	out.BandChromaHF = conservative(b.BandChromaHF, hf)

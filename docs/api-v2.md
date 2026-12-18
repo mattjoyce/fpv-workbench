@@ -90,7 +90,7 @@ Colour loss uses saturation below 0.1 times baseline median. Colour noise requir
 chroma_hf above baseline plus 3 MAD and hf_exc above baseline plus 6 MAD,
 with incoming match below 0.1. Tearing requires rowjit above baseline plus 3 MAD
 and the same low match. Regional tearing and colour noise also use picture
-version 3 band maxima with incoming match strictly below 0.3. A regional
+version 4 band maxima with incoming match strictly below 0.3. A regional
 chroma burst measures positive colour change beyond co-located luminance
 motion. It selects the largest row median in the maximum-chroma-HF window,
 subtracts the median across all rows and clamps at zero. Equal-HF ties choose
@@ -104,7 +104,7 @@ static, with hf at least 25, sat at most 1 and measured frame difference at leas
 30. Flat and black frames also count as no-picture. These frames are excluded
 from baselines and damage. The reported Params use breakup_min_frames 3 and regional_min_frames 1. The report state uses zero picture frames or at least
 0.8 no-picture share first, then at least three flagged picture frames or one corroborated regional frame,
-otherwise clean. The report includes a regional share and regional_measured_frames coverage. The original integer bar
+or one row-shift frame, otherwise clean. The report includes a regional share and regional_measured_frames coverage. The original integer bar
 still tolerates one or two isolated whole-frame flags. Transition picture shares remain
 visible even in a no-picture second.
 
@@ -116,7 +116,7 @@ picture frames. Colour loss and frozen remain available without motion. Regional
 requires measured incoming match and chroma burst, with the same lower-bound coverage caveat.
 VID00002 s101 retains colour_loss 4/60 and colour_noise 3/60. The retained colour
 ratio was selected on training clips, not to meet a requested s101 share.
-Known misses, including steady-picture narrow damage, remain in the oracle. The regional path catches colour bands and does not yet catch light tearing. The 12-12 footage was reused across about 12 design candidates and is training data.
+Known misses, including steady-picture narrow damage, remain in the oracle. The existing regional colour path catches colour bands. The separate row_shift path measures new horizontal row alignment gain, without a camera-match gate. It requires more than one luma code value and the larger clip and one-second local median plus six times the larger MAD. It has a one-frame state bar and exposes row_shift and row_shift_measured_frames in the report. Missing row_shift makes breakup a lower bound. The 12-12 footage was reused across about 12 design candidates and is training data.
 
 Recording responses with picture quality add `basis`, containing baseline_basis,
 baseline_clips, optional baseline_note and optional skipped donor id/reason
