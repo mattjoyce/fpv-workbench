@@ -366,25 +366,8 @@ func (oc *osdCompositor) Composite(cur *frame, dstY, dstCb, dstCr []uint8, osdSc
 	if cur == nil {
 		return 0
 	}
-	m := oc.m
-	W, H, CW := m.W, m.H, m.CW
-
 	// 1. Always restore EVERY ungraded live OSD pixel (fixes 2px om.Zone overhang leak).
-	for y := 0; y < H; y++ {
-		row := y * W
-		crow := (y >> 1) * CW
-		for x := 0; x < W; x++ {
-			k := cur.OSD[row+x]
-			if k != 0 {
-				dstY[row+x] = cur.Y[row+x]
-				if k == 1 {
-					ci := crow + (x >> 1)
-					dstCb[ci] = 128
-					dstCr[ci] = 128
-				}
-			}
-		}
-	}
+	oc.stampLiveOSD(cur, dstY, dstCb, dstCr)
 
 	if oc.osdMap == nil || !oc.restore {
 		return 0
@@ -404,100 +387,25 @@ func (oc *osdCompositor) Composite(cur *frame, dstY, dstCb, dstCr []uint8, osdSc
 			}
 			x0, x1 := geom.XS[gx], geom.XS[gx+1]
 
-			liveWhite := 0
-			for y := y0; y < y1; y++ {
-				row := y * W
-				for x := x0; x < x1; x++ {
-					if cur.OSD[row+x] == 1 {
-						liveWhite++
-					}
-				}
-			}
-
+			liveWhite := oc.countLiveWhite(cur, x0, x1, y0, y1)
 			var noiseScore float32
 			if hasScores {
 				noiseScore = osdScores[c]
 			}
 			isStatic := om.Static[c]
-			var damaged bool
-			if isStatic {
-				damaged = cur.IsMono || noiseScore >= 0.75 || (noiseScore >= 0.40 && liveWhite*4 < om.SeedWhite[c])
-			} else {
-				damaged = cur.IsMono || noiseScore >= 0.90
-			}
+			damaged := osdCellDamaged(cur.IsMono, isStatic, noiseScore, liveWhite, om.SeedWhite, c)
 
 			if !damaged {
-				if liveWhite >= 3 {
-					for y := y0; y < y1; y++ {
-						row := y * W
-						for x := x0; x < x1; x++ {
-							i := row + x
-							oc.cacheKind[i] = cur.OSD[i]
-							oc.cacheY[i] = cur.Y[i]
-						}
-					}
-					oc.cacheValid[c] = true
-					oc.cacheAge[c] = 0
-				} else if !isStatic {
-					oc.cacheValid[c] = false
-					oc.cacheAge[c] = 0
-				}
+				oc.noteHealthyCell(cur, c, x0, x1, y0, y1, liveWhite, isStatic)
 				continue
 			}
 
 			if isStatic {
-				for y := y0; y < y1; y++ {
-					row := y * W
-					crow := (y >> 1) * CW
-					for x := x0; x < x1; x++ {
-						i := row + x
-						k := om.SeedKind[i]
-						if k != 0 {
-							dstY[i] = om.SeedY[i]
-							if k == 1 {
-								ci := crow + (x >> 1)
-								dstCb[ci] = 128
-								dstCr[ci] = 128
-							}
-						}
-					}
-				}
+				oc.restoreStaticCell(dstY, dstCb, dstCr, x0, x1, y0, y1)
 				restoredThisFrame++
 				oc.osdRestoredCells++
 			} else if oc.cacheValid[c] && oc.cacheAge[c] <= 12 {
-				var bgSum, bgCnt int
-				for y := y0; y < y1; y++ {
-					row := y * W
-					for x := x0; x < x1; x++ {
-						i := row + x
-						if cur.OSD[i] == 0 && oc.cacheKind[i] == 0 {
-							bgSum += int(dstY[i])
-							bgCnt++
-						}
-					}
-				}
-				bgY := uint8(100)
-				if bgCnt > 0 {
-					bgY = uint8(bgSum / bgCnt) //nolint:gosec // Mean of luma bytes remains in [0,255].
-				}
-				for y := y0; y < y1; y++ {
-					row := y * W
-					crow := (y >> 1) * CW
-					for x := x0; x < x1; x++ {
-						i := row + x
-						k := oc.cacheKind[i]
-						if k != 0 {
-							dstY[i] = oc.cacheY[i]
-							if k == 1 {
-								ci := crow + (x >> 1)
-								dstCb[ci] = 128
-								dstCr[ci] = 128
-							}
-						} else if cur.OSD[i] != 0 {
-							dstY[i] = bgY
-						}
-					}
-				}
+				oc.restoreCachedCell(cur, dstY, dstCb, dstCr, x0, x1, y0, y1)
 				oc.cacheAge[c]++
 				restoredThisFrame++
 				oc.osdRestoredCells++
@@ -505,4 +413,121 @@ func (oc *osdCompositor) Composite(cur *frame, dstY, dstCb, dstCr []uint8, osdSc
 		}
 	}
 	return restoredThisFrame
+}
+
+func (oc *osdCompositor) stampLiveOSD(cur *frame, dstY, dstCb, dstCr []uint8) {
+	W, H, CW := oc.m.W, oc.m.H, oc.m.CW
+	for y := 0; y < H; y++ {
+		row := y * W
+		crow := (y >> 1) * CW
+		for x := 0; x < W; x++ {
+			k := cur.OSD[row+x]
+			if k != 0 {
+				dstY[row+x] = cur.Y[row+x]
+				if k == 1 {
+					ci := crow + (x >> 1)
+					dstCb[ci] = 128
+					dstCr[ci] = 128
+				}
+			}
+		}
+	}
+}
+
+// noteHealthyCell refreshes the per-cell glyph cache from an undamaged cell.
+func (oc *osdCompositor) noteHealthyCell(cur *frame, c, x0, x1, y0, y1, liveWhite int, isStatic bool) {
+	W := oc.m.W
+	if liveWhite >= 3 {
+		for y := y0; y < y1; y++ {
+			row := y * W
+			for x := x0; x < x1; x++ {
+				i := row + x
+				oc.cacheKind[i] = cur.OSD[i]
+				oc.cacheY[i] = cur.Y[i]
+			}
+		}
+		oc.cacheValid[c] = true
+		oc.cacheAge[c] = 0
+	} else if !isStatic {
+		oc.cacheValid[c] = false
+		oc.cacheAge[c] = 0
+	}
+}
+
+func (oc *osdCompositor) restoreStaticCell(dstY, dstCb, dstCr []uint8, x0, x1, y0, y1 int) {
+	om := oc.osdMap
+	W, CW := oc.m.W, oc.m.CW
+	for y := y0; y < y1; y++ {
+		row := y * W
+		crow := (y >> 1) * CW
+		for x := x0; x < x1; x++ {
+			i := row + x
+			k := om.SeedKind[i]
+			if k != 0 {
+				dstY[i] = om.SeedY[i]
+				if k == 1 {
+					ci := crow + (x >> 1)
+					dstCb[ci] = 128
+					dstCr[ci] = 128
+				}
+			}
+		}
+	}
+}
+
+func (oc *osdCompositor) restoreCachedCell(cur *frame, dstY, dstCb, dstCr []uint8, x0, x1, y0, y1 int) {
+	W, CW := oc.m.W, oc.m.CW
+	var bgSum, bgCnt int
+	for y := y0; y < y1; y++ {
+		row := y * W
+		for x := x0; x < x1; x++ {
+			i := row + x
+			if cur.OSD[i] == 0 && oc.cacheKind[i] == 0 {
+				bgSum += int(dstY[i])
+				bgCnt++
+			}
+		}
+	}
+	bgY := uint8(100)
+	if bgCnt > 0 {
+		bgY = uint8(bgSum / bgCnt) //nolint:gosec // Mean of luma bytes remains in [0,255].
+	}
+	for y := y0; y < y1; y++ {
+		row := y * W
+		crow := (y >> 1) * CW
+		for x := x0; x < x1; x++ {
+			i := row + x
+			k := oc.cacheKind[i]
+			if k != 0 {
+				dstY[i] = oc.cacheY[i]
+				if k == 1 {
+					ci := crow + (x >> 1)
+					dstCb[ci] = 128
+					dstCr[ci] = 128
+				}
+			} else if cur.OSD[i] != 0 {
+				dstY[i] = bgY
+			}
+		}
+	}
+}
+
+func (oc *osdCompositor) countLiveWhite(cur *frame, x0, x1, y0, y1 int) int {
+	n := 0
+	for y := y0; y < y1; y++ {
+		row := y * oc.m.W
+		for x := x0; x < x1; x++ {
+			if cur.OSD[row+x] == 1 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func osdCellDamaged(mono, isStatic bool, noiseScore float32, liveWhite int, seedWhite []int, c int) bool {
+	if isStatic {
+		return mono || noiseScore >= 0.75 || (noiseScore >= 0.40 && liveWhite*4 < seedWhite[c])
+	}
+	return mono || noiseScore >= 0.90
 }

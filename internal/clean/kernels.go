@@ -144,7 +144,6 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 	if err != nil {
 		return gyroSpan{}, fmt.Errorf("%s: %w", path, err)
 	}
-	iT, iX, iY, iZ := cols[0], cols[1], cols[2], cols[3]
 	var samples []gyroSample
 	var t0 float64
 	first := true
@@ -158,18 +157,9 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 		if err != nil {
 			return gyroSpan{}, fmt.Errorf("%s line %d: %w", path, rowNum, err)
 		}
-		if iT >= len(rec) || iX >= len(rec) || iY >= len(rec) || iZ >= len(rec) {
-			return gyroSpan{}, fmt.Errorf("%s line %d: short row (%d cols)", path, rowNum, len(rec))
-		}
-		tu, err := strconv.ParseFloat(strings.TrimSpace(rec[iT]), 64)
-		if err != nil || math.IsNaN(tu) || math.IsInf(tu, 0) {
-			return gyroSpan{}, fmt.Errorf("%s line %d: invalid time %q", path, rowNum, rec[iT])
-		}
-		gx, e1 := strconv.ParseFloat(strings.TrimSpace(rec[iX]), 64)
-		gy, e2 := strconv.ParseFloat(strings.TrimSpace(rec[iY]), 64)
-		gz, e3 := strconv.ParseFloat(strings.TrimSpace(rec[iZ]), 64)
-		if e1 != nil || e2 != nil || e3 != nil || !finite(gx) || !finite(gy) || !finite(gz) {
-			return gyroSpan{}, fmt.Errorf("%s line %d: invalid gyroADC (%q,%q,%q)", path, rowNum, rec[iX], rec[iY], rec[iZ])
+		tu, gx, gy, gz, err := parseGyroRow(rec, cols, path, rowNum)
+		if err != nil {
+			return gyroSpan{}, err
 		}
 		if first {
 			t0 = tu
@@ -1070,4 +1060,23 @@ func gyroColumns(hdr []string) ([4]int, error) {
 		return [4]int{}, fmt.Errorf("missing time/gyroADC columns")
 	}
 	return [4]int{iT, iX, iY, iZ}, nil
+}
+
+// parseGyroRow reads one time and gyro row, returning errors that name the file and line.
+func parseGyroRow(rec []string, cols [4]int, path string, rowNum int) (tu, gx, gy, gz float64, err error) {
+	iT, iX, iY, iZ := cols[0], cols[1], cols[2], cols[3]
+	if iT >= len(rec) || iX >= len(rec) || iY >= len(rec) || iZ >= len(rec) {
+		return 0, 0, 0, 0, fmt.Errorf("%s line %d: short row (%d cols)", path, rowNum, len(rec))
+	}
+	tu, err = strconv.ParseFloat(strings.TrimSpace(rec[iT]), 64)
+	if err != nil || math.IsNaN(tu) || math.IsInf(tu, 0) {
+		return 0, 0, 0, 0, fmt.Errorf("%s line %d: invalid time %q", path, rowNum, rec[iT])
+	}
+	gx, e1 := strconv.ParseFloat(strings.TrimSpace(rec[iX]), 64)
+	gy, e2 := strconv.ParseFloat(strings.TrimSpace(rec[iY]), 64)
+	gz, e3 := strconv.ParseFloat(strings.TrimSpace(rec[iZ]), 64)
+	if e1 != nil || e2 != nil || e3 != nil || !finite(gx) || !finite(gy) || !finite(gz) {
+		return 0, 0, 0, 0, fmt.Errorf("%s line %d: invalid gyroADC (%q,%q,%q)", path, rowNum, rec[iX], rec[iY], rec[iZ])
+	}
+	return tu, gx, gy, gz, nil
 }
