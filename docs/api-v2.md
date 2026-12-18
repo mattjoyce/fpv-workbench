@@ -103,7 +103,7 @@ chroma, so snow does not imply a colour frame. Plain hf only identifies receiver
 static, with hf at least 25, sat at most 1 and measured frame difference at least
 30. Flat and black frames also count as no-picture. These frames are excluded
 from baselines and damage. The reported Params use breakup_min_frames 3 and regional_min_frames 1. The report state uses zero picture frames or at least
-0.8 no-picture share first, then at least three flagged picture frames or one corroborated regional frame,
+0.8 no-picture share first, then at least three flagged picture frames or one corroborated regional frame
 or one row-shift frame, otherwise clean. The report includes a regional share and regional_measured_frames coverage. The original integer bar
 still tolerates one or two isolated whole-frame flags. Transition picture shares remain
 visible even in a no-picture second.

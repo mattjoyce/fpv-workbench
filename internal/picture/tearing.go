@@ -29,17 +29,21 @@ func RowShift(f Frame, previous []byte) (*float64, error) {
 		left := min(start, max(0, f.Width-128))
 		right := min(left+128, f.Width)
 		current := make([]float64, hi-lo-1)
-		old := make([]float64, len(current))
 		for y := lo + 1; y < hi; y++ {
 			current[y-lo-1] = alignmentGain(f.Y[(y-1)*f.Width:y*f.Width], f.Y[y*f.Width:(y+1)*f.Width], left, right)
-			old[y-lo-1] = alignmentGain(previous[(y-1)*f.Width:y*f.Width], previous[y*f.Width:(y+1)*f.Width], left, right)
 		}
 		sorted := slices.Clone(current)
 		slices.Sort(sorted)
 		n := len(sorted)
 		background := (sorted[(n-1)/2] + sorted[n/2]) / 2
 		for i, gain := range current {
-			value = max(value, gain-old[i]-background)
+			// Previous evidence is nonnegative, so only a current gain
+			// that can beat the maximum needs its previous alignment.
+			if gain-background > value {
+				y := lo + 1 + i
+				old := alignmentGain(previous[(y-1)*f.Width:y*f.Width], previous[y*f.Width:(y+1)*f.Width], left, right)
+				value = max(value, gain-old-background)
+			}
 		}
 		if right == f.Width {
 			break
