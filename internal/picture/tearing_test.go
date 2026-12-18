@@ -156,16 +156,19 @@ func TestRowMatchShiftAndTies(t *testing.T) {
 	}
 	m := matchRows(above, row, 0, 128, false)
 	// Forty-eight samples each differ by three codes until a +3 shift gives
-	// exact agreement. A periodic half-cycle has equal +/-4 fits and takes -4.
+	// exact agreement.
 	if m.shift != 3 || m.zero != 144 || m.best != 0 {
 		t.Fatal(m)
 	}
 	for x := range above {
-		above[x] = byte((x / 4) % 2 * 80)
-		row[x] = byte(((x + 4) / 4) % 2 * 80)
+		above[x] = byte(x % 6 * 20)
+		row[x] = byte((x + 3) % 6 * 20)
 	}
+	// A six-pixel ramp repeats with distinct values, so its half-cycle shift of
+	// three fits exactly at both -3 and +3. Forty-eight samples differ by 60 at
+	// zero shift, and negative wins the tie.
 	m = matchRows(above, row, 0, 128, false)
-	if m.shift != -4 || m.best != 0 {
+	if m.shift != -3 || m.zero != 2880 || m.best != 0 {
 		t.Fatal(m)
 	}
 	m = matchRows(above, above, 0, 128, false)
