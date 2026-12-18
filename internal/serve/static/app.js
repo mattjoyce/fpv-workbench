@@ -584,7 +584,28 @@ $("back").onclick = () => seek(T - 2, !video.paused);
 $("fwd").onclick = () => seek(T + 2, !video.paused);
 $("prev-ev").onclick = () => jumpEvent(-1);
 $("next-ev").onclick = () => jumpEvent(1);
-$("rate").onchange = (e) => (video.playbackRate = +e.target.value);
+// A new source resets playbackRate to defaultPlaybackRate, so set both, and
+// keep the choice across clips and visits.
+const setRate = (r) => {
+  video.defaultPlaybackRate = r;
+  video.playbackRate = r;
+  $("rate").value = String(r);
+  try {
+    localStorage.setItem("wb.rate", String(r));
+  } catch {
+    // storage may be off; the choice still holds for this page
+  }
+};
+$("rate").onchange = (e) => setRate(+e.target.value);
+{
+  let saved = null;
+  try {
+    saved = localStorage.getItem("wb.rate");
+  } catch {
+    // storage may be off
+  }
+  if (saved && [...$("rate").options].some((o) => o.value === saved)) setRate(+saved);
+}
 $("help-btn").onclick = () => ($("help").hidden = !$("help").hidden);
 $("mark-in").onclick = () => setSpan(T, SPAN ? Math.max(SPAN.b, T + 0.1) : T + 5);
 $("mark-out").onclick = () => setSpan(SPAN ? Math.min(SPAN.a, T - 0.1) : T - 5, T);
