@@ -107,7 +107,7 @@ func TestAlignmentRejectsUncorrelatedTexture(t *testing.T) {
 	// Sampling every second pixel leaves above constant at either zero or 80,
 	// while row alternates zero and 80. Every candidate costs exactly 40.
 	// Zero minus twice best is 40-80, giving no alignment evidence.
-	if gain := alignmentGain(above, row, 0, 128); gain != 0 {
+	if gain := matchRows(above, row, 0, 128, true).gain(); gain != 0 {
 		t.Fatal(gain)
 	}
 }
@@ -121,5 +121,28 @@ func TestRowShiftEmptyStencil(t *testing.T) {
 		if err != nil || value == nil || *value != 0 {
 			t.Fatal(size, value, err)
 		}
+	}
+}
+
+func TestRowShiftRequiresTemporalFit(t *testing.T) {
+	t.Parallel()
+	const w, h = 128, 80
+	f := Frame{Width: w, Height: h, Y: make([]byte, w*h), Cb: make([]byte, w*h/4), Cr: make([]byte, w*h/4)}
+	for y := range h {
+		for x := range w {
+			f.Y[y*w+x] = byte((x / 8) % 2 * 80)
+		}
+	}
+	previous := bytes.Clone(f.Y)
+	for x := range w {
+		previous[70*w+x] = 40
+		f.Y[70*w+x] = byte(((x + 4) / 8) % 2 * 80)
+	}
+	// Current spatial alignment explains a 40-code disagreement exactly, but
+	// its previous row is flat 40. Every temporal shift costs 40, over half the
+	// boundary disagreement. Newly appearing detail cannot establish a tear.
+	got, err := RowShift(f, previous)
+	if err != nil || got == nil || *got != 0 {
+		t.Fatal(got, err)
 	}
 }

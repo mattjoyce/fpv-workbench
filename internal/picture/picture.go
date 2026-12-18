@@ -7,7 +7,7 @@ import (
 )
 
 // Version changes whenever the measured values or their trace encoding change.
-const Version = "4"
+const Version = "5"
 
 // Frame contains tightly packed full-size planes. Chroma dimensions round up.
 // Measure borrows the slices and never modifies them.

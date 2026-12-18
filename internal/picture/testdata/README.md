@@ -57,7 +57,7 @@ and retain eight. Changing every row equally subtracts itself to zero. The
 vectors assert that neither current nor previous planes are modified and that
 bad previous-plane lengths fail. The first nil and an empty band remain distinct.
 
-Picture version 4 adds `RowShift`, a pure borrowed-plane measurement with
+Picture version 5 adds `RowShift`, a pure borrowed-plane measurement with
 hand-derived vectors in `tearing_test.go`. Eight-pixel-wide stripes alternate
 between zero and 80. A four-pixel displacement changes half the sampled pixels,
 so zero-shift mean absolute difference is 40 and exact alignment costs zero,
@@ -69,3 +69,9 @@ median. A uniform brightness pulse cannot be reduced by more than half through
 alignment and gives zero. The right-window vector proves segment coverage.
 Nil previous remains distinct from measured zero. `RowShift` reports alignment
 gain in code values rather than a displacement estimate in pixels.
+
+Temporal corroboration requires the two rows' best shifts into the previous
+frame to differ by exactly their spatial shift. The larger temporal residual
+must be less than half their spatial disagreement and caps the gain. A new
+stripe row whose previous row is flat 40 cannot be corroborated, since every
+temporal shift costs 40 against its 40-code spatial disagreement.
