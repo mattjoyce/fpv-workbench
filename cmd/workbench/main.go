@@ -68,6 +68,8 @@ func exitCode(err error) int {
 
 const usage = `usage: workbench <command>
 
+  clean -in clip -out file [--config file]
+                           clean and grade one clip outside the data root
   serve [--config file]    serve the explorer
   version                  print the version
   doctor [--json]          check every dependency: data root, Anam and its token,
@@ -120,6 +122,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "serve" {
 		return serveCommand(ctx, args[1:], stderr)
+	}
+	if args[0] == "clean" {
+		return cleanCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)
