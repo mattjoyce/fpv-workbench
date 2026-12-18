@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -378,6 +379,11 @@ func (b *recBuild) kept(f *recFact, defaults fields) *Kept {
 		if hasHeld == hasDef && bytes.Equal(held, def) {
 			continue
 		}
+		if name == "note" && hasHeld && hasDef && inferredByWorkbench(jtext(held)) && inferredByWorkbench(jtext(def)) {
+			// The workbench's own untouched note under an earlier detector method.
+			// Nobody's word stands in it, so it is not kept against the detector.
+			continue
+		}
 		k.Fields = append(k.Fields, name)
 		if name == "kind" || name == "severity" || name == "title" {
 			k.Differ = append(k.Differ, Differ{Field: name, Held: string(unquote(held)), Detector: string(unquote(def))})
@@ -423,3 +429,12 @@ func refreshLateCrash(e events.Event, live fields) bool {
 	return json.Unmarshal(live["inferred"], &inferred) == nil && inferred &&
 		json.Unmarshal(live["evidence"], &evidence) == nil && len(evidence) == 1 && evidence[0] == "blackbox"
 }
+
+// inferredByWorkbench says a note is the default the workbench writes on an event
+// nobody has looked at, under any version of its detector method. The 12-12
+// script's notes do not match, so they are still listed as kept.
+func inferredByWorkbench(note string) bool {
+	return inferredNotePattern.MatchString(note)
+}
+
+var inferredNotePattern = regexp.MustCompile(`^Classed from the accelerometer by workbench events \(accelerometer-jolts/[0-9]+\); not yet checked on video\.$`)
