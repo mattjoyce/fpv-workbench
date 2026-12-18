@@ -96,3 +96,30 @@ func BenchmarkRowShift(b *testing.B) {
 		}
 	}
 }
+
+func TestAlignmentRejectsUncorrelatedTexture(t *testing.T) {
+	t.Parallel()
+	above, row := make([]byte, 128), make([]byte, 128)
+	for x := range above {
+		above[x] = byte(x % 2 * 80)
+		row[x] = byte((x / 2) % 2 * 80)
+	}
+	// Sampling every second pixel leaves above constant at either zero or 80,
+	// while row alternates zero and 80. Every candidate costs exactly 40.
+	// Zero minus twice best is 40-80, giving no alignment evidence.
+	if gain := alignmentGain(above, row, 0, 128); gain != 0 {
+		t.Fatal(gain)
+	}
+}
+
+func TestRowShiftEmptyStencil(t *testing.T) {
+	t.Parallel()
+	for _, size := range [][2]int{{1, 1}, {33, 80}, {128, 48}, {128, 49}} {
+		w, h := size[0], size[1]
+		f := Frame{Width: w, Height: h, Y: make([]byte, w*h), Cb: make([]byte, ((w+1)/2)*((h+1)/2)), Cr: make([]byte, ((w+1)/2)*((h+1)/2))}
+		value, err := RowShift(f, f.Y)
+		if err != nil || value == nil || *value != 0 {
+			t.Fatal(size, value, err)
+		}
+	}
+}

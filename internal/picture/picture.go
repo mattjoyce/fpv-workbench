@@ -18,7 +18,7 @@ type Frame struct {
 
 // Stats holds raw code-value measurements. DiffPrev is nil on the first frame.
 // Sat and HF retain clean-proto's float32 arithmetic and sampling exactly.
-// ChromaBurst is filled separately when previous chroma planes are available.
+// ChromaBurst and RowShift are filled separately from borrowed previous planes.
 type Stats struct {
 	LumaMean     float64  `json:"luma_mean"`
 	LumaSD       float64  `json:"luma_sd"`

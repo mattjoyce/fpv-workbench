@@ -204,7 +204,7 @@ func Analyze(clips []Clip, p Params) ([]ClipQuality, error) {
 
 func validateParams(p Params) error {
 	if p.BreakupMinFrames < 1 || p.RegionalMinFrames < 1 || p.RowShiftMinFrames < 1 {
-		return errors.New("breakup and regional minimum frames must be positive")
+		return errors.New("breakup, regional and row-shift minimum frames must be positive")
 	}
 	for _, v := range []float64{p.RowShiftMin, p.RowShiftMADMultiplier, p.ColourRatio, p.MADMultiplier, p.TearingMADMultiplier, p.ChromaMADMultiplier, p.RegionalMatchMax, p.RegionalMADMultiplier, p.RegionalRadiusSeconds, p.StaticHFMin, p.StaticDiffMin, p.StaticSatMax, p.NoPictureShare, p.MatchMax, p.FrozenMax, p.BlackMax, p.NoPictureSDMax, p.FallbackFailShare} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
@@ -447,7 +447,7 @@ func BreakupLanes(c ClipQuality) []Lane {
 }
 
 // frameBaseline keeps the clip's references for whole-frame signatures. Each
-// regional reference also respects the surrounding picture frames within the
+// regional and row-shift reference also respects the surrounding picture frames within the
 // reported radius. Taking the larger median and MAD prevents a sustained OSD
 // or scene from becoming damage solely because the rest of the clip differs.
 // The full cached clip is available, so this symmetric window adds no state.

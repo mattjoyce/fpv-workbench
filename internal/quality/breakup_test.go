@@ -574,3 +574,28 @@ func TestRowShiftPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestRowShiftReferenceEqualityAndCoverage(t *testing.T) {
+	t.Parallel()
+	p := DefaultParams()
+	f := madeClip("c", 1).Frames[0]
+	f.Match = nil
+	b := &Baseline{RowShift: Spread{Median: 2, MAD: 1}}
+	f.RowShift = number(8)
+	if signatures(f, b, p).rowShift {
+		t.Fatal("six MAD equality flagged")
+	}
+	f.RowShift = number(math.Nextafter(8, 9))
+	if !signatures(f, b, p).rowShift {
+		t.Fatal("displacement still requires camera match")
+	}
+	c := madeClip("c", 60)
+	for i := range c.Frames {
+		c.Frames[i].RowShift = number(0)
+	}
+	c.Frames[0].RowShift = nil
+	s := analyzeOne(t, c).Seconds[0]
+	if s.RowShiftMeasuredFrames != 59 || s.RowShift != 0 {
+		t.Fatal(s)
+	}
+}

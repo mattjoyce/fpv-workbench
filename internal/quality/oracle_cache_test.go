@@ -20,7 +20,7 @@ import (
 
 var oracleCache = flag.String("oracle-cache", "", "read-only cache containing index.json")
 var oracleOutput = flag.String("oracle-output", "", "write full replay JSON here")
-var oracleFlags = flag.String("oracle-flags", "", "write regional flagged frame details")
+var oracleFlags = flag.String("oracle-flags", "", "write regional and row-shift flagged frame details")
 
 var oracleFrames = flag.String("oracle-frames", "", "write adapted full-clip measures here")
 

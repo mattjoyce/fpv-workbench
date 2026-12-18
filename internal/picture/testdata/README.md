@@ -56,3 +56,16 @@ leaves the row median at zero. Opposite-sign Cb changes have the same magnitude
 and retain eight. Changing every row equally subtracts itself to zero. The
 vectors assert that neither current nor previous planes are modified and that
 bad previous-plane lengths fail. The first nil and an empty band remain distinct.
+
+Picture version 4 adds `RowShift`, a pure borrowed-plane measurement with
+hand-derived vectors in `tearing_test.go`. Eight-pixel-wide stripes alternate
+between zero and 80. A four-pixel displacement changes half the sampled pixels,
+so zero-shift mean absolute difference is 40 and exact alignment costs zero,
+giving gain 40. An eight-pixel displacement changes every sample, giving 80.
+Previous gains and the across-row median are zero for an isolated new tear.
+The same displaced frame as its own predecessor subtracts its whole gain.
+A four-pixel shear on every row has gain 40 everywhere and subtracts its own
+median. A uniform brightness pulse cannot be reduced by more than half through
+alignment and gives zero. The right-window vector proves segment coverage.
+Nil previous remains distinct from measured zero. `RowShift` reports alignment
+gain in code values rather than a displacement estimate in pixels.

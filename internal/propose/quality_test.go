@@ -50,7 +50,7 @@ func TestQualityGoldenBytesAndSecondRunUnchanged(t *testing.T) {
 	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeVideoQuality, Source: Source,
 		ContentHash: "sha256:old-method", Payload: json.RawMessage(`{"id":"vq:884c356c9aa8/noise-metrics-c320348"}`)})
 	r.record.entries = append(r.record.entries, anam.Entry{Type: TypeVideoQuality, Source: Source,
-		ContentHash: "sha256:previous-workbench", Payload: json.RawMessage(`{"id":"vq:0ca407426c1e/workbench-breakup-1"}`)})
+		ContentHash: "sha256:previous-workbench", Payload: json.RawMessage(`{"id":"vq:0ca407426c1e/workbench-breakup-2"}`)})
 	first := r.mustPropose()
 	if c := counts(first, TypeVideoQuality); c != (Counts{New: 1}) {
 		t.Fatalf("first %+v", c)
@@ -81,7 +81,7 @@ func TestQualityGoldenBytesAndSecondRunUnchanged(t *testing.T) {
 		t.Fatal("rerun changed bytes")
 	}
 	for _, f := range first.Report.Facts {
-		if f.ID == "vq:884c356c9aa8/noise-metrics-c320348" || f.ID == "vq:0ca407426c1e/workbench-breakup-1" {
+		if f.ID == "vq:884c356c9aa8/noise-metrics-c320348" || f.ID == "vq:0ca407426c1e/workbench-breakup-2" {
 			t.Fatal("old identity proposed")
 		}
 	}
@@ -330,5 +330,19 @@ func TestQualityNoPicturePayloadValidatesAgainstV1(t *testing.T) {
 	got := find(t, p, TypeVideoQuality)[0]
 	if got["frames"] != 0.0 || got["bins"] != nil || !strings.Contains(got["note"].(string), "No picture 31.68 s.") {
 		t.Fatal(got)
+	}
+}
+
+func TestQualityRowShiftCoverageNote(t *testing.T) {
+	t.Parallel()
+	for _, measured := range []int{59, 60} {
+		q := quality.ClipQuality{Seconds: []quality.Second{{PictureFrames: 60, MatchedFrames: 60, RegionalMeasuredFrames: 60, RowShiftMeasuredFrames: measured}}}
+		got, err := qualityPayload("rec:test", "2026-12-18T00:00:00Z", quality.Summary{FPS: 60}, q, quality.DefaultParams())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(got.Note, "Horizontal row alignment is missing") != (measured < 60) {
+			t.Fatal(got.Note)
+		}
 	}
 }
