@@ -37,8 +37,10 @@ func (p Pending) Fresh(ctx context.Context, reader History, current anam.Facets,
 	if source == SourceRecords {
 		guarded = RecordTypes
 	}
-	types := slices.Clone(Types)
-	types = append(types, RecordTypes...)
+	types := append(slices.Clone(guarded), TypeBlackbox, TypeRadio, TypeRecording, TypeFlight)
+	slices.Sort(types)
+	types = slices.Compact(types)
+	current.Entries = entriesOfTypes(current.Entries, types)
 	previous, err := reader.FacetsAt(ctx, *p.Watermark, types...)
 	if err != nil {
 		return false, err
@@ -73,6 +75,16 @@ func (p Pending) Fresh(ctx context.Context, reader History, current anam.Facets,
 		return true, nil
 	}
 	return p.freshHistory(ctx, reader, read, current.W, session, guarded, members)
+}
+
+func entriesOfTypes(entries []anam.Entry, types []string) []anam.Entry {
+	var out []anam.Entry
+	for _, e := range entries {
+		if slices.Contains(types, e.Type) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (p Pending) freshHistory(ctx context.Context, reader History, read func(uint64) ([]anam.Entry, error), currentW uint64, session string, guarded []string, members map[string]bool) (bool, error) {

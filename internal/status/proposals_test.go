@@ -367,3 +367,27 @@ func TestBlockedAlignmentDoesNotConsumeProposalFreshnessDeadline(t *testing.T) {
 		t.Fatal(r.Proposals)
 	}
 }
+
+func TestFreshnessReadsOnlyTheSubmittersSourceTypeWindows(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{propose.Source, propose.SourceRecords} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			unguarded, line := propose.TypeEvent, qualityLine
+			if source == propose.SourceRecords {
+				unguarded, line = propose.TypeVideoQuality, recordsLine
+			}
+			w.anam.mu.Lock()
+			// This type is outside this source's check_state read windows. Its bad
+			// facet metadata must not poison an otherwise complete source snapshot.
+			w.anam.entries[unguarded] = []map[string]any{{"type": unguarded, "status": "admitted", "source": "elsewhere", "payload": map[string]string{"id": "other"}}}
+			w.anam.mu.Unlock()
+			write(t, proposalPath(w.root, source), proposalText(source, "// watermark: 7\n", line))
+			r := w.status(Options{})
+			if r.Proposals.State != "ready" || len(r.Proposals.Send) != 1 || r.Proposals.Files[0].Verdict != "pending" {
+				t.Fatal(r.Proposals)
+			}
+		})
+	}
+}
