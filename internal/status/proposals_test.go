@@ -208,18 +208,22 @@ func TestBlockedProposalReadLeavesAnamKnown(t *testing.T) {
 	if err := syscall.Mkfifo(file, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		// Opening both ends releases the abandoned reader; closing gives it EOF.
+		f, err := os.OpenFile(file, os.O_RDWR, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	start := time.Now()
-	r := w.status(Options{Deadline: 100 * time.Millisecond})
-	if time.Since(start) > 3*time.Second || r.ExitCode() != 3 || r.Anam.W == nil || *r.Anam.W != 7 || r.Proposals.State != Unknown {
+	// Leave room for the real HTTP reads under the full parallel race suite.
+	r := w.status(Options{Deadline: 2 * time.Second})
+	if time.Since(start) > 10*time.Second || r.ExitCode() != 3 || r.Anam.W == nil || *r.Anam.W != 7 || r.Proposals.State != Unknown {
 		t.Fatalf("%+v", r)
-	}
-	// Opening both ends releases the abandoned reader; closing gives it EOF.
-	f, err := os.OpenFile(file, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 
