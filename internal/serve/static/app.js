@@ -427,7 +427,8 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   ctx.beginPath(); ctx.arc(px, py, cap, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
-// Each gimbal is a square whose side is 20% of the picture's height, in the bottom corners of the picture.
+// Each gimbal is a square whose side is 20% of the picture's height. The pair sits side by side, centred on
+// the picture's horizontal centre with a small gap between, near its bottom, like the sticks on a radio.
 function drawSticks() {
   const w = stickCv.clientWidth, h = stickCv.clientHeight, dpr = devicePixelRatio || 1;
   const show = STICKS_ON && !!rec && w > 0 && h > 0;
@@ -442,9 +443,10 @@ function drawSticks() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (!show) return;
-  const side = Math.min(pic.h * 0.2, pic.w * 0.45), m = pic.h * 0.03, y = pic.y + pic.h - m - side;
-  gimbal(ctx, pic.x + m, y, side, pos?.lx ?? 0, pos?.ly ?? 0, !pos);
-  gimbal(ctx, pic.x + pic.w - m - side, y, side, pos?.rx ?? 0, pos?.ry ?? 0, !pos);
+  const side = Math.min(pic.h * 0.2, pic.w * 0.4), gap = side * 0.15, m = pic.h * 0.03, y = pic.y + pic.h - m - side;
+  const left = pic.x + pic.w / 2 - gap / 2 - side;
+  gimbal(ctx, left, y, side, pos?.lx ?? 0, pos?.ly ?? 0, !pos);
+  gimbal(ctx, left + side + gap, y, side, pos?.rx ?? 0, pos?.ry ?? 0, !pos);
 }
 new ResizeObserver(() => drawSticks()).observe(stickCv);
 video.addEventListener("loadedmetadata", () => drawSticks());
