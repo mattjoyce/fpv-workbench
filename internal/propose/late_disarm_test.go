@@ -95,7 +95,7 @@ func TestLiveLateDisarmCrashKeepsTheExistingId(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var p FlightEvent
+			var p struct{ ID, Kind, Severity, Title string }
 			if err := json.Unmarshal(rep.Proposed, &p); err != nil {
 				t.Fatal(err)
 			}
