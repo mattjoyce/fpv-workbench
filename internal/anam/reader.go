@@ -254,7 +254,19 @@ type Facets struct {
 // Facets reads every live facet of the given types, of any session, following
 // every page, so the list is whole or the call fails.
 func (r *Reader) Facets(ctx context.Context, types ...string) (Facets, error) {
-	rd := &read{c: r.c}
+	return r.facets(ctx, &read{c: r.c}, types...)
+}
+
+// FacetsAt reads a complete snapshot at W. W zero is empty, since the API
+// interprets w=0 as head.
+func (r *Reader) FacetsAt(ctx context.Context, w uint64, types ...string) (Facets, error) {
+	if w == 0 {
+		return Facets{}, nil
+	}
+	return r.facets(ctx, &read{c: r.c, w: w, pinned: true}, types...)
+}
+
+func (r *Reader) facets(ctx context.Context, rd *read, types ...string) (Facets, error) {
 	var out Facets
 	for _, typ := range types {
 		all, err := rd.entries(ctx, typ, window{})

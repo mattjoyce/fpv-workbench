@@ -2,6 +2,7 @@ package status
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,6 +34,7 @@ type Proposals struct {
 
 // ProposalFile describes an existing proposal, including all-unchanged files.
 // Counts and WatermarkMatches are absent when their answer is unknown.
+// WatermarkMatches means guarded facts remain fresh, including at a newer W.
 type ProposalFile struct {
 	Path             string          `json:"path"`
 	Source           string          `json:"source"`
@@ -45,8 +47,10 @@ type ProposalFile struct {
 }
 
 type pendingFile struct {
-	file    ProposalFile
-	pending propose.Pending
+	file     ProposalFile
+	pending  propose.Pending
+	fresh    *bool
+	freshErr error
 }
 
 type proposalView struct{ files []pendingFile }
@@ -108,6 +112,20 @@ func readProposal(root *os.Root, file, session, source string) (p propose.Pendin
 	return propose.ReadPending(f, session, source)
 }
 
+// checkFreshness returns values only, under the same source deadline as holdings.
+func checkFreshness(ctx context.Context, h Holdings, view proposalView, holdings anam.Holdings, session string) (proposalView, error) {
+	reader, _ := h.(propose.History)
+	for i := range view.files {
+		f := &view.files[i]
+		if f.file.Reason != "" {
+			continue
+		}
+		fresh, err := f.pending.Fresh(ctx, reader, anam.Facets{W: holdings.W, Entries: holdings.Entries}, session, f.file.Source)
+		f.fresh, f.freshErr = &fresh, err
+	}
+	return view, nil
+}
+
 func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam.Holdings]) (dependency bool) {
 	r.Proposals = Proposals{State: "ready", Verdict: proposalNothing, Files: []ProposalFile{}, Send: []string{}}
 	if read.err != nil {
@@ -116,7 +134,7 @@ func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam
 	}
 	for _, pending := range read.v.files {
 		f := pending.file
-		f.State, f.Verdict = Unknown, proposalUnknown
+		f.State, f.Verdict = Unknown, "unknown"
 		switch {
 		case f.Reason != "":
 			// The file was not read whole. Never publish partial counts.
@@ -128,18 +146,25 @@ func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam
 				f.Reason = err.Error()
 				break
 			}
+			if pending.freshErr != nil {
+				f.Reason = pending.freshErr.Error()
+				break
+			}
 			f.Counts = &counts
-			matches := f.Watermark != nil && *f.Watermark == holdings.v.W
+			matches := pending.fresh != nil && *pending.fresh
 			f.WatermarkMatches = &matches
-			f.State, f.Verdict = "ready", proposalNothing
-			if !matches {
-				f.State, f.Verdict = "stale", proposalStale
-				f.Reason = "proposal watermark differs from current W"
+			f.State, f.Verdict = "ready", "unchanged"
+			switch {
+			case counts.New+counts.Supersede == 0:
+				// Already admitted files need no submission and cannot block the next source.
+			case !matches:
+				f.State, f.Verdict = "stale", "stale"
+				f.Reason = "guarded proposal facts changed since header W"
 				if f.Watermark == nil {
 					f.Reason = "proposal has no watermark"
 				}
-			} else if counts.New+counts.Supersede > 0 {
-				f.Verdict = proposalSend
+			default:
+				f.Verdict = "pending"
 				r.Proposals.Send = append(r.Proposals.Send, f.Path)
 			}
 		}
@@ -155,17 +180,21 @@ func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam
 		r.Proposals.State, r.Proposals.Reason = Unknown, "Anam was not read"
 		dependency = true
 	}
-	switch r.Proposals.State {
+	r.Proposals.setVerdict()
+	return dependency
+}
+
+func (v *Proposals) setVerdict() {
+	switch v.State {
 	case Unknown:
-		r.Proposals.Verdict, r.Proposals.Send = proposalUnknown, []string{}
+		v.Verdict, v.Send = proposalUnknown, []string{}
 	case "stale":
-		r.Proposals.Verdict, r.Proposals.Send = proposalStale, []string{}
+		v.Verdict, v.Send = proposalStale, []string{}
 	default:
-		if len(r.Proposals.Send) > 0 {
-			r.Proposals.Verdict = proposalSend
+		if len(v.Send) > 0 {
+			v.Verdict = proposalSend
 		}
 	}
-	return dependency
 }
 
 func (p *printer) proposals(v Proposals) {
@@ -187,9 +216,9 @@ func (p *printer) proposals(v Proposals) {
 		if f.WatermarkMatches != nil {
 			watermark = "missing, does not match"
 			if f.Watermark != nil {
-				match := "does not match"
+				match := "stale at"
 				if *f.WatermarkMatches {
-					match = "matches"
+					match = "fresh at"
 				}
 				watermark = fmt.Sprintf("%d, %s current W", *f.Watermark, match)
 			}

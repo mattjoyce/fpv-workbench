@@ -92,7 +92,7 @@ func TestProposalHandoff(t *testing.T) {
 		{name: "new analysis and unchanged records", header: "// watermark: 7\n", state: "ready", verdict: proposalSend, want: propose.Counts{New: 1}, wantSend: 1},
 		{name: "all unchanged", header: "// watermark: 7\n", state: "ready", verdict: proposalNothing, admitted: true, want: propose.Counts{Unchanged: 1}},
 		{name: "supersede", header: "// watermark: 7\n", state: "ready", verdict: proposalSend, admitted: true, changed: true, want: propose.Counts{Supersede: 1}, wantSend: 1},
-		{name: "stale unchanged", header: "// watermark: 6\n", state: "stale", verdict: proposalStale, admitted: true, want: propose.Counts{Unchanged: 1}},
+		{name: "older unchanged", header: "// watermark: 6\n", state: "ready", verdict: proposalNothing, admitted: true, want: propose.Counts{Unchanged: 1}},
 		{name: "missing watermark", state: "stale", verdict: proposalStale, want: propose.Counts{New: 1}},
 		{name: "Anam down", header: "// watermark: 7\n", state: Unknown, verdict: proposalUnknown, offline: true},
 	} {
@@ -125,7 +125,7 @@ func TestProposalHandoff(t *testing.T) {
 				if r.ExitCode() != 3 || p.Files[0].Counts != nil || p.Files[0].WatermarkMatches != nil || p.Files[0].State != Unknown {
 					t.Fatalf("%+v", r)
 				}
-			} else if r.ExitCode() != 0 || p.Files[0].Counts == nil || *p.Files[0].Counts != tc.want || p.Files[1].Verdict != proposalNothing {
+			} else if r.ExitCode() != 0 || p.Files[0].Counts == nil || *p.Files[0].Counts != tc.want || p.Files[1].Verdict != "unchanged" {
 				t.Fatalf("%+v", r)
 			}
 			if len(p.Send) > 0 && p.Send[0] != p.Files[0].Path {
@@ -163,9 +163,14 @@ func TestBothChangedFilesGoAnalysisThenRecordsAndStaleBlocksBoth(t *testing.T) {
 	if len(r.Proposals.Send) != 2 || !strings.HasSuffix(r.Proposals.Send[0], "fpv-analysis.jsonl") || !strings.HasSuffix(r.Proposals.Send[1], "fpv-records.jsonl") {
 		t.Fatal(r.Proposals)
 	}
+	w.anam.holdProposal(t, propose.SourceRecords, recordsLine)
+	w.anam.remember(t, 6)
+	w.anam.mu.Lock()
+	delete(w.anam.entries, propose.TypeFlight)
+	w.anam.mu.Unlock()
 	write(t, proposalPath(w.root, propose.SourceRecords), proposalText(propose.SourceRecords, "// watermark: 6\n", recordsLine))
 	r = w.status(Options{})
-	if r.Proposals.State != "stale" || len(r.Proposals.Send) != 0 || r.Proposals.Files[0].Counts.New != 1 || r.Proposals.Files[1].Counts.New != 1 {
+	if r.Proposals.State != "stale" || len(r.Proposals.Send) != 0 || r.Proposals.Files[0].Counts.New != 1 || r.Proposals.Files[1].Counts.New != 1 || r.Proposals.Files[0].Verdict != "pending" || r.Proposals.Files[1].Verdict != "stale" {
 		t.Fatal(r.Proposals)
 	}
 }
@@ -177,6 +182,7 @@ func TestInvalidOrEscapingProposalBlocksSend(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
 			file := proposalPath(w.root, propose.Source)
+			write(t, proposalPath(w.root, propose.SourceRecords), proposalText(propose.SourceRecords, "// watermark: 7\n", recordsLine))
 			write(t, file, proposalText(propose.Source, "// watermark: 7\n", qualityLine+"\ninvalid"))
 			if escape {
 				if err := os.Remove(file); err != nil {
@@ -189,7 +195,7 @@ func TestInvalidOrEscapingProposalBlocksSend(t *testing.T) {
 				}
 			}
 			r := w.status(Options{})
-			if r.ExitCode() != 3 || r.Proposals.State != Unknown || len(r.Proposals.Send) != 0 || r.Proposals.Files[0].Counts != nil || r.Proposals.Files[0].Reason == "" {
+			if r.ExitCode() != 3 || r.Proposals.State != Unknown || len(r.Proposals.Send) != 0 || r.Proposals.Files[0].Counts != nil || r.Proposals.Files[0].Reason == "" || r.Proposals.Files[0].Verdict != "unknown" || r.Proposals.Files[1].Verdict != "pending" {
 				t.Fatal(r.Proposals)
 			}
 		})
@@ -246,5 +252,106 @@ func TestStatusWithoutProposalsAndWithNonDateSession(t *testing.T) {
 		if c.Proposals.State != "ready" || c.Proposals.Verdict != proposalNothing || len(c.Proposals.Files) != 0 || len(c.Proposals.Send) != 0 {
 			t.Fatal(c.Proposals)
 		}
+	}
+}
+
+func (a *invented) remember(t *testing.T, w uint64) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.history == nil {
+		a.history = map[uint64]map[string][]map[string]any{}
+	}
+	raw, err := json.Marshal(a.entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string][]map[string]any
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	a.history[w] = snapshot
+}
+
+func TestProposalFreshnessAcrossWatermarks(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"unrelated session", "named id changed", "unnamed session member changed", "analysis landed then records", "reversion", "history unavailable", "zero watermark"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			header := "// watermark: 7\n"
+			// Before proposing, a session member may already exist with another payload.
+			if kind == "named id changed" || kind == "reversion" {
+				w.anam.holdProposal(t, propose.Source, strings.Replace(qualityLine, "1.0", "0.0", 1))
+			}
+			w.anam.remember(t, 7)
+			w.anam.mu.Lock()
+			w.anam.head = 8
+			if kind == "named id changed" {
+				delete(w.anam.entries, propose.TypeVideoQuality)
+			}
+			w.anam.mu.Unlock()
+			want := "ready"
+			sends := 2
+			switch kind {
+			case "named id changed":
+				w.anam.holdProposal(t, propose.Source, strings.Replace(qualityLine, "1.0", "2.0", 1))
+				want, sends = "stale", 0
+			case "unnamed session member changed":
+				w.anam.holdProposal(t, propose.Source, `{"type":"media.video-quality","payload":{"id":"vq:other","session_id":"`+sid+`"}}`)
+				want, sends = "stale", 0
+			case "analysis landed then records":
+				w.anam.holdProposal(t, propose.Source, qualityLine)
+				sends = 1
+			case "reversion":
+				w.anam.remember(t, 8)
+				w.anam.mu.Lock()
+				delete(w.anam.entries, propose.TypeVideoQuality)
+				w.anam.mu.Unlock()
+				w.anam.holdProposal(t, propose.Source, strings.Replace(qualityLine, "1.0", "2.0", 1))
+				w.anam.remember(t, 8)
+				w.anam.mu.Lock()
+				w.anam.entries = w.anam.history[7]
+				w.anam.head = 9
+				w.anam.mu.Unlock()
+				want, sends = "stale", 0
+			case "history unavailable":
+				w.anam.mu.Lock()
+				w.anam.changes = []anam.Change{{Seq: 8}} // incomplete history must fail closed
+				w.anam.mu.Unlock()
+				want, sends = Unknown, 0
+			case "zero watermark":
+				header = "// watermark: 0\n"
+				fallthrough
+			default:
+				w.anam.holdProposal(t, propose.Source, `{"type":"media.video-quality","payload":{"id":"vq:elsewhere","session_id":"session:other"}}`)
+			}
+			w.anam.mu.Lock()
+			if kind != "history unavailable" {
+				facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
+				w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 2, Kind: "superseded"}}
+				if kind == "reversion" {
+					w.anam.changes = append(w.anam.changes, anam.Change{Seq: 9, FacetID: facet, ArtifactVersion: 3, Kind: "superseded"})
+				}
+			}
+			w.anam.mu.Unlock()
+			for _, source := range []string{propose.Source, propose.SourceRecords} {
+				line := qualityLine
+				if source == propose.SourceRecords {
+					line = recordsLine
+				}
+				write(t, proposalPath(w.root, source), proposalText(source, header, line))
+			}
+			r := w.status(Options{})
+			if r.Proposals.State != want || len(r.Proposals.Send) != sends {
+				t.Fatalf("%+v", r.Proposals)
+			}
+			if kind == "analysis landed then records" && (r.Proposals.Files[0].Verdict != "unchanged" || r.Proposals.Files[1].Verdict != "pending" || r.Proposals.Send[0] != r.Proposals.Files[1].Path) {
+				t.Fatal(r.Proposals)
+			}
+			if kind == "history unavailable" && r.ExitCode() != 3 {
+				t.Fatal(r)
+			}
+		})
 	}
 }

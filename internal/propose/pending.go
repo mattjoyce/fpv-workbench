@@ -100,22 +100,9 @@ func (p *Pending) checkHeaders(headers map[string]string, session, source string
 // Predict compares the file's actual lines with live facets of its source at W.
 // It uses the same hash and prediction rule as both proposal builders.
 func (p Pending) Predict(entries []anam.Entry, source string) (Counts, error) {
-	live := map[string]anam.Entry{}
-	for _, e := range entries {
-		if e.Source != source || !e.Live() {
-			continue
-		}
-		var payload struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(e.Payload, &payload) != nil || payload.ID == "" {
-			return Counts{}, errors.New("anam returned a proposal fact without an identity")
-		}
-		key := e.Type + "\x00" + payload.ID
-		if _, exists := live[key]; exists {
-			return Counts{}, errors.New("anam returned multiple live facets for one proposal identity")
-		}
-		live[key] = e
+	live, err := liveIndex(entries, source)
+	if err != nil {
+		return Counts{}, err
 	}
 	var counts Counts
 	for _, l := range p.lines {
@@ -126,6 +113,28 @@ func (p Pending) Predict(entries []anam.Entry, source string) (Counts, error) {
 		counts.add(f.Outcome)
 	}
 	return counts, nil
+}
+
+// liveIndex is the single ownership and ambiguity rule for builders and status.
+func liveIndex(entries []anam.Entry, source string) (map[string]anam.Entry, error) {
+	live := map[string]anam.Entry{}
+	for _, e := range entries {
+		if e.Source != source || !e.Live() {
+			continue
+		}
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(e.Payload, &payload) != nil || payload.ID == "" {
+			return nil, errors.New("anam returned a proposal fact without an identity")
+		}
+		key := e.Type + "\x00" + payload.ID
+		if _, exists := live[key]; exists {
+			return nil, errors.New("anam returned multiple live facets for one proposal identity")
+		}
+		live[key] = e
+	}
+	return live, nil
 }
 
 func predict(l line, live map[string]anam.Entry) (FactReport, error) {

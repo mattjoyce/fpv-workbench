@@ -127,3 +127,62 @@ func TestPendingMatchesSourceTypeAndIDAndPreservesNumberSpelling(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildersAndPendingShareLiveIndexRules(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{Source, SourceRecords} {
+		for _, kind := range []string{"other source", "duplicate", "missing id"} {
+			t.Run(source+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				var entry anam.Entry
+				var build func([]anam.Entry) error
+				if source == Source {
+					r := newRig(t)
+					p := r.mustPropose()
+					r.record.holds(p)
+					expected := r.mustPropose().Bytes
+					entry = r.record.entries[0]
+					build = func(extra []anam.Entry) error {
+						r.record.entries = append(r.record.entries, extra...)
+						got, err := r.propose()
+						if err == nil && !bytes.Equal(got.Bytes, expected) {
+							t.Error("foreign source changed analysis proposal bytes")
+						}
+						return err
+					}
+				} else {
+					r := newRecRig(t)
+					b, _ := r.must()
+					r.holdsRecords(b)
+					expected, _ := r.must()
+					entry = r.record.entries[0]
+					build = func(extra []anam.Entry) error {
+						r.record.entries = append(r.record.entries, extra...)
+						got, _, err := r.records()
+						if err == nil && !bytes.Equal(got.bytes, expected.bytes) {
+							t.Error("foreign source changed records proposal bytes")
+						}
+						return err
+					}
+				}
+				extra := entry
+				bad := kind != "other source"
+				switch kind {
+				case "other source":
+					extra.Source = "another-source"
+					extra.ContentHash = "sha256:foreign"
+				case "missing id":
+					extra.Payload = json.RawMessage(`{}`)
+				}
+				pending := Pending{lines: []line{{typ: entry.Type, payload: entry.Payload, hash: entry.ContentHash}}}
+				got, err := pending.Predict([]anam.Entry{entry, extra}, source)
+				if (err != nil) != bad || !bad && got != (Counts{New: 1}) {
+					t.Fatalf("%+v %v", got, err)
+				}
+				if err := build([]anam.Entry{extra}); (err != nil) != bad {
+					t.Fatalf("builder error %v, want bad %v", err, bad)
+				}
+			})
+		}
+	}
+}

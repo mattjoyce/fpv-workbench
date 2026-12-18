@@ -219,6 +219,8 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	decoder, stopDecoder := shareDecoder(ctx, cfg.BlackboxDecode, opt.Deadline)
 	defer stopDecoder()
+	sourceCtx, stopSources := context.WithTimeout(ctx, opt.Deadline)
+	defer stopSources()
 	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs, decoder), nil })
 	anamDone := start(ctx, "anam", opt.Deadline, func(ctx context.Context) (anam.Holdings, error) { return readHoldings(ctx, opt.Anam, r.AnamSession) })
 	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) {
@@ -228,10 +230,22 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		return readProposals(cfg.DataRoot, r.Session)
 	})
 	holdings := <-anamDone
+	proposals := <-proposalDone
+	var freshness <-chan outcome[proposalView]
+	if proposals.err == nil && holdings.err == nil {
+		view := proposals.v
+		deadline, _ := sourceCtx.Deadline()
+		freshness = start(sourceCtx, "proposal freshness", max(time.Until(deadline), time.Millisecond), func(ctx context.Context) (proposalView, error) {
+			return checkFreshness(ctx, opt.Anam, view, holdings.v, r.AnamSession)
+		})
+	}
 	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
 	dependency = r.markAnam(files, holdings) || dependency
 	dependency = markAligned(files, <-alignDone) || dependency
-	dependency = r.markProposals(<-proposalDone, holdings) || dependency
+	if freshness != nil {
+		proposals = <-freshness
+	}
+	dependency = r.markProposals(proposals, holdings) || dependency
 	r.Files = files
 	r.Summary = summarize(files)
 	if dependency {

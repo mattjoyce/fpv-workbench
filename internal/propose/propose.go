@@ -304,13 +304,9 @@ func (b *build) prepare(ctx context.Context) error {
 		return fmt.Errorf("%w: reading the facts Anam holds: %w", ErrNotAnswering, err)
 	}
 	b.facets = got
-	for _, e := range got.Entries {
-		var p struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(e.Payload, &p) == nil && p.ID != "" {
-			b.live[e.Type+"\x00"+p.ID] = e
-		}
+	b.live, err = liveIndex(got.Entries, Source)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	return nil
 }
