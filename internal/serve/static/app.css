@@ -15,7 +15,7 @@ button.ghost { background: none; }
 .clock { font: 600 20px/1 ui-monospace, monospace; color: var(--play); }
 .muted { color: var(--muted); } .small { font-size: 12px; } .spacer { flex: 1; }
 #help { padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-areas: "stage aside" "charts aside" "notes notes"; gap: 12px; padding: 12px 16px; align-items: start; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-areas: "stage aside" "charts aside" "notes aside"; gap: 12px; padding: 12px 16px; align-items: start; }
 .stage { grid-area: stage; } aside { grid-area: aside; position: sticky; top: 8px; } .charts { grid-area: charts; } .notes { grid-area: notes; }
 .stage { min-width: 0; }
 .video-wrap { position: relative; background: #000; aspect-ratio: 3 / 2; border-radius: 6px; overflow: hidden; }
