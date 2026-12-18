@@ -27,8 +27,9 @@ func (r Report) WriteText(w io.Writer) error {
 	default:
 		p.linef("anam: unknown, %s", r.Anam.Reason)
 	}
+	p.proposals(r.Proposals)
 	p.linef("%d files", len(r.Files))
-	for _, col := range []string{ColExtracted, ColAligned, ColProposed, ColAnam} {
+	for _, col := range []string{ColExtracted, ColAligned, ColAnam} {
 		var parts []string
 		for _, state := range sortedStates(r.Summary[col]) {
 			parts = append(parts, fmt.Sprintf("%d %s", r.Summary[col][state], state))
@@ -41,9 +42,9 @@ func (r Report) WriteText(w io.Writer) error {
 	prefix := "flights/" + r.Session + "/evidence/"
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	p.w = tw
-	p.linef("FILE\tKIND\tEXTRACTED\tALIGNED\tPROPOSED\tON ANAM")
+	p.linef("FILE\tKIND\tEXTRACTED\tALIGNED\tON ANAM")
 	for _, f := range r.Files {
-		p.linef("%s\t%s\t%s\t%s\t%s\t%s", strings.TrimPrefix(f.Path, prefix), f.Kind, f.Extracted.State, f.Aligned.State, f.Proposed.State, f.Anam.State)
+		p.linef("%s\t%s\t%s\t%s\t%s", strings.TrimPrefix(f.Path, prefix), f.Kind, f.Extracted.State, f.Aligned.State, f.Anam.State)
 	}
 	if err := tw.Flush(); err != nil && p.err == nil {
 		p.err = err
@@ -77,7 +78,7 @@ func notes(files []File, prefix string) []string {
 		for _, c := range []struct {
 			col string
 			m   Mark
-		}{{ColExtracted, f.Extracted}, {ColAligned, f.Aligned}, {ColProposed, f.Proposed}, {ColAnam, f.Anam}} {
+		}{{ColExtracted, f.Extracted}, {ColAligned, f.Aligned}, {ColAnam, f.Anam}} {
 			if c.m.Reason == "" {
 				continue
 			}

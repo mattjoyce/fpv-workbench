@@ -1,5 +1,5 @@
 // Package status says what the workbench knows of one session, per evidence
-// file: extracted or not, aligned or not, proposed or not, on Anam or not.
+// file: extracted or not, aligned or not, on Anam or not, and pending proposal files.
 //
 // It reads the session folder, the cache and Anam, and changes none of them.
 // The aligned column is worked out from the cached traces by an Aligner, which
@@ -40,7 +40,7 @@ import (
 )
 
 // ReportSchema names the status report in the CLI contract.
-const ReportSchema = "workbench.status/1"
+const ReportSchema = "workbench.status/2"
 
 // The states of one column for one file.
 const (
@@ -66,7 +66,6 @@ const (
 const (
 	ColExtracted = "extracted"
 	ColAligned   = "aligned"
-	ColProposed  = "proposed"
 	ColAnam      = "on_anam"
 )
 
@@ -85,7 +84,6 @@ type File struct {
 	Declared  bool   `json:"digest_declared"`
 	Extracted Mark   `json:"extracted"`
 	Aligned   Mark   `json:"aligned"`
-	Proposed  Mark   `json:"proposed"`
 	Anam      Mark   `json:"on_anam"`
 	// AnamFacts are the ids of the live facts that name this file's bytes.
 	AnamFacts []string `json:"anam_facts,omitempty"`
@@ -114,6 +112,7 @@ type Report struct {
 	Error       string    `json:"error,omitempty"`
 	Anam        AnamState `json:"anam"`
 	Files       []File    `json:"files"`
+	Proposals   Proposals `json:"proposals"`
 	// Summary counts the files in each state, per column.
 	Summary map[string]map[string]int `json:"summary"`
 
@@ -166,7 +165,7 @@ type Options struct {
 	// Align fills the aligned column. Nil leaves it unknown.
 	Align Aligner
 	// Deadline bounds the folder read, and then each source's whole read: the
-	// cache (with the decoder's version), Anam (with the token file) and align,
+	// cache (with the decoder's version), Anam (with the token file), proposals and align,
 	// which run at once. Zero is 30 seconds.
 	Deadline time.Duration
 }
@@ -176,13 +175,13 @@ type Options struct {
 func ErrorReport(version, session string, err error, code int) Report {
 	return Report{
 		Schema: ReportSchema, Version: version, Session: session, Error: err.Error(), Files: []File{},
-		Anam: AnamState{State: Unknown, Reason: "not read"}, Summary: summarize(nil), code: code,
+		Anam: AnamState{State: Unknown, Reason: "not read"}, Summary: summarize(nil), Proposals: unknownProposals("not read"), code: code,
 	}
 }
 
 // Run builds the status of one session. It always returns a report.
 func Run(ctx context.Context, cfg config.Config, name string, opt Options) Report {
-	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Files: []File{}, Anam: AnamState{State: Unknown}}
+	r := Report{Schema: ReportSchema, Version: opt.Version, Session: extract.SessionName(name), Files: []File{}, Anam: AnamState{State: Unknown}, Proposals: unknownProposals("not read")}
 	if opt.Deadline <= 0 {
 		opt.Deadline = 30 * time.Second
 	}
@@ -208,7 +207,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	for i, lf := range local.files {
 		files[i] = File{Path: lf.path, Kind: lf.kind, SHA256: lf.sha256, Declared: lf.declared}
 	}
-	// The cache, Anam and align are read at once, each under the deadline. A
+	// The cache, Anam, proposals and align are read at once, each under the deadline. A
 	// read builds its own result and returns it; it shares nothing with the
 	// report, so a read abandoned on a hung mount or a blocked token file cannot
 	// change the report after Run has returned.
@@ -225,10 +224,14 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) {
 		return readAligned(ctx, opt.Align, r.Session, decoder)
 	})
+	proposalDone := start(ctx, "proposals", opt.Deadline, func(context.Context) (proposalView, error) {
+		return readProposals(cfg.DataRoot, r.Session)
+	})
+	holdings := <-anamDone
 	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
-	dependency = r.markAnam(files, <-anamDone) || dependency
+	dependency = r.markAnam(files, holdings) || dependency
 	dependency = markAligned(files, <-alignDone) || dependency
-	markProposed(files)
+	dependency = r.markProposals(<-proposalDone, holdings) || dependency
 	r.Files = files
 	r.Summary = summarize(files)
 	if dependency {
@@ -621,24 +624,11 @@ func markAligned(files []File, read outcome[map[string]Mark]) (dependency bool) 
 	return dependency || errors.Is(read.err, config.ErrNotAnswering) || errors.Is(read.err, ErrDependency)
 }
 
-// markProposed fills the proposed column. The workbench writes no proposals
-// before rung 3.3, and the facts files anam_measure.py writes in fpv are not
-// read, so a measured file's state is unknown.
-func markProposed(files []File) {
-	for i := range files {
-		files[i].Proposed = Mark{State: NotApplicable}
-		if onAnam(files[i].Kind) {
-			files[i].Proposed = Mark{State: Unknown, Reason: "workbench propose is rung 3.3; proposals from anam_measure.py are not read"}
-		}
-	}
-}
-
 func summarize(files []File) map[string]map[string]int {
-	out := map[string]map[string]int{ColExtracted: {}, ColAligned: {}, ColProposed: {}, ColAnam: {}}
+	out := map[string]map[string]int{ColExtracted: {}, ColAligned: {}, ColAnam: {}}
 	for _, f := range files {
 		out[ColExtracted][f.Extracted.State]++
 		out[ColAligned][f.Aligned.State]++
-		out[ColProposed][f.Proposed.State]++
 		out[ColAnam][f.Anam.State]++
 	}
 	return out

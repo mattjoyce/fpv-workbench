@@ -81,24 +81,12 @@ func (b *recBuild) validate() error {
 // diff says what a submission of each line would do, by Anam's own hash rule.
 func (b *recBuild) diff() error {
 	for _, l := range b.lines {
-		fr := FactReport{Type: l.typ, ID: l.id, Hash: l.hash, Outcome: OutcomeNew}
-		c := b.rep.Summary[l.typ]
-		if e, ok := b.live[l.typ+"\x00"+l.id]; ok {
-			fr.Held = e.ContentHash
-			if e.ContentHash == l.hash {
-				fr.Outcome = OutcomeUnchanged
-				c.Unchanged++
-			} else {
-				fr.Outcome = OutcomeSupersede
-				c.Supersede++
-				var err error
-				if fr.Changes, err = diffPayloads(e.Payload, l.payload); err != nil {
-					return err
-				}
-			}
-		} else {
-			c.New++
+		fr, err := predict(l, b.live)
+		if err != nil {
+			return err
 		}
+		c := b.rep.Summary[l.typ]
+		c.add(fr.Outcome)
 		b.rep.Summary[l.typ] = c
 		b.rep.Facts = append(b.rep.Facts, fr)
 	}
