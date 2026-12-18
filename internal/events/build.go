@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
 // place is where an arm sits on the radio clock, when it does.
@@ -65,7 +67,11 @@ func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 	peak := inc.Jolts[inc.Peak]
 	thr, width := peak.Throttle, peak.WidthMs
 	last := ms(inc.Jolts[len(inc.Jolts)-1].OffsetS)
-	v := Values{Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, Throttle: &thr, LastJoltS: &last}
+	v := Values{Rest: inc.Rest, Jolts: len(inc.Jolts), PeakG: round(peak.G, 1), WidthMs: &width, LastJoltS: &last}
+	if thr != traces.Missing {
+		// A row without a throttle reading says nothing, so the value is left out.
+		v.Throttle = &thr
+	}
 	for _, j := range inc.Jolts {
 		v.JoltG = append(v.JoltG, round(j.G, 1))
 	}
@@ -78,6 +84,9 @@ func (b builder) incident(src Source, arm Arm, inc Incident, pl place) Event {
 		title = "touchdown and disarm"
 		if inc.Class == Crash {
 			title = "crash, ended " + lie(arm.End)
+			if inc.Rest != nil {
+				then = fmt.Sprintf("then stayed down at zero throttle for %s s until the arm ended %s", g1(inc.Rest.DurationS), arm.End)
+			}
 		}
 	case Takeoff:
 		title, then = "bump on takeoff, flew on", "then flying went on"

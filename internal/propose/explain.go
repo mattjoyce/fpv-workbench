@@ -337,7 +337,13 @@ func (b *recBuild) explainEvent(f *recFact, rep *ExplainReport) {
 	switch {
 	case f.Match != nil:
 		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the one Anam already holds: the detected event is %.3f s from it, by %s (the tolerance is %.1f s). An id names no class and no clock, so a better alignment or a better classifier does not move it.", *f.Match.DistanceS, f.Match.Basis, MatchToleranceS))
-		rep.Why = append(rep.Why, "The measured fields (time, log, offset, clip, values, flight) are the evidence's now. The judged fields (kind, severity, title, detail, note, evidence, inferred) are what Anam holds, so what a person wrote or confirmed stands.")
+		var live fields
+		_ = json.Unmarshal(f.Live.Payload, &live)
+		if refreshLateCrash(*e, live) {
+			rep.Why = append(rep.Why, "Continuous post-impact rest at zero throttle corrects the inferred v1 knock. Its exact machine defaults are refreshed under the existing id. Human edits would block this refresh.")
+		} else {
+			rep.Why = append(rep.Why, "The measured fields (time, log, offset, clip, values, flight) are the evidence's now. The judged fields (kind, severity, title, detail, note, evidence, inferred) are what Anam holds, so what a person wrote or confirmed stands.")
+		}
 	default:
 		rep.Why = append(rep.Why, "Its id is new: it names the log's twelve digits and the event's offset in the log's own clock, which nothing the workbench improves can change. It goes to Anam marked inferred, with a note that nobody has checked it on video (review Q4).")
 	}
