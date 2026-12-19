@@ -30,8 +30,11 @@ const inv = (x) => T + AX.K * Math.sinh(x);
 
 const fmt = (t, d = 1) => {
   if (!isFinite(t)) return "--:--:--";
-  const s = new Date(t * 1000).toLocaleTimeString("en-GB", { timeZone: TZ, hour12: false });
-  const frac = (t % 1).toFixed(d).slice(1);
+  // Round to the digits shown first, so .96 reads as the next second's .0 and not the last second's.
+  const r = Math.round(t * 10 ** d) / 10 ** d;
+  const whole = Math.floor(r);
+  const s = new Date(whole * 1000).toLocaleTimeString("en-GB", { timeZone: TZ, hour12: false });
+  const frac = (r - whole).toFixed(d).slice(1);
   return s + (d ? frac : "");
 };
 const offsetOf = (iso) => (iso.match(/([+-]\d\d:\d\d|Z)$/) || ["+11:00"])[0];
