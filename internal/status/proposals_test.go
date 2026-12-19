@@ -526,3 +526,31 @@ func TestFreshnessReadsOnlyTheSubmittersSourceTypeWindows(t *testing.T) {
 		})
 	}
 }
+
+// An all-unchanged file needs no freshness, so a freshness error for it, such as
+// a header W with no remembered history, cannot block a pending file.
+func TestAnUnchangedFilesFreshnessErrorDoesNotBlockAPendingFile(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.anam.holdProposal(t, propose.Source, qualityLine)
+	w.anam.remember(t, 7) // history for the records header, none for the analysis header at 6
+	w.anam.mu.Lock()
+	w.anam.head = 8
+	facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
+	w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 1, Kind: "admitted"}}
+	w.anam.mu.Unlock()
+	write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 6\n", qualityLine))
+	write(t, proposalPath(w.root, propose.SourceRecords), proposalText(propose.SourceRecords, "// watermark: 7\n", recordsLine))
+	r := w.status(Options{})
+	p := r.Proposals
+	if len(p.Files) != 2 {
+		t.Fatalf("%+v", p)
+	}
+	a, rec := p.Files[0], p.Files[1]
+	if r.ExitCode() != 0 || p.State != "ready" || a.Verdict != "unchanged" || a.State != "ready" || rec.Verdict != "pending" || len(p.Send) != 1 || p.Send[0] != rec.Path {
+		t.Fatalf("exit %d, analysis %+v, records %+v, proposals %+v", r.ExitCode(), a, rec, p)
+	}
+	if a.Counts == nil || *a.Counts != (propose.Counts{Unchanged: 1}) {
+		t.Errorf("counts %+v", a.Counts)
+	}
+}
