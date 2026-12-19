@@ -188,14 +188,14 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	// The folder read and the hashing of undeclared logs run in one goroutine
 	// under the deadline. On a hung mount that goroutine stays blocked in its
 	// syscall and is abandoned; the report says the data root is not answering.
-	local, err := config.Within("data root", opt.Deadline, func() (localView, error) { return readLocal(cfg.DataRoot, r.Session) })
+	local, err := config.WithinContext(ctx, "data root", opt.Deadline, func() (localView, error) { return readLocal(cfg.DataRoot, r.Session) })
 	if err != nil {
 		// A session that is not there, or a folder that is not valid evidence, is
 		// the caller's input. A data root that is gone or silent, and a folder
 		// the filesystem failed to read, are a dependency.
 		r.Error, r.code = err.Error(), 2
 		var root rootError
-		if errors.Is(err, config.ErrNotAnswering) || errors.As(err, &root) || errors.Is(err, session.ErrUnreadable) {
+		if errors.Is(err, config.ErrNotAnswering) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &root) || errors.Is(err, session.ErrUnreadable) {
 			r.code = 3
 		}
 		r.Anam.Reason = "not read: the session folder could not be read"
@@ -219,8 +219,8 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	decoder, stopDecoder := shareDecoder(ctx, cfg.BlackboxDecode, opt.Deadline)
 	defer stopDecoder()
-	sourceCtx, stopSources := context.WithTimeout(ctx, opt.Deadline)
-	defer stopSources()
+	// The sources share one deadline, from here. The freshness read gets what is left of it.
+	sourceDeadline := time.Now().Add(opt.Deadline)
 	cacheDone := start(ctx, "cache", opt.Deadline, func(ctx context.Context) (extractedView, error) { return readExtracted(ctx, cfg, logs, decoder), nil })
 	anamDone := start(ctx, "anam", opt.Deadline, func(ctx context.Context) (anam.Holdings, error) { return readHoldings(ctx, opt.Anam, r.AnamSession) })
 	alignDone := start(ctx, "align", opt.Deadline, func(ctx context.Context) (map[string]Mark, error) {
@@ -230,7 +230,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		return readProposals(cfg.DataRoot, r.Session)
 	})
 	holdings := <-anamDone
-	freshness := startFreshness(sourceCtx, opt.Anam, <-proposalDone, holdings, r.AnamSession)
+	freshness := startFreshness(ctx, sourceDeadline, opt.Anam, <-proposalDone, holdings, r.AnamSession)
 	dependency := markExtracted(files, local.hashErrs, <-cacheDone)
 	dependency = r.markAnam(files, holdings) || dependency
 	dependency = markAligned(files, <-alignDone) || dependency
@@ -309,7 +309,7 @@ func start[T any](ctx context.Context, what string, d time.Duration, read func(c
 	go func() {
 		rctx, cancel := context.WithTimeout(ctx, d)
 		defer cancel()
-		v, err := config.Within(what, d+grace, func() (T, error) { return read(rctx) })
+		v, err := config.WithinContext(ctx, what, d+grace, func() (T, error) { return read(rctx) })
 		done <- outcome[T]{v, err}
 	}()
 	return done
@@ -343,8 +343,14 @@ var statRoot = os.Stat
 // since its bytes are its cache key; logs are small. A video or audio file is
 // never hashed here.
 func readLocal(dataRoot, name string) (localView, error) {
-	if _, err := statRoot(dataRoot); err != nil {
+	info, err := statRoot(dataRoot)
+	if err != nil {
 		return localView{}, rootError{fmt.Errorf("data root: %w", err)}
+	}
+	// A data root that is a file is as unusable as one that is gone. It is the
+	// machine's setting and not the caller's session, so it is a dependency.
+	if !info.IsDir() {
+		return localView{}, rootError{fmt.Errorf("data root: %s is not a directory", dataRoot)}
 	}
 	folder, err := session.ReadFolder(dataRoot, name)
 	if err != nil {

@@ -36,6 +36,11 @@ func (s series) rest(jolt float64, p Params) *RestEvidence {
 		for b < n && s.t[b]-s.t[a] < p.RestWindowS {
 			b++
 		}
+		// A tail shorter than a window is judged with the last full window, so that
+		// its few samples get a median and not their own spike.
+		if b < n && s.t[n-1]-s.t[b] < p.RestWindowS {
+			b = n
+		}
 		sumGyro, gyroOK := 0.0, haveGyro
 		for i := a; i < b; i++ {
 			if math.IsNaN(s.acc[i]) || math.IsNaN(s.z[i]) || s.throttle[i] == traces.Missing || s.throttle[i] != p.ZeroThrottle {

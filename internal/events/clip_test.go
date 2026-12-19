@@ -114,3 +114,33 @@ func TestTheFitOnTheEventsOwnLogWinsOverAnEarlierClipReachedByTheRadioClock(t *t
 		t.Fatalf("%+v", ref)
 	}
 }
+
+// A clip fitted to the event's own log that puts the event outside itself says the
+// event is not in the clip. The radio clock does not overrule that fit, since
+// BasisRadioClock is for a clip that was not fitted to the log.
+func TestAClipFittedToTheLogButNotCoveringTheEventIsNotReachedByTheRadioClock(t *testing.T) {
+	t.Parallel()
+	both := aClip()
+	both.ClipPlacements = append(both.ClipPlacements, align.ClipPlacement{
+		File: clipFile, ReferenceFile: logB, ReferenceLog: 1, OffsetMs: 5, UncertaintyMs: 30, ClipRate: align.RateNTSC,
+		ChainUncertaintyMs: i64(60),
+	})
+	other := aClip()
+	other.File, other.SHA256 = "flights/s/evidence/video/VID00002.mov", "ef"+"cdef0123456789"
+	other.Clip.StartMs = 1_000_010
+	other.ClipPlacements = other.ClipPlacements[:1]
+	other.ClipPlacements[0].File = other.File
+	dur := map[string]float64{clipFile: 100, other.File: 100}
+
+	// The fit to logB puts the event 5 ms before the clip, while the clip's start
+	// (from logA, the better chain) puts it 15 ms in.
+	at := At{File: logB, Log: 1, OffsetS: 0, InstantMs: 1_000_015, HasInstant: true}
+	if ref := NewClips([]align.Result{both}, dur).Locate(at); ref != nil {
+		t.Fatalf("the clip fitted to the log was reached by %s: %+v", ref.Basis, ref)
+	}
+	// Another clip that was not fitted to logB is still reached through the radio clock.
+	ref := NewClips([]align.Result{both, other}, dur).Locate(at)
+	if ref == nil || ref.File != other.File || ref.Basis != BasisRadioClock {
+		t.Fatalf("%+v", ref)
+	}
+}

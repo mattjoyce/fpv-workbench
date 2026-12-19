@@ -37,6 +37,14 @@ func bounded[T any](what string, fn func() (T, error)) (T, error) {
 // answers or the process exits, and its result is dropped. The error names what
 // did not answer and matches ErrNotAnswering.
 func Within[T any](what string, d time.Duration, fn func() (T, error)) (T, error) {
+	return WithinContext(context.Background(), what, d, fn)
+}
+
+// WithinContext is Within that also stops waiting when ctx ends. A call that is
+// still running then is abandoned in the same way, and the error wraps the
+// context's, so errors.Is(err, context.Canceled) says an interrupt and not a
+// mount that did not answer.
+func WithinContext[T any](ctx context.Context, what string, d time.Duration, fn func() (T, error)) (T, error) {
 	type outcome struct {
 		v   T
 		err error
@@ -48,6 +56,9 @@ func Within[T any](what string, d time.Duration, fn func() (T, error)) (T, error
 	select {
 	case o := <-done:
 		return o.v, o.err
+	case <-ctx.Done():
+		var zero T
+		return zero, fmt.Errorf("%s: %w", what, context.Cause(ctx))
 	case <-timer.C:
 		var zero T
 		return zero, fmt.Errorf("%s %w after %s", what, ErrNotAnswering, d)

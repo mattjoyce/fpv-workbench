@@ -577,6 +577,20 @@ func TestStatusOfAnUnknownSession(t *testing.T) {
 	}
 }
 
+// A data root that is a regular file is the machine's setting gone wrong, as one
+// that is not there is, and is a dependency.
+func TestStatusOnADataRootThatIsAFileIsADependency(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	file := w.cfg
+	file.DataRoot = filepath.Join(t.TempDir(), "root-file")
+	write(t, file.DataRoot, "not a directory")
+	r := Run(context.Background(), file, name, Options{Version: "test"})
+	if r.ExitCode() != 3 || r.OK || !strings.Contains(r.Error, "data root") || !strings.Contains(r.Error, "not a directory") {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
 // A folder the filesystem fails to read after the data root answered is a
 // dependency down, exit 3, and not a usage error.
 func TestStatusOfAnUnreadableFolderIsExit3(t *testing.T) {
@@ -622,6 +636,26 @@ func TestStatusOnAHungDataRootIsNotAnswering(t *testing.T) {
 		t.Fatalf("status waited %s on a hung data root", took)
 	}
 	if r.ExitCode() != 3 || !strings.Contains(r.Error, "data root not answering") {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
+// A caller that stops waiting is not kept by a hung data root for the whole
+// deadline. This test makes the data root hang for the whole package, so it is not
+// parallel.
+func TestStatusOnAHungDataRootStopsWhenTheCallerDoes(t *testing.T) {
+	w := newWorld(t)
+	release := make(chan struct{})
+	hung.Store(&release)
+	t.Cleanup(func() { hung.Store(nil); close(release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	r := Run(ctx, w.cfg, name, Options{Version: "test", Deadline: 5 * time.Second})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("status waited %s on a hung data root after its caller gave up", took)
+	}
+	if r.ExitCode() != 3 || !strings.Contains(r.Error, context.DeadlineExceeded.Error()) {
 		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
 	}
 }

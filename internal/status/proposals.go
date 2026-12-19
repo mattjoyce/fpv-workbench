@@ -115,13 +115,12 @@ func readProposal(root *os.Root, file, session, source string) (p propose.Pendin
 
 // startFreshness starts as soon as holdings and the outbox are read, independently
 // of cache and alignment. A blocked history read gets only the remaining deadline.
-func startFreshness(ctx context.Context, h Holdings, proposals outcome[proposalView], holdings outcome[anam.Holdings], session string) <-chan outcome[proposalView] {
+func startFreshness(ctx context.Context, deadline time.Time, h Holdings, proposals outcome[proposalView], holdings outcome[anam.Holdings], session string) <-chan outcome[proposalView] {
 	if proposals.err != nil || holdings.err != nil {
 		done := make(chan outcome[proposalView], 1)
 		done <- proposals
 		return done
 	}
-	deadline, _ := ctx.Deadline()
 	return start(ctx, "proposal freshness", max(time.Until(deadline), time.Millisecond), func(ctx context.Context) (proposalView, error) {
 		return checkFreshness(ctx, h, proposals.v, holdings.v, session)
 	})
@@ -133,6 +132,12 @@ func checkFreshness(ctx context.Context, h Holdings, view proposalView, holdings
 	for i := range view.files {
 		f := &view.files[i]
 		if f.file.Reason != "" {
+			continue
+		}
+		// A file with nothing to send needs no freshness, and a history read for it
+		// would spend the deadline the pending file after it needs. A file that will
+		// not predict is reported by markProposals with the same error.
+		if counts, err := f.pending.Predict(holdings.Entries, f.file.Source); err != nil || counts.New+counts.Supersede == 0 {
 			continue
 		}
 		fresh, err := f.pending.Fresh(ctx, reader, anam.Facets{W: holdings.W, Entries: holdings.Entries}, session, f.file.Source)
@@ -161,6 +166,13 @@ func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam
 				f.Reason = err.Error()
 				break
 			}
+			if counts.New+counts.Supersede == 0 {
+				// Already admitted files need no submission and cannot block the next
+				// source, so their freshness is not asked and nothing of it can block.
+				f.Counts = &counts
+				f.State, f.Verdict = "ready", "unchanged"
+				break
+			}
 			if pending.freshErr != nil {
 				f.Reason = pending.freshErr.Error()
 				break
@@ -170,8 +182,6 @@ func (r *Report) markProposals(read outcome[proposalView], holdings outcome[anam
 			f.WatermarkMatches = &matches
 			f.State, f.Verdict = "ready", "unchanged"
 			switch {
-			case counts.New+counts.Supersede == 0:
-				// Already admitted files need no submission and cannot block the next source.
 			case !matches:
 				f.State, f.Verdict = "stale", "stale"
 				f.Reason = "guarded proposal facts changed since header W"

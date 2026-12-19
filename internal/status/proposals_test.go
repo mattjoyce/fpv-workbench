@@ -526,3 +526,57 @@ func TestFreshnessReadsOnlyTheSubmittersSourceTypeWindows(t *testing.T) {
 		})
 	}
 }
+
+// An all-unchanged file needs no freshness, so a freshness error for it, such as
+// a header W with no remembered history, cannot block a pending file.
+func TestAnUnchangedFilesFreshnessErrorDoesNotBlockAPendingFile(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.anam.holdProposal(t, propose.Source, qualityLine)
+	w.anam.remember(t, 7) // history for the records header, none for the analysis header at 6
+	w.anam.mu.Lock()
+	w.anam.head = 8
+	facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
+	w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 1, Kind: "admitted"}}
+	w.anam.mu.Unlock()
+	write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 6\n", qualityLine))
+	write(t, proposalPath(w.root, propose.SourceRecords), proposalText(propose.SourceRecords, "// watermark: 7\n", recordsLine))
+	r := w.status(Options{})
+	p := r.Proposals
+	if len(p.Files) != 2 {
+		t.Fatalf("%+v", p)
+	}
+	a, rec := p.Files[0], p.Files[1]
+	if r.ExitCode() != 0 || p.State != "ready" || a.Verdict != "unchanged" || a.State != "ready" || rec.Verdict != "pending" || len(p.Send) != 1 || p.Send[0] != rec.Path {
+		t.Fatalf("exit %d, analysis %+v, records %+v, proposals %+v", r.ExitCode(), a, rec, p)
+	}
+	if a.Counts == nil || *a.Counts != (propose.Counts{Unchanged: 1}) {
+		t.Errorf("counts %+v", a.Counts)
+	}
+}
+
+// A source stuck where no context reaches is not waited for after the caller has
+// gone, however much of the deadline is left.
+func TestASourceStuckPastItsContextIsNotWaitedForAfterTheCallerGivesUp(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	opt := Options{Version: "test", Deadline: 5 * time.Second, Align: aligner{block: block}}
+	c, err := anam.New(w.cfg.AnamURL, w.cfg.TokenFile, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	opt.Anam = anam.NewReader(c)
+	start := time.Now()
+	r := Run(ctx, w.cfg, name, opt)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("status waited %s after its caller gave up", took)
+	}
+	if r.ExitCode() != 3 {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}
