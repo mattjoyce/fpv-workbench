@@ -191,7 +191,7 @@ function tick() {
 video.addEventListener("ended", () => {
   const i = B.recordings.indexOf(rec);
   const next = B.recordings[i + 1];
-  if (next && next.start - (rec.start + rec.duration_s) < 120) seek(next.start, true);
+  if (next && next.start - (rec.start + (rec.duration_s || 0)) < 120) seek(next.start, true);
 });
 video.addEventListener("pause", () => update(rec ? rec.start + video.currentTime : T));
 video.addEventListener("play", () => update(T));
@@ -577,11 +577,12 @@ let stripScale = null;
 function drawStrip() {
   const el = $("strip");
   const t0 = Math.min(...B.flights.map((f) => f.start), ...B.recordings.map((r) => r.start)) - 20;
-  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.recordings.map((r) => r.start + r.duration_s)) + 20;
+  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.recordings.map((r) => r.start + (r.duration_s || 0))) + 20;
+  if (!(t1 > t0)) { el.innerHTML = ""; stripScale = null; return; } // no flight and no clip: nothing to draw
   const W = 1000, H = 56, X = (t) => ((t - t0) / (t1 - t0)) * W;
   stripScale = { t0, t1, X };
   let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-  for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + r.duration_s) - X(r.start)}" height="8" fill="#3a4550"/>`;
+  for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + (r.duration_s || 0)) - X(r.start)}" height="8" fill="#3a4550"/>`;
   for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${f.pack}</text>`;
   for (const b of B.blackbox) {
     const turtle = B.events.some((e) => e.log_id === b.id && e.kind === "turtle");
@@ -600,7 +601,7 @@ function stripHead() { const h = document.getElementById("strip-head"); if (h &&
 
 // the clip row: the whole clip on screen (or the pack, if there is no clip), with seconds marked
 function clipSpan() {
-  if (rec) return [rec.start, rec.start + rec.duration_s, rec.path.split("/").pop()];
+  if (rec) return [rec.start, rec.start + (rec.duration_s || 0), rec.path.split("/").pop()];
   if (pack) return [pack.start - 10, pack.end + 10, `pack ${pack.pack}, no video`];
   return null;
 }
@@ -608,7 +609,9 @@ let clipKey = null;
 function drawClipRow() {
   const el = $("cliprow"); const sp = clipSpan();
   if (!sp) { el.innerHTML = ""; clipKey = null; return; }
-  const [c0, c1, name] = sp; const W = 1000, H = 40, X = (t) => ((t - c0) / (c1 - c0)) * W;
+  const [c0, c1, name] = sp;
+  if (!(c1 > c0)) { el.innerHTML = ""; clipKey = null; return; } // a clip with no length has no ticks to draw, and no end to stop at
+  const W = 1000, H = 40, X = (t) => ((t - c0) / (c1 - c0)) * W;
   const key = `${name}|${[...hidden].join()}`;
   if (key !== clipKey) {
     clipKey = key;
