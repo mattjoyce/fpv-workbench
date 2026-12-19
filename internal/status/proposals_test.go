@@ -554,3 +554,29 @@ func TestAnUnchangedFilesFreshnessErrorDoesNotBlockAPendingFile(t *testing.T) {
 		t.Errorf("counts %+v", a.Counts)
 	}
 }
+
+// A source stuck where no context reaches is not waited for after the caller has
+// gone, however much of the deadline is left.
+func TestASourceStuckPastItsContextIsNotWaitedForAfterTheCallerGivesUp(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	opt := Options{Version: "test", Deadline: 5 * time.Second, Align: aligner{block: block}}
+	c, err := anam.New(w.cfg.AnamURL, w.cfg.TokenFile, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	opt.Anam = anam.NewReader(c)
+	start := time.Now()
+	r := Run(ctx, w.cfg, name, opt)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("status waited %s after its caller gave up", took)
+	}
+	if r.ExitCode() != 3 {
+		t.Fatalf("exit %d", r.ExitCode())
+	}
+}

@@ -626,6 +626,26 @@ func TestStatusOnAHungDataRootIsNotAnswering(t *testing.T) {
 	}
 }
 
+// A caller that stops waiting is not kept by a hung data root for the whole
+// deadline. This test makes the data root hang for the whole package, so it is not
+// parallel.
+func TestStatusOnAHungDataRootStopsWhenTheCallerDoes(t *testing.T) {
+	w := newWorld(t)
+	release := make(chan struct{})
+	hung.Store(&release)
+	t.Cleanup(func() { hung.Store(nil); close(release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	r := Run(ctx, w.cfg, name, Options{Version: "test", Deadline: 5 * time.Second})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("status waited %s on a hung data root after its caller gave up", took)
+	}
+	if r.ExitCode() != 3 || !strings.Contains(r.Error, context.DeadlineExceeded.Error()) {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
 // blockedCaches holds the cache directories whose open blocks, as it would on
 // a dead disk, each with the channel that releases it. The hook is set once,
 // in init, and blocks only the paths a test names, so the tests stay parallel.
