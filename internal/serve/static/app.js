@@ -398,7 +398,7 @@ function roundedSquare(ctx, x, y, s, r) {
 }
 // One gimbal, its housing a square of side s at (x, y). nx and ny are the stick, -1 to 1, y up.
 function gimbal(ctx, x, y, s, nx, ny, dim) {
-  const cx = x + s / 2, cy = y + s / 2, half = s * 0.42, hair = Math.max(1, s * 0.008);
+  const cx = x + s / 2, cy = y + s / 2, half = s * 0.40, hair = Math.max(1, s * 0.008);
   ctx.save();
   ctx.globalAlpha = dim ? 0.4 : 0.88;
   // housing: black, with a drop shadow and a bevel lit from the top left
@@ -438,7 +438,8 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   ctx.beginPath(); ctx.moveTo(cx + drop, cy + drop); ctx.lineTo(px + drop, py + drop); ctx.stroke();
   ctx.strokeStyle = "#7a8088"; ctx.lineWidth = s * 0.032;
   ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
-  const cap = s * 0.065; // the cap at full travel stays inside the housing (0.42 + 0.065 < 0.5)
+  // the cap at full travel stays inside the housing: its centre is 0.40 out, its shadow is offset 0.035 and its radius is 0.065, so 0.50 at the edge; on the diagonal the housing corner radius (0.07) leaves under 0.002 of the side over
+  const cap = s * 0.065;
   ctx.fillStyle = "rgba(0,0,0,0.45)";
   ctx.beginPath(); ctx.arc(px + drop * 1.4, py + drop * 1.4, cap, 0, Math.PI * 2); ctx.fill();
   const top = ctx.createRadialGradient(px - cap * 0.35, py - cap * 0.4, cap * 0.1, px, py, cap);
@@ -774,53 +775,85 @@ $("sticks").onchange = (e) => {
   }
   if (saved === "0") setSticks(false);
 }
-// The video box fits the window by default (CSS). Dragging the grip on its bottom edge sets its height in
-// pixels; the width follows at 3:2 and never passes the column. Double-click, or Home, goes back to fit.
-// The choice is remembered like the speed. The sticks canvas follows through its ResizeObserver.
+// The video box fits the window by default: the CSS caps its height at 100dvh less --chrome, and --chrome
+// is measured below from the real layout (262 px in the CSS until the first measure). Dragging the grip on
+// its bottom edge sets its height in pixels; the width follows at 3:2 and never passes the column.
+// Double-click, or Home, goes back to fit. The choice is remembered like the speed (a deliberate size
+// bigger than fit is kept as it is). The sticks canvas follows through its ResizeObserver.
 const vbox = document.querySelector(".video-wrap");
 const vgrip = $("vsize");
-const BOX_MIN = 160;
-const boxMax = () => Math.max(BOX_MIN, Math.floor(((vbox.parentElement.clientWidth || 0) * 2) / 3));
-const setBoxH = (h) => {
-  if (h === null) {
-    vbox.style.removeProperty("--box-h");
-  } else {
-    h = Math.round(Math.min(boxMax(), Math.max(BOX_MIN, h)));
-    vbox.style.setProperty("--box-h", `${h}px`);
-  }
+const stageEl = vbox.parentElement;
+const BOX_MIN = 160; // also the floor of the CSS fit (max(160px, ...) in app.css)
+const DRAG_SLOP = 3; // pixels the pointer must travel before a press on the grip is a drag
+const CHROME_SLACK = 12;
+const boxMax = () => Math.max(BOX_MIN, Math.floor(((stageEl.clientWidth || 0) * 2) / 3));
+let boxFixed = false; // a hand-set height is in force; false means fit
+const updateGrip = () => {
+  const h = Math.round(vbox.getBoundingClientRect().height);
+  const text = boxFixed ? `${h} px` : "fit";
+  vgrip.setAttribute("aria-valuenow", String(h));
+  vgrip.setAttribute("aria-valuemin", String(BOX_MIN));
+  vgrip.setAttribute("aria-valuemax", String(boxMax()));
+  vgrip.setAttribute("aria-valuetext", text);
+  vgrip.title = `Video size: ${text}. Drag to resize. Double-click or Home to fit the window. Up and Down keys when focused.`;
+};
+// h in pixels, or null for fit. Nothing is stored here; saveBoxH does that, once per gesture.
+const applyBoxH = (h) => {
+  boxFixed = h !== null;
+  if (boxFixed) vbox.style.setProperty("--box-h", `${Math.round(Math.min(boxMax(), Math.max(BOX_MIN, h)))}px`);
+  else vbox.style.removeProperty("--box-h");
+  updateGrip();
+};
+const saveBoxH = () => {
   try {
-    if (h === null) localStorage.removeItem("wb.videoH");
-    else localStorage.setItem("wb.videoH", String(h));
+    if (boxFixed) localStorage.setItem("wb.videoH", String(Math.round(vbox.getBoundingClientRect().height)));
+    else localStorage.removeItem("wb.videoH");
   } catch {
     // storage may be off; the choice still holds for this page
   }
 };
 {
   let drag = null;
+  const end = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    vgrip.classList.remove("drag");
+    if (moved) saveBoxH();
+  };
   vgrip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    drag = { y: e.clientY, h: vbox.getBoundingClientRect().height };
+    drag = { id: e.pointerId, y: e.clientY, h: vbox.getBoundingClientRect().height, moved: false };
     vgrip.setPointerCapture(e.pointerId);
-    vgrip.classList.add("drag");
     e.preventDefault();
   });
   vgrip.addEventListener("pointermove", (e) => {
-    if (drag) setBoxH(drag.h + e.clientY - drag.y);
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!(e.buttons & 1)) return end();
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.abs(dy) < DRAG_SLOP) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      vgrip.classList.add("drag");
+    }
+    applyBoxH(drag.h + dy);
   });
-  const end = () => {
-    drag = null;
-    vgrip.classList.remove("drag");
-  };
   vgrip.addEventListener("pointerup", end);
   vgrip.addEventListener("pointercancel", end);
-  vgrip.addEventListener("dblclick", () => setBoxH(null));
+  vgrip.addEventListener("lostpointercapture", end);
+  vgrip.addEventListener("dblclick", () => {
+    applyBoxH(null);
+    saveBoxH();
+  });
   vgrip.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const step = e.shiftKey ? 80 : 20;
-    if (e.key === "ArrowUp") setBoxH(vbox.getBoundingClientRect().height - step);
-    else if (e.key === "ArrowDown") setBoxH(vbox.getBoundingClientRect().height + step);
-    else if (e.key === "Home") setBoxH(null);
+    const now = vbox.getBoundingClientRect().height;
+    if (e.key === "ArrowUp") applyBoxH(now - step);
+    else if (e.key === "ArrowDown") applyBoxH(now + step);
+    else if (e.key === "Home") applyBoxH(null);
     else return;
+    saveBoxH();
     e.preventDefault();
     e.stopPropagation();
   });
@@ -833,7 +866,27 @@ const setBoxH = (h) => {
     // storage may be off
   }
   const h = Number(saved);
-  if (saved && Number.isFinite(h) && h >= BOX_MIN) vbox.style.setProperty("--box-h", `${Math.round(h)}px`);
+  if (saved && Number.isFinite(h) && h >= BOX_MIN) applyBoxH(h);
+}
+// --chrome is what the page needs on screen besides the box: the box's top offset in the page, the rows
+// under it, the fixed timeline footer, and a little slack. None of these depends on the box's height, so
+// the observer below cannot loop. It watches the header, the help panel, the transport rows and the footer
+// (they change when the help opens or a row wraps), and the window.
+const setChrome = () => {
+  const box = vbox.getBoundingClientRect();
+  const rows = document.querySelectorAll(".stage .transport");
+  const last = rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : box.bottom;
+  const foot = document.querySelector(".timeline");
+  const px = Math.ceil(box.top + window.scrollY + (last - box.bottom) + (foot ? foot.offsetHeight : 0) + CHROME_SLACK);
+  stageEl.style.setProperty("--chrome", `${px}px`);
+  updateGrip();
+};
+{
+  const ro = new ResizeObserver(setChrome);
+  for (const el of document.querySelectorAll("header, #help, .stage .transport, .timeline")) ro.observe(el);
+  new ResizeObserver(updateGrip).observe(vbox);
+  window.addEventListener("resize", setChrome);
+  setChrome();
 }
 $("help-btn").onclick = () => ($("help").hidden = !$("help").hidden);
 $("mark-in").onclick = () => setSpan(T, SPAN ? Math.max(SPAN.b, T + 0.1) : T + 5);
