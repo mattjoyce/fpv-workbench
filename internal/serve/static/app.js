@@ -681,6 +681,7 @@ function scrubber(el, toT) {
     drag = { el, wasPlaying: !video.paused, last: 0 };
     video.pause(); seek(toT(fx(ev)), false);
   };
+  el.onpointercancel = () => { drag = null; tip.hidden = true; };
   el.onpointerup = (ev) => {
     if (!drag) return;
     if (drag.span) { setSpan(drag.a, toT(fx(ev))); drag = null; tip.hidden = true; if (SPAN) seek(SPAN.a, false); return; }
