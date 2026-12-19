@@ -133,6 +133,9 @@ async function openSession(sid, tParam) {
   B.events.forEach((e) => (e.label = evLabel(e)));
   showW();
   pack = null; rec = null; video.removeAttribute("src"); video.load();
+  // Nothing of the last session stays: its telemetry, its charts and its span.
+  tele = { bb: [], tx: [] }; buildCharts(); setSpan(null);
+  $("loading").hidden = true;
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   window.workbenchLanes.load(B, scrubber);
   const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.recordings[0]?.start ?? Date.parse(B.session.at) / 1000));
