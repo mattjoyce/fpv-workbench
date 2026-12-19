@@ -19,6 +19,8 @@ import (
 // from the blackbox stick commands, with a Sticks checkbox and the G key.
 // Rung 5.5 sizes the video box: it fits the window by default, a grip on its bottom edge resizes it (kept as
 // wb.videoH), and the gimbals are much more compact (10% of the picture's height).
+// Rung 5.6 makes arm and disarm events from the blackbox logs (derived: true, grey, in the list, filters,
+// chart markers, strip and [ ] jumping) and lets the stick pair be dragged, its place kept as wb.sticksPos.
 // The 2026-12 review fixes change app.js only (hash above): a pack load that finishes late no longer
 // overwrites the telemetry, Anam text is escaped before it enters the page, a clip with no duration_s
 // no longer loops, fmt rounds before it formats, a new session clears the old charts, telemetry and
@@ -27,10 +29,10 @@ import (
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "0dfe893759a3d581917567aeae4f9cd7c8afe04986c3e5ffc082f8858ec99e61",
-		"app.js":     "8345d9955ca1e171fd04441a8c7af47c2e4cde821cba7684d14371f4c1fea542",
+		"app.css":    "aed3ffe8b3c2e7e1b096fa973fe4fd88c0cb03e40ceda1df9391a43029586861",
+		"app.js":     "10def6e5b985ec79659484efb57578bb0726c4f7dc63d06fe44d47b3bf05fcb2",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"index.html": "4f5986489fda6b649771d62e31a79edcc84ea0c615b04684e74f6ecac57fd681"} {
+		"index.html": "f5fc21a4845aa2a6d38d28eedac80cee2e0bb9d19ae951f7987e2c330b5e073c"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

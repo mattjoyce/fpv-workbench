@@ -109,6 +109,11 @@ the old snapshot and the first failure time. /api/status reports the age since
 confirmation, Anam's state, tool availability and the worker state. Tool versions
 are probed at start and when a binary's size or modification time changes.
 
+The explorer's events list is Anam's event facts plus two kinds the page makes
+itself: `arm` at the start of each blackbox log and `disarm` at its end. They
+carry `derived: true` and a synthetic id (`arm:<log id>`, `disarm:<log id>`), are
+never sent to Anam and are not in `/api/session`'s `events`.
+
 Telemetry reads verified cache traces with extract's keys and starts no job.
 It adds placement times from the request's snapshot. Cached video reads only
 small manifests and an open output descriptor. It checks size, adds the output
