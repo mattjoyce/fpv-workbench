@@ -155,6 +155,12 @@ func (q *Queue) Do(ctx context.Context, j Job, retry bool) (Manifest, error) {
 		return Manifest{}, errors.New("missing job function")
 	}
 	j.Run = own.wrap(j.Run)
+	// select picks at random among ready cases, so a caller that is already gone
+	// would otherwise hand the idle worker a job about half the time.
+	if err := ctx.Err(); err != nil {
+		own.settle()
+		return Manifest{}, err
+	}
 	r := request{j, retry, make(chan result, 1), own}
 	select {
 	case q.requests <- r:

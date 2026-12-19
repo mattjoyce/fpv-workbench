@@ -1100,3 +1100,29 @@ func TestAJobTheWorkerNeverTakesIsReleasedOnce(t *testing.T) {
 		}
 	})
 }
+
+// A caller whose context is already cancelled gets that error and no job runs.
+// The idle worker is always ready to take a request, and select chooses at
+// random among ready cases, so many calls make the bug certain to show.
+func TestDoRunsNothingForACancelledContext(t *testing.T) {
+	t.Parallel()
+	_, q := fixture(t, policy())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var ran, released atomic.Int32
+	for i := range 200 {
+		j := job()
+		j.Key.Source = fmt.Sprintf("%064x", i)
+		j.Run = func(context.Context, *os.File) error { ran.Add(1); return nil }
+		j.Release = func() { released.Add(1) }
+		if _, err := q.Do(ctx, j, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("call %d: got %v", i, err)
+		}
+	}
+	if n := ran.Load(); n != 0 {
+		t.Fatalf("%d jobs ran for a cancelled caller", n)
+	}
+	if n := released.Load(); n != 200 {
+		t.Fatalf("%d of 200 jobs released their input", n)
+	}
+}
