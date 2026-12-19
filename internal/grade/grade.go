@@ -126,7 +126,9 @@ func Lookup(spec string) (Spec, error) {
 		s = "none"
 	}
 	if strings.HasPrefix(s, "{") {
-		var g Spec
+		// A field the JSON omits keeps its default: saturation 1 leaves colour
+		// alone, where 0 would turn the clip grey. An explicit 0 still does.
+		g := Spec{Saturation: 1}
 		if err := json.Unmarshal([]byte(s), &g); err != nil {
 			return Spec{}, fmt.Errorf("parse inline grade JSON: %w", err)
 		}
@@ -146,7 +148,9 @@ func Lookup(spec string) (Spec, error) {
 		if err != nil {
 			return Spec{}, fmt.Errorf("read grade file %s: %w", s[1:], err)
 		}
-		var g Spec
+		// A field the JSON omits keeps its default: saturation 1 leaves colour
+		// alone, where 0 would turn the clip grey. An explicit 0 still does.
+		g := Spec{Saturation: 1}
 		if err := json.Unmarshal(raw, &g); err != nil {
 			return Spec{}, fmt.Errorf("parse grade file %s: %w", s[1:], err)
 		}
