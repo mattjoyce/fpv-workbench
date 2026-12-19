@@ -38,6 +38,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
 | 5.3 | `5.3-stick-overlay` | Two Mode 2 stick gimbals over the video, from the blackbox, with a toggle |
 | 5.4 | `5.4-remux-prefill` | `workbench remux`: the explorer's remuxed clips made ahead into the cache, by a shared per-clip job seam |
+| 5.5 | `5.5-video-size` | The explorer's video box fits the window by default and can be resized by hand, the size remembered |
 | 6 | `6-quality-indices` | Per-second quality lanes |
 | 6.5a | `6.5a-cleaner-in` | The cleaner and grader under `internal/clean` and `internal/grade`, with `workbench clean` |
 | 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |

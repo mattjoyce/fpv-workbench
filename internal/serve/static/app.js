@@ -398,7 +398,7 @@ function roundedSquare(ctx, x, y, s, r) {
 }
 // One gimbal, its housing a square of side s at (x, y). nx and ny are the stick, -1 to 1, y up.
 function gimbal(ctx, x, y, s, nx, ny, dim) {
-  const cx = x + s / 2, cy = y + s / 2, half = s * 0.36, hair = Math.max(1, s * 0.008);
+  const cx = x + s / 2, cy = y + s / 2, half = s * 0.40, hair = Math.max(1, s * 0.008);
   ctx.save();
   ctx.globalAlpha = dim ? 0.4 : 0.88;
   // housing: black, with a drop shadow and a bevel lit from the top left
@@ -413,7 +413,7 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   // the well the stick moves in, darker and sunk
   const well = ctx.createLinearGradient(x, y, x + s, y + s);
   well.addColorStop(0, "#020203"); well.addColorStop(1, "#15171a");
-  roundedSquare(ctx, x + s * 0.07, y + s * 0.07, s * 0.86, s * 0.05); ctx.fillStyle = well; ctx.fill();
+  roundedSquare(ctx, x + s * 0.035, y + s * 0.035, s * 0.93, s * 0.04); ctx.fillStyle = well; ctx.fill();
   // white markings: travel square, its inscribed circle, ticks every quarter, a centre cross
   ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = hair;
   ctx.strokeRect(cx - half, cy - half, half * 2, half * 2);
@@ -422,23 +422,24 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   ctx.strokeStyle = "rgba(255,255,255,0.8)";
   ctx.beginPath();
   for (let j = -3; j <= 3; j++) {
-    const u = (j / 4) * half, len = s * (j === 0 ? 0.06 : 0.03);
+    const u = (j / 4) * half, len = s * (j === 0 ? 0.07 : 0.04);
     ctx.moveTo(cx + u, cy - half); ctx.lineTo(cx + u, cy - half + len);
     ctx.moveTo(cx + u, cy + half); ctx.lineTo(cx + u, cy + half - len);
     ctx.moveTo(cx - half, cy + u); ctx.lineTo(cx - half + len, cy + u);
     ctx.moveTo(cx + half, cy + u); ctx.lineTo(cx + half - len, cy + u);
   }
   ctx.stroke();
-  const arm = s * 0.07;
+  const arm = s * 0.06;
   ctx.beginPath(); ctx.moveTo(cx - arm, cy); ctx.lineTo(cx + arm, cy); ctx.moveTo(cx, cy - arm); ctx.lineTo(cx, cy + arm); ctx.stroke();
   // the stick: a shaft from the pivot, its shadow, then the cap
   const px = cx + nx * half, py = cy - ny * half, drop = s * 0.025;
   ctx.lineCap = "round";
   ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = s * 0.05;
   ctx.beginPath(); ctx.moveTo(cx + drop, cy + drop); ctx.lineTo(px + drop, py + drop); ctx.stroke();
-  ctx.strokeStyle = "#7a8088"; ctx.lineWidth = s * 0.034;
+  ctx.strokeStyle = "#7a8088"; ctx.lineWidth = s * 0.032;
   ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
-  const cap = s * 0.085;
+  // the cap at full travel stays inside the housing: its centre is 0.40 out, its shadow is offset 0.035 and its radius is 0.065, so 0.50 at the edge; on the diagonal the housing corner radius (0.07) leaves under 0.002 of the side over
+  const cap = s * 0.065;
   ctx.fillStyle = "rgba(0,0,0,0.45)";
   ctx.beginPath(); ctx.arc(px + drop * 1.4, py + drop * 1.4, cap, 0, Math.PI * 2); ctx.fill();
   const top = ctx.createRadialGradient(px - cap * 0.35, py - cap * 0.4, cap * 0.1, px, py, cap);
@@ -449,8 +450,10 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   ctx.beginPath(); ctx.arc(px, py, cap, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
-// Each gimbal is a square whose side is 20% of the picture's height. The pair sits side by side, centred on
-// the picture's horizontal centre with a small gap between, near its bottom, like the sticks on a radio.
+// Each gimbal is a square whose side is 10% of the picture's height (at most 20% of its width, so a portrait
+// clip keeps the pair on screen). The pair sits side by side, centred on the picture's horizontal centre with
+// a gap of 6% of the side, its bottom edge 2% of the picture's height above the picture's bottom, like the
+// sticks on a radio. Matt asked for much more compact gimbals on 2026-12-19; they were 20% before, then 12%, and he settled on 10%.
 function drawSticks() {
   const w = stickCv.clientWidth, h = stickCv.clientHeight, dpr = devicePixelRatio || 1;
   const show = STICKS_ON && !!rec && w > 0 && h > 0;
@@ -465,7 +468,7 @@ function drawSticks() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (!show) return;
-  const side = Math.min(pic.h * 0.2, pic.w * 0.4), gap = side * 0.15, m = pic.h * 0.03, y = pic.y + pic.h - m - side;
+  const side = Math.min(pic.h * 0.1, pic.w * 0.2), gap = side * 0.06, m = pic.h * 0.02, y = pic.y + pic.h - m - side;
   const left = pic.x + pic.w / 2 - gap / 2 - side;
   gimbal(ctx, left, y, side, pos?.lx ?? 0, pos?.ly ?? 0, !pos);
   gimbal(ctx, left + side + gap, y, side, pos?.rx ?? 0, pos?.ry ?? 0, !pos);
@@ -771,6 +774,119 @@ $("sticks").onchange = (e) => {
     // storage may be off
   }
   if (saved === "0") setSticks(false);
+}
+// The video box fits the window by default: the CSS caps its height at 100dvh less --chrome, and --chrome
+// is measured below from the real layout (262 px in the CSS until the first measure). Dragging the grip on
+// its bottom edge sets its height in pixels; the width follows at 3:2 and never passes the column.
+// Double-click, or Home, goes back to fit. The choice is remembered like the speed (a deliberate size
+// bigger than fit is kept as it is). The sticks canvas follows through its ResizeObserver.
+const vbox = document.querySelector(".video-wrap");
+const vgrip = $("vsize");
+const stageEl = vbox.parentElement;
+const BOX_MIN = 160; // also the floor of the CSS fit (max(160px, ...) in app.css)
+const DRAG_SLOP = 3; // pixels the pointer must travel before a press on the grip is a drag
+const CHROME_SLACK = 12;
+const boxMax = () => Math.max(BOX_MIN, Math.floor(((stageEl.clientWidth || 0) * 2) / 3));
+let boxFixed = false; // a hand-set height is in force; false means fit
+const updateGrip = () => {
+  const h = Math.round(vbox.getBoundingClientRect().height);
+  const text = boxFixed ? `${h} px` : "fit";
+  vgrip.setAttribute("aria-valuenow", String(h));
+  vgrip.setAttribute("aria-valuemin", String(BOX_MIN));
+  vgrip.setAttribute("aria-valuemax", String(boxMax()));
+  vgrip.setAttribute("aria-valuetext", text);
+  vgrip.title = `Video size: ${text}. Drag to resize. Double-click or Home to fit the window. Up and Down keys when focused.`;
+};
+// h in pixels, or null for fit. Nothing is stored here; saveBoxH does that, once per gesture.
+const applyBoxH = (h) => {
+  boxFixed = h !== null;
+  if (boxFixed) vbox.style.setProperty("--box-h", `${Math.round(Math.min(boxMax(), Math.max(BOX_MIN, h)))}px`);
+  else vbox.style.removeProperty("--box-h");
+  updateGrip();
+};
+const saveBoxH = () => {
+  try {
+    if (boxFixed) localStorage.setItem("wb.videoH", String(Math.round(vbox.getBoundingClientRect().height)));
+    else localStorage.removeItem("wb.videoH");
+  } catch {
+    // storage may be off; the choice still holds for this page
+  }
+};
+{
+  let drag = null;
+  const end = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    vgrip.classList.remove("drag");
+    if (moved) saveBoxH();
+  };
+  vgrip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    drag = { id: e.pointerId, y: e.clientY, h: vbox.getBoundingClientRect().height, moved: false };
+    vgrip.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  vgrip.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!(e.buttons & 1)) return end();
+    const dy = e.clientY - drag.y;
+    if (!drag.moved && Math.abs(dy) < DRAG_SLOP) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      vgrip.classList.add("drag");
+    }
+    applyBoxH(drag.h + dy);
+  });
+  vgrip.addEventListener("pointerup", end);
+  vgrip.addEventListener("pointercancel", end);
+  vgrip.addEventListener("lostpointercapture", end);
+  vgrip.addEventListener("dblclick", () => {
+    applyBoxH(null);
+    saveBoxH();
+  });
+  vgrip.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = e.shiftKey ? 80 : 20;
+    const now = vbox.getBoundingClientRect().height;
+    if (e.key === "ArrowUp") applyBoxH(now - step);
+    else if (e.key === "ArrowDown") applyBoxH(now + step);
+    else if (e.key === "Home") applyBoxH(null);
+    else return;
+    saveBoxH();
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
+{
+  let saved = null;
+  try {
+    saved = localStorage.getItem("wb.videoH");
+  } catch {
+    // storage may be off
+  }
+  const h = Number(saved);
+  if (saved && Number.isFinite(h) && h >= BOX_MIN) applyBoxH(h);
+}
+// --chrome is what the page needs on screen besides the box: the box's top offset in the page, the rows
+// under it, the fixed timeline footer, and a little slack. None of these depends on the box's height, so
+// the observer below cannot loop. It watches the header, the help panel, the transport rows and the footer
+// (they change when the help opens or a row wraps), and the window.
+const setChrome = () => {
+  const box = vbox.getBoundingClientRect();
+  const rows = document.querySelectorAll(".stage .transport");
+  const last = rows.length ? rows[rows.length - 1].getBoundingClientRect().bottom : box.bottom;
+  const foot = document.querySelector(".timeline");
+  const px = Math.ceil(box.top + window.scrollY + (last - box.bottom) + (foot ? foot.offsetHeight : 0) + CHROME_SLACK);
+  stageEl.style.setProperty("--chrome", `${px}px`);
+  updateGrip();
+};
+{
+  const ro = new ResizeObserver(setChrome);
+  for (const el of document.querySelectorAll("header, #help, .stage .transport, .timeline")) ro.observe(el);
+  new ResizeObserver(updateGrip).observe(vbox);
+  window.addEventListener("resize", setChrome);
+  setChrome();
 }
 $("help-btn").onclick = () => ($("help").hidden = !$("help").hidden);
 $("mark-in").onclick = () => setSpan(T, SPAN ? Math.max(SPAN.b, T + 0.1) : T + 5);
