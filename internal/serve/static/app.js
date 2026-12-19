@@ -232,8 +232,9 @@ async function loadPack(f) {
 function concat(list, keys) {
   // join arms, with a null row between so the lines break across gaps
   const out = Object.fromEntries(["t", ...keys].map((k) => [k, []]));
-  list.forEach((d, i) => {
-    if (i) { out.t.push(list[i - 1].t.at(-1) + 0.05); keys.forEach((k) => out[k].push(null)); }
+  const arms = list.filter((d) => d.t.length); // an arm with no usable rows has no last time to break the line after
+  arms.forEach((d, i) => {
+    if (i) { out.t.push(arms[i - 1].t.at(-1) + 0.05); keys.forEach((k) => out[k].push(null)); }
     out.t.push(...d.t); keys.forEach((k) => out[k].push(...d[k]));
   });
   return out;
