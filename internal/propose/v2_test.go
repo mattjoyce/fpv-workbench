@@ -709,3 +709,26 @@ func TestTheReportDoesNotSayProposedForAClipWhoseContainerCouldNotBeRead(t *test
 		t.Fatalf("%+v", c)
 	}
 }
+
+// A definition newer than this producer knows is not a verdict on the clip
+// placements Anam holds under the version it did know. They are left as they are
+// and reported as not judged, not retired as no-partner.
+func TestAClipPlacementHeldOnAnamIsLeftAloneWhenTheDefinitionMovesToAnUnknownVersion(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	r.record.holds(r.mustPropose())
+	r.record.defs[TypePlacement] = strings.Replace(r.record.defs[TypePlacement], `"definition_version": 2`, `"definition_version": 3`, 1)
+	p := r.mustPropose()
+	if got := unplacedReasons(t, p); len(got) != 0 {
+		t.Fatalf("a placement good on Anam was retired: %v", got)
+	}
+	if c := counts(p, TypePlacement); c.Supersede != 0 {
+		t.Fatalf("%+v", c)
+	}
+	if h := heldFor(p, ReasonNotJudged); len(h) != 1 || !strings.Contains(h[0].What, "rec:0ca407426c1e") {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+	if c := p.Report.ClipPlacements; len(c) != 1 || !strings.Contains(c[0].Status, "version 3, which this producer does not know") {
+		t.Fatalf("%+v", c)
+	}
+}
