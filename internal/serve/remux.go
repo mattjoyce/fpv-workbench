@@ -50,11 +50,18 @@ func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key r
 	return nil
 }
 
-// make asks the queue for a clip until it is made, as clip.Maker.Make does, and
+// make asks the queue for a clip until it is made, as clip.Maker.Make does. It
+// makes it under the key the remux job names, which must be the key given, and
 // turns what it cannot make into the explorer's 503s.
 func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) error {
 	m := clip.Maker{Store: s.store, Queue: s.queue, DataRoot: s.cfg.DataRoot, CacheDir: s.cfg.CacheDir, Timeout: s.cfg.JobTimeout}
-	err := m.Make(ctx, clip.Clip{ID: f.ID, Path: f.Path, SHA256: f.SHA256}, key, clip.Remux(tool.Path, tool.Version).Run)
+	c, job := clip.Clip{ID: f.ID, Path: f.Path, SHA256: f.SHA256}, clip.Remux(tool.Path, tool.Version)
+	// Make names the entry by the job's key. The handler's single-flight and its
+	// read of the cache name it by remuxKey. They must be the same entry.
+	if err := sameEntry(key, job, c); err != nil {
+		return err
+	}
+	err := m.Make(ctx, c, job)
 	switch {
 	case errors.Is(err, clip.ErrUnavailable):
 		return problem(503, "job worker unavailable")
@@ -62,4 +69,19 @@ func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) 
 		return problem(503, "heavy slot wait timed out")
 	}
 	return err
+}
+
+func sameEntry(key resolver.Key, job clip.Job, c clip.Clip) error {
+	made, err := job.Key(c)
+	if err != nil {
+		return err
+	}
+	want, err := key.Path()
+	if err != nil {
+		return err
+	}
+	if got, _ := made.Path(); got != want {
+		return errors.New("the remux job and the handler name different cache entries")
+	}
+	return nil
 }

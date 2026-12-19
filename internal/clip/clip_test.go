@@ -10,13 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
-	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 	"golang.org/x/sys/unix"
 )
@@ -60,7 +61,7 @@ func newRig(t *testing.T) *rig {
 		}
 	})
 	cq := &countingQueue{Queue: q}
-	return &rig{maker: Maker{Store: store, Queue: cq, DataRoot: root, CacheDir: cache, Timeout: 10 * time.Second}, queue: cq, root: root}
+	return &rig{maker: Maker{Store: store, Queue: cq, DataRoot: root, CacheDir: cache, Timeout: 10 * time.Second, Pause: time.Millisecond}, queue: cq, root: root}
 }
 
 // add writes a source file and returns its clip, with its real digest.
@@ -154,8 +155,9 @@ func TestFillMakesThenSkipsWithoutTheShareOrTheQueue(t *testing.T) {
 		t.Fatal("a cached clip reached the queue")
 	}
 	// Another tool version is another entry, so it is made again.
-	if results, _ = r.maker.Fill(context.Background(), clips[:1], upper("v2"), nil); results[0].Status != Failed {
-		t.Fatalf("a new tool version with no source: %+v", results[0])
+	results, err = r.maker.Fill(context.Background(), clips[:1], upper("v2"), nil)
+	if err != nil || len(results) != 1 || results[0].Status != Failed {
+		t.Fatalf("a new tool version with no source: %+v %v", results, err)
 	}
 }
 
@@ -214,6 +216,7 @@ func TestMakeWaitsForABusySlotAndMakesAfterIt(t *testing.T) {
 	if err := unix.Flock(int(busy.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
+	r.maker.BusyRetry = 50 * time.Millisecond
 	done := make(chan []Result, 1)
 	go func() {
 		res, _ := r.maker.Fill(context.Background(), []Clip{c}, upper("v1"), nil)
@@ -254,26 +257,8 @@ func TestMakeGivesUpOnABusySlotWhenItsContextEnds(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	key, err := RemuxKey(c.SHA256, "v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.maker.Make(ctx, c, key, upper("v1").Run); !errors.Is(err, ErrSlotWait) && !errors.Is(err, ErrUnavailable) {
+	if err := r.maker.Make(ctx, c, upper("v1")); !errors.Is(err, ErrSlotWait) {
 		t.Fatalf("a busy slot until the deadline: %v", err)
-	}
-}
-
-func TestRecordingsReadsTheFactsOfASnapshot(t *testing.T) {
-	t.Parallel()
-	snap := session.NewSnapshot("session:x", 7, []session.Fact{
-		{Type: "activity.session", Payload: `{"id":"session:x"}`},
-		{Type: TypeRecording, Payload: `{"id":"rec:aaaaaaaaaaaa","path":"flights/x/evidence/video/a.mov","sha256":"` + strings.Repeat("a", 64) + `"}`},
-		{Type: TypeRecording, Payload: `{"id":"rec:bbbbbbbbbbbb"}`},
-		{Type: TypeRecording, Payload: `[]`},
-	})
-	got := Recordings(snap)
-	if len(got) != 3 || got[0].ID != "rec:aaaaaaaaaaaa" || got[0].Path != "flights/x/evidence/video/a.mov" || got[0].SHA256 != strings.Repeat("a", 64) || got[1].Path != "" || got[2] != (Clip{}) {
-		t.Fatalf("%+v", got)
 	}
 }
 
@@ -319,5 +304,198 @@ func TestRealRemuxMakesAPlayableCopy(t *testing.T) {
 	// ffmpeg's scratch is gone with the job.
 	if entries, _ := os.ReadDir(filepath.Join(r.maker.CacheDir, "tmp")); len(entries) != 0 {
 		t.Fatalf("scratch left behind: %v", entries)
+	}
+}
+
+// stubQueue is a queue whose worker answers every job with err.
+type stubQueue struct{ err error }
+
+func (q stubQueue) Do(_ context.Context, j jobs.Job, _ bool) (jobs.Manifest, error) {
+	j.Release() // The queue frees a job it will not run, as the real one does.
+	return jobs.Manifest{}, q.err
+}
+
+func TestFillStopsWhenTheWorkerIsWedgedOrDown(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []error{jobs.ErrWedged, jobs.ErrDown} {
+		r := newRig(t)
+		r.maker.Queue = stubQueue{cause}
+		clips := []Clip{r.add(t, "rec:aaaaaaaaaaaa", "a.mov", "a"), r.add(t, "rec:bbbbbbbbbbbb", "b.mov", "b")}
+		results, err := r.maker.Fill(context.Background(), clips, upper("v1"), nil)
+		if !errors.Is(err, ErrUnavailable) || !errors.Is(err, cause) {
+			t.Fatalf("%v: %v", cause, err)
+		}
+		// The first clip is stopped, not failed, and the second is not tried.
+		if len(results) != 1 || results[0].Status != Stopped || results[0].Reason == "" {
+			t.Fatalf("%v: %+v", cause, results)
+		}
+	}
+}
+
+func TestFillReportsAnInterruptedClipAsStopped(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	clips := []Clip{r.add(t, "rec:aaaaaaaaaaaa", "a.mov", "a"), r.add(t, "rec:bbbbbbbbbbbb", "b.mov", "b")}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	job := upper("v1")
+	job.Run = func(ctx context.Context, _ Staged, _ *os.File) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	// The command closes its queue when it is interrupted, which stops the job.
+	defer context.AfterFunc(ctx, r.queue.Close)()
+	go func() { <-started; cancel() }()
+	results, err := r.maker.Fill(ctx, clips, job, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	if len(results) != 1 || results[0].Status != Stopped || results[0].Reason != "interrupted" {
+		t.Fatalf("%+v", results)
+	}
+}
+
+func TestFillStopsWhenTheShareDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	clips := []Clip{r.add(t, "rec:aaaaaaaaaaaa", "a.mov", "a"), r.add(t, "rec:bbbbbbbbbbbb", "b.mov", "b"), r.add(t, "rec:cccccccccccc", "c.mov", "c")}
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	r.maker.SourceWait = 50 * time.Millisecond
+	r.maker.Source = func(root, rel string) (string, error) {
+		if rel == "b.mov" {
+			<-hung // The share stops answering for the second clip.
+		}
+		return resolver.Evidence(root, rel)
+	}
+	r.maker.Pause = time.Millisecond
+	start := time.Now()
+	results, err := r.maker.Fill(context.Background(), clips, upper("v1"), nil)
+	if !errors.Is(err, config.ErrNotAnswering) {
+		t.Fatalf("%v", err)
+	}
+	if len(results) != 2 || results[0].Status != Made || results[1].Status != Stopped || !strings.Contains(results[1].Reason, "not answering") {
+		t.Fatalf("the clips after the silent share were tried: %+v", results)
+	}
+	if got := r.queue.calls.Load(); got != 1 {
+		t.Fatalf("%d jobs reached the queue, want only the first clip's", got)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("the run waited %s for a silent share", time.Since(start))
+	}
+}
+
+func TestFillReportsAMissingFileWithoutTheSlot(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	gone := Clip{ID: "rec:cccccccccccc", Path: "nowhere.mov", SHA256: strings.Repeat("1", 64)}
+	results, err := r.maker.Fill(context.Background(), []Clip{gone}, upper("v1"), nil)
+	if err != nil || len(results) != 1 || results[0].Status != Failed || !results[0].Retryable || r.queue.calls.Load() != 0 {
+		t.Fatalf("%+v %v, %d queue calls", results, err, r.queue.calls.Load())
+	}
+}
+
+func TestMakeReturnsATypedFailure(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.add(t, "rec:aaaaaaaaaaaa", "a.mov", "body")
+	input := upper("v1")
+	input.Run = func(context.Context, Staged, *os.File) error { return errors.New("the tool said no") }
+	environment := r.add(t, "rec:bbbbbbbbbbbb", "b.mov", "other")
+	env := upper("v1")
+	env.Run = func(context.Context, Staged, *os.File) error { return jobs.Transient(errors.New("the disk hiccuped")) }
+	var failed *FailedError
+	if err := r.maker.Make(context.Background(), c, input); !errors.As(err, &failed) || failed.Retryable() || failed.Error() != "the tool said no" || failed.Manifest.Result != "failed" {
+		t.Fatalf("%v", err)
+	}
+	if err := r.maker.Make(context.Background(), environment, env); !errors.As(err, &failed) || !failed.Retryable() {
+		t.Fatalf("%v", err)
+	}
+	// A failure of the input is cached, and a later read says the same, typed.
+	key, err := RemuxKey(c.SHA256, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Open(r.maker.Store, key); !errors.As(err, &failed) || failed.Retryable() {
+		t.Fatalf("a cached failure: %v", err)
+	}
+	// Fill says which kind it was.
+	results, err := r.maker.Fill(context.Background(), []Clip{c}, input, nil)
+	if err != nil || len(results) != 1 || results[0].Status != Failed || results[0].Retryable {
+		t.Fatalf("%+v %v", results, err)
+	}
+	results, err = r.maker.Fill(context.Background(), []Clip{environment}, env, nil)
+	if err != nil || len(results) != 1 || results[0].Status != Failed || !results[0].Retryable {
+		t.Fatalf("%+v %v", results, err)
+	}
+}
+
+// A second process, as the explorer is to the command, shares the cache and the
+// heavy slot's lock file but has its own store and queue.
+func TestFillLeavesTheSlotFreeBetweenClipsForAWaitingRequest(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	other, err := jobs.Open(r.maker.CacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oq, err := jobs.NewQueue(other, jobs.Policy{Timeout: 20 * time.Second, Restarts: 1, Window: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		oq.Close()
+		if err := other.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	r.maker.Pause = 150 * time.Millisecond
+	r.maker.BusyRetry = 50 * time.Millisecond
+	serve := Maker{Store: other, Queue: oq, DataRoot: r.root, CacheDir: r.maker.CacheDir, Timeout: 10 * time.Second, BusyRetry: 50 * time.Millisecond}
+	var clips []Clip
+	for i := range 6 {
+		clips = append(clips, r.add(t, fmt.Sprintf("rec:%012d", i), fmt.Sprintf("c%d.mov", i), fmt.Sprintf("clip %d", i)))
+	}
+	asked := r.add(t, "rec:ffffffffffff", "asked.mov", "an explorer request")
+	started := make(chan struct{})
+	var once sync.Once
+	slow := upper("v1")
+	slow.Run = func(ctx context.Context, in Staged, out *os.File) error {
+		once.Do(func() { close(started) })
+		time.Sleep(80 * time.Millisecond)
+		return upper("v1").Run(ctx, in, out)
+	}
+	type outcome struct {
+		results []Result
+		err     error
+	}
+	filled := make(chan outcome, 1)
+	go func() {
+		res, err := r.maker.Fill(context.Background(), clips, slow, nil)
+		filled <- outcome{res, err}
+	}()
+	<-started
+	// The request has less time than the whole fill takes, so it is made only if
+	// the fill leaves the slot free between clips for its retry to find.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := serve.Make(ctx, asked, upper("v2")); err != nil {
+		t.Fatalf("the explorer's request was starved while the command ran: %v", err)
+	}
+	select {
+	case got := <-filled:
+		t.Fatalf("the fill ended before the request was made, so this proves nothing: %+v %v", got.results, got.err)
+	default:
+	}
+	got := <-filled
+	if got.err != nil || len(got.results) != len(clips) {
+		t.Fatalf("%+v %v", got.results, got.err)
+	}
+	for _, res := range got.results {
+		if res.Status != Made {
+			t.Fatalf("%+v", res)
+		}
 	}
 }

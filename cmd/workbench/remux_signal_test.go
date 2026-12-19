@@ -79,4 +79,9 @@ func TestRemuxStopsTheRunningToolOnCancel(t *testing.T) {
 	if strings.Contains(out.String(), "made") {
 		t.Fatalf("a stopped clip was reported made:\n%s", out.String())
 	}
+	// An interrupted clip is stopped, not failed, and the next is not tried.
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "stopped") || !strings.Contains(lines[0], "interrupted") || strings.Contains(out.String(), "failed") {
+		t.Fatalf("an interrupted clip:\n%s", out.String())
+	}
 }

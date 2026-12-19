@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/clip"
+	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 )
 
@@ -137,7 +141,10 @@ func TestRemuxFailedClipIsReportedAndExitsOne(t *testing.T) {
 	r := newRemuxRig(t)
 	// The fact claims bytes the file does not have.
 	r.anam.facts = append(r.anam.facts, recording("rec:dddddddddddd", "flights/2026-01-02-site/evidence/video/clip0.mov", strings.Repeat("0", 64)))
-	out, _, err := r.run("2026-01-02-site")
+	out, errOut, err := r.run("2026-01-02-site")
+	if strings.Contains(errOut, "failed") {
+		t.Fatalf("the failure is reported by the error, not also here: %q", errOut)
+	}
 	if code := exitCode(err); code != 1 {
 		t.Fatalf("exit %d: %v\n%s", code, err, out)
 	}
@@ -184,6 +191,68 @@ func TestRemuxUsageAndDependencies(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "cache", "tmp")); err == nil {
 		t.Fatal("work was started without ffmpeg")
+	}
+}
+
+func TestRecordingsReadsTheFactsOfASnapshot(t *testing.T) {
+	t.Parallel()
+	snap := session.NewSnapshot("session:x", 7, []session.Fact{
+		{Type: "activity.session", Payload: `{"id":"session:x"}`},
+		{Type: typeRecording, Payload: `{"id":"rec:aaaaaaaaaaaa","path":"flights/x/evidence/video/a.mov","sha256":"` + strings.Repeat("a", 64) + `"}`},
+		{Type: typeRecording, Payload: `{"id":"rec:bbbbbbbbbbbb"}`},
+		{Type: typeRecording, Payload: `[]`},
+	})
+	got := recordings(snap)
+	if len(got) != 3 || got[0].ID != "rec:aaaaaaaaaaaa" || got[0].Path != "flights/x/evidence/video/a.mov" || got[0].SHA256 != strings.Repeat("a", 64) || got[1].Path != "" || got[2] != (clip.Clip{}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRemuxSessionWithNoRecordingsSaysSoAndExitsZero(t *testing.T) {
+	t.Parallel()
+	r := newRemuxRig(t)
+	r.anam.facts = []session.Fact{{Type: "activity.session", Payload: `{"id":"session:2026-01-02-site"}`}}
+	out, errOut, err := r.run("flights/2026-01-02-site")
+	if err != nil || strings.TrimSpace(out) != "no clips in session 2026-01-02-site" {
+		t.Fatalf("%q %q %v", out, errOut, err)
+	}
+	if _, err := os.Stat(filepath.Join(r.cache, "tmp")); err == nil {
+		t.Fatal("work was started for a session with no clips")
+	}
+}
+
+func TestRemuxNamesTheFFmpegItResolved(t *testing.T) {
+	t.Parallel()
+	r := newRemuxRig(t)
+	_, errOut, err := r.run("2026-01-02-site", "--clip", "rec:aaaaaaaaaaaa")
+	if err != nil || !strings.Contains(errOut, "remux: ffmpeg /") || !strings.Contains(errOut, ", sha256:") {
+		t.Fatalf("%q %v", errOut, err)
+	}
+}
+
+// A share that does not answer stops the run with exit 3 at the first clip it
+// cannot reach, and the later clips are not tried.
+func TestRemuxStopsWhenTheShareDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRemuxRig(t)
+	hung := make(chan struct{})
+	t.Cleanup(func() { close(hung) })
+	var out, errOut bytes.Buffer
+	tune := func(m *clip.Maker) {
+		m.SourceWait = 50 * time.Millisecond
+		m.Source = func(string, string) (string, error) { <-hung; return "", nil }
+	}
+	err := remuxTuned(context.Background(), []string{"2026-01-02-site", "--config", r.cfg}, &out, &errOut, r.anam, tune)
+	if code := exitCode(err); code != 3 || !errors.Is(err, config.ErrNotAnswering) {
+		t.Fatalf("exit %d: %v", code, err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "stopped") || strings.Contains(out.String(), "failed") {
+		t.Fatalf("a stopped clip is not a failed one, and the next is not tried:\n%s", out.String())
+	}
+	// The error says it once. The command prints nothing of its own about it.
+	if strings.Contains(errOut.String(), "failed") || strings.Contains(errOut.String(), "not answering") {
+		t.Fatalf("reported twice: %q", errOut.String())
 	}
 }
 

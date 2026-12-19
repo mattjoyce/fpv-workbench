@@ -53,6 +53,30 @@ var ErrUnavailable = errors.New("job worker unavailable")
 // ErrSlotWait means the heavy slot stayed busy until the caller's deadline.
 var ErrSlotWait = errors.New("heavy slot wait timed out")
 
+// BusyRetry is how long Make waits before it asks again for a heavy slot that
+// another process holds. Fill pauses a little longer than this between clips,
+// so a request that is retrying finds the slot free in the gap.
+const BusyRetry = 2 * time.Second
+
+// FillPause is how long Fill rests after it makes a clip, before the next. It is
+// longer than BusyRetry, so that a serving explorer that retries a busy slot
+// every BusyRetry gets the slot between two clips and its request is not starved.
+const FillPause = BusyRetry + 500*time.Millisecond
+
+// sourceWait bounds the look at a clip's file on the share before a job is queued.
+const sourceWait = 3 * time.Second
+
+// FailedError is a job that ran and was stored as failed. It carries the
+// manifest, so a caller can tell a failure of the environment (Retryable, a
+// retry may help) from one of the input, whose manifest stands until the key
+// changes. Its text is the manifest's reason.
+type FailedError struct{ Manifest jobs.Manifest }
+
+func (e *FailedError) Error() string { return e.Manifest.Reason }
+
+// Retryable says the failure was the environment's, so another run may succeed.
+func (e *FailedError) Retryable() bool { return e.Manifest.Retryable }
+
 // Queue is the part of the job queue a Maker uses.
 type Queue interface {
 	Do(context.Context, jobs.Job, bool) (jobs.Manifest, error)
@@ -66,6 +90,30 @@ type Maker struct {
 	CacheDir string
 	// Timeout bounds the copy of a clip off the share.
 	Timeout time.Duration
+
+	// The rest are zero in production, and a test sets them.
+
+	// Source finds a clip's file under the data root. Nil is resolver.Evidence.
+	Source func(root, rel string) (string, error)
+	// SourceWait bounds Source. Zero is three seconds.
+	SourceWait time.Duration
+	// BusyRetry is the wait before asking again for a busy slot. Zero is the
+	// package's BusyRetry.
+	BusyRetry time.Duration
+	// Pause is Fill's rest after a clip it made. Zero is FillPause.
+	Pause time.Duration
+}
+
+func (m Maker) source(ctx context.Context, c Clip) error {
+	find, wait := m.Source, m.SourceWait
+	if find == nil {
+		find = resolver.Evidence
+	}
+	if wait == 0 {
+		wait = sourceWait
+	}
+	_, err := config.WithinContext(ctx, "clip source", wait, func() (string, error) { return find(m.DataRoot, c.Path) })
+	return err
 }
 
 // Open opens a made output without hashing it. A nil file with a nil error is a
@@ -82,7 +130,7 @@ func Open(store *jobs.Store, key resolver.Key) (*os.File, jobs.Manifest, error) 
 		if m.Retryable {
 			return nil, m, nil
 		}
-		return nil, m, errors.New(m.Reason)
+		return nil, m, &FailedError{Manifest: m}
 	}
 	if m.OutputSHA256 == "" {
 		return nil, m, nil
@@ -114,12 +162,21 @@ func (m Maker) Has(key resolver.Key) (bool, error) {
 	return true, f.Close()
 }
 
-// Make asks the queue for the output until it is made. It reads the cache
-// before each attempt, which costs no heavy slot and no hash, since another
-// process or an earlier attempt may have made it. A busy slot is waited for
-// until ctx ends.
-func (m Maker) Make(ctx context.Context, c Clip, key resolver.Key, run Transform) error {
-	job := jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error { return m.run(ctx, c, run, out) }}
+// Make asks the queue for the job's output of a clip until it is made, under the
+// key the job names for it. It reads the cache before each attempt, which costs
+// no heavy slot and no hash, since another process or an earlier attempt may
+// have made it. A busy slot is waited for until ctx ends. A job that ran and
+// failed is a *FailedError.
+func (m Maker) Make(ctx context.Context, c Clip, j Job) error {
+	key, err := j.Key(c)
+	if err != nil {
+		return err
+	}
+	job := jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error { return m.run(ctx, c, j.Run, out) }}
+	retry := m.BusyRetry
+	if retry == 0 {
+		retry = BusyRetry
+	}
 	for {
 		made, _, err := Open(m.Store, key)
 		if made != nil {
@@ -146,7 +203,7 @@ func (m Maker) Make(ctx context.Context, c Clip, key resolver.Key, run Transform
 			return ErrUnavailable
 		}
 		if errors.Is(err, jobs.ErrBusy) {
-			timer := time.NewTimer(2 * time.Second)
+			timer := time.NewTimer(retry)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -162,7 +219,7 @@ func (m Maker) Make(ctx context.Context, c Clip, key resolver.Key, run Transform
 			return err
 		}
 		if manifest.Result != "ok" {
-			return errors.New(manifest.Reason)
+			return &FailedError{Manifest: manifest}
 		}
 		return nil
 	}
@@ -179,10 +236,10 @@ func (m Maker) run(ctx context.Context, c Clip, transform Transform, out *os.Fil
 	input := filepath.Join(work, "clip"+filepath.Ext(c.Path))
 	// A hung share is bounded independently of the job. A late copy owns only its
 	// descriptor, never the scratch name that the next job may have replaced.
-	_, err = config.Within("copying clip", m.Timeout, func() (struct{}, error) { return struct{}{}, copyClip(m.DataRoot, c, input) })
+	_, err = config.WithinContext(ctx, "copying clip", m.Timeout, func() (struct{}, error) { return struct{}{}, copyClip(m.DataRoot, c, input) })
 	if err != nil {
 		var mismatch digestError
-		if errors.As(err, &mismatch) {
+		if errors.As(err, &mismatch) || ctx.Err() != nil {
 			return err
 		}
 		return jobs.Transient(err)

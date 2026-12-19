@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,6 +32,7 @@ var recordingID = regexp.MustCompile(`^(rec:)?[0-9a-f]{12}$`)
 // a time through the heavy slot, so it runs beside a serving explorer. A clip
 // already made is skipped without reading the share. Each clip is one line on
 // stdout, and the exit code is 1 when a clip failed and 3 when the run stopped.
+// A session with no recordings says so on stdout and exits 0.
 func remuxCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return remuxWith(ctx, args, stdout, stderr, nil)
 }
@@ -38,6 +40,12 @@ func remuxCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 // remuxWith is remuxCommand with the Anam reader, so a test can stand in for
 // the service. A nil reader is the live one.
 func remuxWith(ctx context.Context, args []string, stdout, stderr io.Writer, reader session.Reader) error {
+	return remuxTuned(ctx, args, stdout, stderr, reader, nil)
+}
+
+// remuxTuned is remuxWith with a hook on the Maker, for a test that needs a
+// short wait or a share that does not answer. The command passes nil.
+func remuxTuned(ctx context.Context, args []string, stdout, stderr io.Writer, reader session.Reader, tune func(*clip.Maker)) error {
 	fs := flag.NewFlagSet("workbench remux", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", configPath(), "machine config file")
@@ -77,10 +85,11 @@ func remuxWith(ctx context.Context, args []string, stdout, stderr io.Writer, rea
 		return err
 	}
 	if len(clips) == 0 {
-		_, err := fmt.Fprintf(stderr, "remux: %s has no recordings on Anam\n", name)
+		// A session with no recordings is not a failure: there is nothing to make.
+		_, err := fmt.Fprintf(stdout, "no clips in session %s\n", name)
 		return err
 	}
-	return remuxClips(ctx, cfg, clips, stdout, stderr)
+	return remuxClips(ctx, cfg, clips, stdout, stderr, tune)
 }
 
 // sessionClips reads the session's recordings from Anam, or the one asked for.
@@ -102,7 +111,7 @@ func sessionClips(ctx context.Context, cfg config.Config, name, want string, rea
 	if len(snap.Facts()) == 0 {
 		return nil, fmt.Errorf("Anam holds no session %s", name) //nolint:staticcheck // Anam is the service's proper name.
 	}
-	clips := clip.Recordings(snap)
+	clips := recordings(snap)
 	if want == "" {
 		return clips, nil
 	}
@@ -114,10 +123,37 @@ func sessionClips(ctx context.Context, cfg config.Config, name, want string, rea
 	return nil, fmt.Errorf("%s is not a recording of session %s", want, name)
 }
 
-func remuxClips(ctx context.Context, cfg config.Config, clips []clip.Clip, stdout, stderr io.Writer) (err error) {
+// typeRecording is the Anam type of a recording fact.
+const typeRecording = "media.recording"
+
+// recordings lists the recording facts of a session snapshot in the order Anam
+// served them. A fact that cannot be read is kept with what it has, so the run
+// can say which one failed.
+func recordings(s session.Snapshot) []clip.Clip {
+	var out []clip.Clip
+	for _, f := range s.Facts() {
+		if f.Type != typeRecording {
+			continue
+		}
+		var p struct {
+			ID     string `json:"id"`
+			Path   string `json:"path"`
+			SHA256 string `json:"sha256"`
+		}
+		_ = json.Unmarshal([]byte(f.Payload), &p) // A bad payload leaves the fields empty, and the run reports the clip.
+		out = append(out, clip.Clip{ID: p.ID, Path: p.Path, SHA256: p.SHA256})
+	}
+	return out
+}
+
+func remuxClips(ctx context.Context, cfg config.Config, clips []clip.Clip, stdout, stderr io.Writer, tune func(*clip.Maker)) (err error) {
 	ffmpeg, version, err := video.Version(ctx, cfg.FFmpeg)
 	if err != nil {
 		return exitError{exitDependency, fmt.Errorf("ffmpeg unavailable: %w", err)}
+	}
+	// The explorer resolves its ffmpeg the same way. The operator can compare.
+	if _, e := fmt.Fprintf(stderr, "remux: ffmpeg %s, %s\n", ffmpeg, version); e != nil {
+		return e
 	}
 	store, err := jobs.Open(cfg.CacheDir)
 	if err != nil {
@@ -133,6 +169,9 @@ func remuxClips(ctx context.Context, cfg config.Config, clips []clip.Clip, stdou
 	// Do waits for the worker to let go of the job, and Close is what lets it.
 	defer context.AfterFunc(ctx, queue.Close)()
 	maker := clip.Maker{Store: store, Queue: queue, DataRoot: cfg.DataRoot, CacheDir: cfg.CacheDir, Timeout: cfg.JobTimeout}
+	if tune != nil {
+		tune(&maker)
+	}
 	var out error
 	results, runErr := maker.Fill(ctx, clips, clip.Remux(ffmpeg, version), func(r clip.Result) {
 		if _, e := fmt.Fprintln(stdout, resultLine(r)); e != nil {
@@ -143,16 +182,17 @@ func remuxClips(ctx context.Context, cfg config.Config, clips []clip.Clip, stdou
 	for _, r := range results {
 		counts[r.Status]++
 	}
-	if _, e := fmt.Fprintf(stderr, "remux: %d made, %d cached, %d failed of %d\n", counts[clip.Made], counts[clip.Cached], counts[clip.Failed], len(clips)); e != nil {
-		out = errors.Join(out, e)
-	}
+	tally := fmt.Sprintf("%d made, %d cached, %d failed", counts[clip.Made], counts[clip.Cached], counts[clip.Failed])
+	// The failure is reported once, by the error: main prints it. Only a run
+	// that ends well says its tally here.
 	switch {
 	case runErr != nil:
-		return errors.Join(out, exitError{exitDependency, fmt.Errorf("remux stopped after %d of %d clips: %w", len(results), len(clips), runErr)})
+		return errors.Join(out, exitError{exitDependency, fmt.Errorf("remux stopped at clip %d of %d (%s): %w", len(results), len(clips), tally, runErr)})
 	case counts[clip.Failed] > 0:
-		return errors.Join(out, exitError{1, fmt.Errorf("remux: %d of %d clips failed", counts[clip.Failed], len(clips))})
+		return errors.Join(out, exitError{1, fmt.Errorf("remux: %d of %d clips failed (%s)", counts[clip.Failed], len(clips), tally)})
 	}
-	return out
+	_, e := fmt.Fprintf(stderr, "remux: %s of %d\n", tally, len(clips))
+	return errors.Join(out, e)
 }
 
 func resultLine(r clip.Result) string {
@@ -163,6 +203,9 @@ func resultLine(r clip.Result) string {
 	line := fmt.Sprintf("%-6s  %s  %s", r.Status, id, r.Clip.Path)
 	if r.Reason != "" {
 		line += "  " + r.Reason
+	}
+	if r.Status == clip.Failed && r.Retryable {
+		line += " (retryable)"
 	}
 	return line
 }
