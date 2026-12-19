@@ -597,7 +597,7 @@ function drawStrip() {
   stripScale = { t0, t1, X };
   let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
   for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + (r.duration_s || 0)) - X(r.start)}" height="8" fill="#3a4550"/>`;
-  for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${f.pack}</text>`;
+  for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${esc(f.pack)}</text>`;
   for (const b of B.blackbox) {
     const turtle = B.events.some((e) => e.log_id === b.id && e.kind === "turtle");
     s += `<rect x="${X(b.start)}" y="13" width="${Math.max(1.5, X(b.start + b.duration_s) - X(b.start))}" height="12" fill="${turtle ? css("--turtle") : "#4a90d9"}" opacity=".8"/>`;
@@ -699,9 +699,9 @@ function drawMap() {
   map = L.map("map", { attributionControl: true, zoomControl: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(map);
   const pts = [];
-  if (site) { L.circleMarker([site.lat, site.lon], { radius: 5, color: "#5fb3ff" }).bindTooltip(site.name).addTo(map); pts.push([site.lat, site.lon]); }
+  if (site) { L.circleMarker([site.lat, site.lon], { radius: 5, color: "#5fb3ff" }).bindTooltip(esc(site.name)).addTo(map); pts.push([site.lat, site.lon]); }
   for (const m of B.markers?.markers || []) {
-    L.circleMarker([m.lat, m.lon], { radius: 5, color: m.kind === "pilot" ? "#ffe066" : "#adb5bd" }).bindTooltip(m.label).addTo(map); pts.push([m.lat, m.lon]);
+    L.circleMarker([m.lat, m.lon], { radius: 5, color: m.kind === "pilot" ? "#ffe066" : "#adb5bd" }).bindTooltip(esc(m.label)).addTo(map); pts.push([m.lat, m.lon]);
   }
   const pp = B.session.pilot_position;
   if (pp) { L.circleMarker([pp.lat, pp.lon], { radius: 7, color: "#ffe066", fillOpacity: 0.8 }).bindTooltip("pilot, this session").addTo(map); pts.push([pp.lat, pp.lon]); }
