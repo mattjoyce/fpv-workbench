@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -169,4 +170,35 @@ func cleanFirstFrame(t *testing.T, raw []byte) []byte {
 	lut.ApplyScene(out.Y, out.Cb, out.Cr, m.W, m.H, make([]byte, m.N))
 	newOSDCompositor(m, nil, false).Composite(f, out.Y, out.Cb, out.Cr, nil)
 	return append(append(out.Y, out.Cb...), out.Cr...)
+}
+
+// When the encoder dies on its own, the writer's broken pipe cancels the
+// pipeline. The error must still carry what ffmpeg said, or the cause is lost.
+func TestEncoderFailureReportsFFmpegStderr(t *testing.T) {
+	t.Parallel()
+	machine, input := generatedClip(t, "yuv420p")
+	out, err := exec.CommandContext(t.Context(), machine.FFmpeg, "-hide_banner", "-encoders").Output()
+	if err != nil || bytes.Contains(out, []byte("h264_nvenc")) {
+		t.Skip("this ffmpeg may have nvenc, so the nvenc encoder may not fail")
+	}
+	cfg := DefaultConfig()
+	cfg.Workers, cfg.Grid, cfg.Encoder, cfg.OSDRestore = 2, 4, "nvenc", false
+	cfg.Timeout = 20 * time.Second
+	_, err = Run(t.Context(), machine, input, filepath.Join(t.TempDir(), "out.mp4"), nil, cfg)
+	if err == nil || !strings.Contains(err.Error(), "Unrecognized option") && !strings.Contains(err.Error(), "Unknown encoder") {
+		t.Fatalf("the error does not say why the encoder failed: %v", err)
+	}
+}
+
+// The caller's cancel is not a stage failure: no encoder stderr is added to it.
+func TestPipelineErrorKeepsACallersCancelPlain(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(context.Canceled)
+	enc := toolPipe{stderr: newLimitedBuffer(0)}
+	_, _ = enc.stderr.Write([]byte("noise"))
+	err := pipelineError(ctx, stageResult{}, stageResult{err: errors.New("broken pipe")}, toolPipe{stderr: newLimitedBuffer(0)}, enc, nil, nil)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "noise") {
+		t.Fatalf("%v", err)
+	}
 }
