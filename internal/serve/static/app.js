@@ -19,16 +19,15 @@ const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" :
 const ARM_KINDS = ["arm", "disarm"];
 function armEvents(sess) {
   const out = [];
-  // Some sessions already hold an Anam arm fact for a log (with Matt's note); that one stands and no arm is derived.
+  // Some sessions already hold an Anam arm fact for a log (with Matt's note); that one stands and only the disarm is derived.
   const anamArm = new Set((sess.events || []).filter((e) => e.kind === "arm").map((e) => e.log_id));
   for (const b of sess.blackbox || []) {
-    if (anamArm.has(b.id)) continue;
     const t = Number.isFinite(b.start) ? b.start : Date.parse(b.at) / 1000;
     if (!Number.isFinite(t)) continue;
     const flight = (sess.flights || []).find((f) => (f.arms || []).some((a) => a.log_id === b.id));
     const file = b.file?.path?.split("/").pop() ?? b.id;
     const base = { log_id: b.id, flight_id: flight?.id, derived: true, evidence: ["blackbox"] };
-    out.push({ ...base, id: `arm:${b.id}`, kind: "arm", t, title: "armed", detail: `Armed: the start of blackbox log ${file} (${b.id}). Derived from the log, not an Anam event.` });
+    if (!anamArm.has(b.id)) out.push({ ...base, id: `arm:${b.id}`, kind: "arm", t, title: "armed", detail: `Armed: the start of blackbox log ${file} (${b.id}). Derived from the log, not an Anam event.` });
     if (Number.isFinite(b.duration_s) && b.duration_s > 0) {
       out.push({ ...base, id: `disarm:${b.id}`, kind: "disarm", t: t + b.duration_s, title: "disarmed", detail: `Disarmed: the end of blackbox log ${file} (${b.id}), ${b.duration_s} s after arming. Derived from the log, not an Anam event.` });
     }
