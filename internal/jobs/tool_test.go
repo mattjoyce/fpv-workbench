@@ -791,3 +791,94 @@ func TestRunToolReturnsWhileStartIsStuckAndKillsALateChild(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// stallAfterStart makes startProcess fork the child and then stall, the shape of
+// an exec on a mount that does not answer. It reports the child's pid and gives
+// back the channel that lets Start return. Not parallel: it replaces the
+// function that starts a process.
+func stallAfterStart(t *testing.T) (pids <-chan int, release chan struct{}) {
+	t.Helper()
+	p, release := make(chan int, 1), make(chan struct{})
+	startProcess = func(cmd *exec.Cmd) error {
+		err := cmd.Start()
+		if err == nil {
+			p <- cmd.Process.Pid
+		}
+		<-release
+		return err
+	}
+	t.Cleanup(func() { startProcess = func(cmd *exec.Cmd) error { return cmd.Start() } })
+	return p, release
+}
+
+// A child that Start made before the context ended still holds the slot's lock,
+// so the slot stays taken until the late path has killed it. Before the fix the
+// store unlocked the slot as soon as RunTool returned, with the child alive.
+func TestSlotStaysTakenWhileALateChildLives(t *testing.T) {
+	pids, release := stallAfterStart(t)
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		finished <- s.WithHeavySlot(ctx, func(ctx context.Context) error {
+			return RunTool(ctx, exec.Command("sleep", "60"))
+		})
+	}()
+	pid := <-pids
+	t.Cleanup(func() { _ = unix.Kill(-pid, unix.SIGKILL) })
+	cancel()
+	select {
+	case err := <-finished:
+		close(release)
+		t.Fatalf("the slot was given up while a late child could exist: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := s.slot(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("the slot was free under a late child: %v", err)
+	}
+	close(release)
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if !exited(t, pid) {
+		t.Fatalf("the late child %d is still running", pid)
+	}
+	if reason, _ := s.Wedged(); reason != "" {
+		t.Fatalf("a killed late child marked the slot wedged: %q", reason)
+	}
+}
+
+// A late child that survives its kill wedges the slot, as a running tool would.
+func TestALateChildThatSurvivesWedgesTheSlot(t *testing.T) {
+	pids, release := stallAfterStart(t)
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	s.env.bound = 100 * time.Millisecond
+	s.env.kill = func(int) error { return nil } // a tool that cannot be killed
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		finished <- s.WithHeavySlot(ctx, func(ctx context.Context) error {
+			return RunTool(ctx, exec.Command("sleep", "60"))
+		})
+	}()
+	pid := <-pids
+	t.Cleanup(func() { _ = unix.Kill(-pid, unix.SIGKILL) })
+	cancel()
+	close(release)
+	if err := <-finished; !errors.Is(err, ErrWedged) {
+		t.Fatalf("got %v, want a wedge", err)
+	}
+	if reason, _ := s.Wedged(); reason == "" {
+		t.Fatal("a late child that survived did not mark the slot wedged")
+	}
+}

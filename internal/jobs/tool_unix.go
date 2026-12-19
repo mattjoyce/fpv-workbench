@@ -66,7 +66,11 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	// Start can stall, as on a mount that does not answer, and no context
 	// reaches it. So it runs on its own, and a context that ends first returns
 	// RunTool at once; whatever Start makes after that is killed on arrival and
-	// reaped, so a late child is not left running.
+	// reaped, so a late child is not left running. The group counts from here,
+	// before Start, so the store keeps the slot's lock open until the late path
+	// has decided it too: a child that Start makes after RunTool returned still
+	// holds the lock.
+	env.groups.started()
 	started := make(chan error, 1)
 	go func() {
 		// Linux signals the child when the thread that started it exits, so the
@@ -81,22 +85,17 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	select {
 	case err := <-started:
 		if err != nil {
+			env.groups.ended(nil)
 			return err
 		}
 	case <-ctx.Done():
-		go func() {
-			if <-started == nil {
-				_ = killGroup(cmd.Process.Pid)
-				_ = cmd.Wait()
-			}
-		}()
+		go func() { env.groups.ended(stopLateChild(env, cmd, started)) }()
 		return ctx.Err()
 	}
 	pid := cmd.Process.Pid
 	// The leader is not reaped until Wait, so its start time is read while the
 	// pid is still ours.
 	group := &groupWatch{pid: pid, start: processStart(pid)}
-	env.groups.started()
 	var wedge *WedgedError
 	defer func() { env.groups.ended(wedge) }()
 	done := make(chan error, 1)
@@ -113,8 +112,29 @@ func RunTool(ctx context.Context, cmd *exec.Cmd) error {
 	if !group.mayRun() {
 		return errors.Join(ctx.Err(), killErr, errors.New("the tool was stopped but its output did not close"))
 	}
-	wedge = &WedgedError{PID: pid, PGID: pid, Start: group.start, At: time.Now().Format(time.RFC3339)}
+	wedge = newWedge(group)
 	return errors.Join(ctx.Err(), killErr, wedge)
+}
+
+func newWedge(group *groupWatch) *WedgedError {
+	return &WedgedError{PID: group.pid, PGID: group.pid, Start: group.start, At: time.Now().Format(time.RFC3339)}
+}
+
+// stopLateChild waits for a Start that outlived its context. A child it made is
+// killed and reaped as a running tool would be, and a group that survives the
+// bound is wedged. It returns the wedge, or nil when nothing is left running.
+func stopLateChild(env toolEnv, cmd *exec.Cmd, started <-chan error) *WedgedError {
+	if <-started != nil {
+		return nil
+	}
+	pid := cmd.Process.Pid
+	group := &groupWatch{pid: pid, start: processStart(pid)}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	if reaped, _, _ := killUntilReaped(env, group, done); reaped || !group.mayRun() {
+		return nil
+	}
+	return newWedge(group)
 }
 
 // killUntilReaped kills the tool's group and waits for Wait, through done, for
