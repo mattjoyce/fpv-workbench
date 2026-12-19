@@ -437,6 +437,13 @@ func (b *build) retire() error {
 		if !mine {
 			continue
 		}
+		// With a definition this producer does not know, no clip placement is
+		// proposed (clipPlacements), so "not proposed" says nothing about one Anam
+		// holds. Leave it as it is.
+		if old.Target.Type == TypeRecording && !b.clipVersionKnown() {
+			b.hold("placement", old.ID, ReasonNotJudged, "the live analysis.placement is a version this producer does not write clip placements for, so the placement on Anam is left as it is")
+			continue
+		}
 		if reason == "" {
 			b.hold("placement", old.ID, ReasonNotJudged, "its target was not judged by this run, so the placement on Anam is left as it is")
 			continue

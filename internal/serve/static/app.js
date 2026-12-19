@@ -6,6 +6,8 @@ const KIND_COLOR = {
   crash: "--crash", "rearm-attempt": "--info", turtle: "--turtle", manoeuvre: "--pull", landing: "--landing",
   arm: "--info", disarm: "--info", takeoff: "--knock",
 };
+// Text from Anam and from file names is data, never markup: escape it before it goes into innerHTML.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const evColor = (e) => css(e.kind === "crash" && e.severity !== "major" ? "--knock" : (KIND_COLOR[e.kind] || "--info"));
 const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" : e.kind === "rearm-attempt" ? "blocked" : e.kind === "manoeuvre" ? "pull" : e.kind);
@@ -28,8 +30,11 @@ const inv = (x) => T + AX.K * Math.sinh(x);
 
 const fmt = (t, d = 1) => {
   if (!isFinite(t)) return "--:--:--";
-  const s = new Date(t * 1000).toLocaleTimeString("en-GB", { timeZone: TZ, hour12: false });
-  const frac = (t % 1).toFixed(d).slice(1);
+  // Round to the digits shown first, so .96 reads as the next second's .0 and not the last second's.
+  const r = Math.round(t * 10 ** d) / 10 ** d;
+  const whole = Math.floor(r);
+  const s = new Date(whole * 1000).toLocaleTimeString("en-GB", { timeZone: TZ, hour12: false });
+  const frac = (r - whole).toFixed(d).slice(1);
   return s + (d ? frac : "");
 };
 const offsetOf = (iso) => (iso.match(/([+-]\d\d:\d\d|Z)$/) || ["+11:00"])[0];
@@ -128,6 +133,9 @@ async function openSession(sid, tParam) {
   B.events.forEach((e) => (e.label = evLabel(e)));
   showW();
   pack = null; rec = null; video.removeAttribute("src"); video.load();
+  // Nothing of the last session stays: its telemetry, its charts and its span.
+  tele = { bb: [], tx: [] }; buildCharts(); setSpan(null);
+  $("loading").hidden = true;
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   window.workbenchLanes.load(B, scrubber);
   const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.recordings[0]?.start ?? Date.parse(B.session.at) / 1000));
@@ -158,6 +166,7 @@ async function seek(t, play) {
     }
   } else {
     rec = null; video.pause(); video.removeAttribute("src"); video.load();
+    $("loading").hidden = true;
     $("novideo").hidden = false;
   }
   await update(t);
@@ -191,7 +200,11 @@ function tick() {
 video.addEventListener("ended", () => {
   const i = B.recordings.indexOf(rec);
   const next = B.recordings[i + 1];
-  if (next && next.start - (rec.start + rec.duration_s) < 120) seek(next.start, true);
+  if (next && next.start - (rec.start + (rec.duration_s || 0)) < 120) seek(next.start, true);
+});
+video.addEventListener("error", () => {
+  $("loading").hidden = true;
+  if (video.getAttribute("src")) toast("The video did not load");
 });
 video.addEventListener("pause", () => update(rec ? rec.start + video.currentTime : T));
 video.addEventListener("play", () => update(T));
@@ -205,21 +218,23 @@ async function loadPack(f) {
   for (const id of ids) bb.push(await getJSON(`/api/bb?id=${encodeURIComponent(id)}`).catch(() => null)); // one at a time
   const tx = [];
   for (const x of txs) tx.push(await getJSON(`/api/tx?id=${encodeURIComponent(x.id)}`).catch(() => null));
-  tele = { bb: bb.filter(Boolean), tx: tx.filter(Boolean) };
+  // A newer pack may have been chosen while these were loading. Then they are not wanted, and tele stays as it is.
   if (pack !== f) return;
-  const b = concat(tele.bb, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z"]);
-  const x = concat(tele.tx, ["rq", "rssi"]);
+  const arms = bb.filter(Boolean), links = tx.filter(Boolean);
+  const b = concat(arms, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z"]);
+  const x = concat(links, ["rq", "rssi"]);
   b.thrPct = b.thr.map((v) => (v == null ? null : (v - 1000) / 10));
   b.motPct = b.mot.map((v) => (v == null ? null : v / 20.47));
-  tele.flat = { bb: b, tx: x };
+  tele = { bb: arms, tx: links, flat: { bb: b, tx: x } };
   buildCharts();
 }
 
 function concat(list, keys) {
   // join arms, with a null row between so the lines break across gaps
   const out = Object.fromEntries(["t", ...keys].map((k) => [k, []]));
-  list.forEach((d, i) => {
-    if (i) { out.t.push(list[i - 1].t.at(-1) + 0.05); keys.forEach((k) => out[k].push(null)); }
+  const arms = list.filter((d) => d.t.length); // an arm with no usable rows has no last time to break the line after
+  arms.forEach((d, i) => {
+    if (i) { out.t.push(arms[i - 1].t.at(-1) + 0.05); keys.forEach((k) => out[k].push(null)); }
     out.t.push(...d.t); keys.forEach((k) => out[k].push(...d[k]));
   });
   return out;
@@ -314,6 +329,7 @@ function buildCharts() {
 
 let lastFocus = 0;
 function refocus() {
+  if (!tele.flat) return;
   // the transform moves with T, so the data are re-mapped; at most 20 times a second
   const now = performance.now();
   if (now - lastFocus < 50) { placePlayheads(); return; }
@@ -527,7 +543,7 @@ function drawFilters() {
   for (const k of kinds) {
     const e = B.events.find((x) => x.label === k);
     const l = document.createElement("label");
-    l.innerHTML = `<input type="checkbox" ${hidden.has(k) ? "" : "checked"}><span style="color:${evColor(e)}">${k}</span> <span class="muted">${B.events.filter((x) => x.label === k).length}</span>`;
+    l.innerHTML = `<input type="checkbox" ${hidden.has(k) ? "" : "checked"}><span style="color:${evColor(e)}">${esc(k)}</span> <span class="muted">${B.events.filter((x) => x.label === k).length}</span>`;
     l.querySelector("input").onchange = (ev) => { ev.target.checked ? hidden.delete(k) : hidden.add(k); drawEvents(); drawStrip(); charts.forEach((c) => c.redraw(false)); };
     $("filters").append(l);
   }
@@ -541,7 +557,7 @@ function drawEvents() {
     const f = B.flights.find((x) => x.id === e.flight_id);
     const g = e.values?.peak_g ?? e.values?.g;
     li.innerHTML = `<span class="t">${fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
-      <span class="ti">${e.label} <small>p${f?.pack ?? "?"}${g ? `, ${g} g` : ""} &middot; ${e.title}</small></span>
+      <span class="ti">${esc(e.label)} <small>p${esc(f?.pack ?? "?")}${g ? `, ${esc(g)} g` : ""} &middot; ${esc(e.title)}</small></span>
       <button class="link" title="Copy a link to this moment">&#x1F517;</button>`;
     li.title = [e.title, e.detail, e.note].filter(Boolean).join("\n\n");
     li.onclick = (ev) => {
@@ -575,12 +591,13 @@ let stripScale = null;
 function drawStrip() {
   const el = $("strip");
   const t0 = Math.min(...B.flights.map((f) => f.start), ...B.recordings.map((r) => r.start)) - 20;
-  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.recordings.map((r) => r.start + r.duration_s)) + 20;
+  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.recordings.map((r) => r.start + (r.duration_s || 0))) + 20;
+  if (!(t1 > t0)) { el.innerHTML = ""; stripScale = null; return; } // no flight and no clip: nothing to draw
   const W = 1000, H = 56, X = (t) => ((t - t0) / (t1 - t0)) * W;
   stripScale = { t0, t1, X };
   let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-  for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + r.duration_s) - X(r.start)}" height="8" fill="#3a4550"/>`;
-  for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${f.pack}</text>`;
+  for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + (r.duration_s || 0)) - X(r.start)}" height="8" fill="#3a4550"/>`;
+  for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${esc(f.pack)}</text>`;
   for (const b of B.blackbox) {
     const turtle = B.events.some((e) => e.log_id === b.id && e.kind === "turtle");
     s += `<rect x="${X(b.start)}" y="13" width="${Math.max(1.5, X(b.start + b.duration_s) - X(b.start))}" height="12" fill="${turtle ? css("--turtle") : "#4a90d9"}" opacity=".8"/>`;
@@ -598,7 +615,7 @@ function stripHead() { const h = document.getElementById("strip-head"); if (h &&
 
 // the clip row: the whole clip on screen (or the pack, if there is no clip), with seconds marked
 function clipSpan() {
-  if (rec) return [rec.start, rec.start + rec.duration_s, rec.path.split("/").pop()];
+  if (rec) return [rec.start, rec.start + (rec.duration_s || 0), rec.path.split("/").pop()];
   if (pack) return [pack.start - 10, pack.end + 10, `pack ${pack.pack}, no video`];
   return null;
 }
@@ -606,7 +623,9 @@ let clipKey = null;
 function drawClipRow() {
   const el = $("cliprow"); const sp = clipSpan();
   if (!sp) { el.innerHTML = ""; clipKey = null; return; }
-  const [c0, c1, name] = sp; const W = 1000, H = 40, X = (t) => ((t - c0) / (c1 - c0)) * W;
+  const [c0, c1, name] = sp;
+  if (!(c1 > c0)) { el.innerHTML = ""; clipKey = null; return; } // a clip with no length has no ticks to draw, and no end to stop at
+  const W = 1000, H = 40, X = (t) => ((t - c0) / (c1 - c0)) * W;
   const key = `${name}|${[...hidden].join()}`;
   if (key !== clipKey) {
     clipKey = key;
@@ -623,7 +642,7 @@ function drawClipRow() {
       if (hidden.has(e.label) || e.t < c0 || e.t > c1) continue;
       s += `<rect x="${X(e.t) - 1}" y="4" width="2" height="22" fill="${evColor(e)}"/>`;
     }
-    s += `<text x="4" y="8" fill="#8b96a1" font-size="8">${name}</text><rect id="clip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="clip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
+    s += `<text x="4" y="8" fill="#8b96a1" font-size="8">${esc(name)}</text><rect id="clip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="clip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
     el.innerHTML = s;
     scrubber(el, (fx) => c0 + fx * (c1 - c0));
   }
@@ -662,6 +681,7 @@ function scrubber(el, toT) {
     drag = { el, wasPlaying: !video.paused, last: 0 };
     video.pause(); seek(toT(fx(ev)), false);
   };
+  el.onpointercancel = () => { drag = null; tip.hidden = true; };
   el.onpointerup = (ev) => {
     if (!drag) return;
     if (drag.span) { setSpan(drag.a, toT(fx(ev))); drag = null; tip.hidden = true; if (SPAN) seek(SPAN.a, false); return; }
@@ -679,9 +699,9 @@ function drawMap() {
   map = L.map("map", { attributionControl: true, zoomControl: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(map);
   const pts = [];
-  if (site) { L.circleMarker([site.lat, site.lon], { radius: 5, color: "#5fb3ff" }).bindTooltip(site.name).addTo(map); pts.push([site.lat, site.lon]); }
+  if (site) { L.circleMarker([site.lat, site.lon], { radius: 5, color: "#5fb3ff" }).bindTooltip(esc(site.name)).addTo(map); pts.push([site.lat, site.lon]); }
   for (const m of B.markers?.markers || []) {
-    L.circleMarker([m.lat, m.lon], { radius: 5, color: m.kind === "pilot" ? "#ffe066" : "#adb5bd" }).bindTooltip(m.label).addTo(map); pts.push([m.lat, m.lon]);
+    L.circleMarker([m.lat, m.lon], { radius: 5, color: m.kind === "pilot" ? "#ffe066" : "#adb5bd" }).bindTooltip(esc(m.label)).addTo(map); pts.push([m.lat, m.lon]);
   }
   const pp = B.session.pilot_position;
   if (pp) { L.circleMarker([pp.lat, pp.lon], { radius: 7, color: "#ffe066", fillOpacity: 0.8 }).bindTooltip("pilot, this session").addTo(map); pts.push([pp.lat, pp.lon]); }
@@ -692,9 +712,9 @@ function drawMap() {
 
 function drawNotes() {
   const s = B.session, site = B.site;
-  $("summary").innerHTML = `<p><b>${s.title}</b>, ${site?.name ?? s.site_id}. ${fmt(Date.parse(s.at) / 1000, 0)} to ${s.ended_at ? fmt(Date.parse(s.ended_at) / 1000, 0) : "?"}.
-    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.recordings.length} clips.</p><p>${s.summary ?? ""}</p><p class="muted">${s.conditions ?? ""}</p>${s.note ? `<p class="muted">${s.note}</p>` : ""}`;
-  $("findings").innerHTML = B.findings.map((f) => `<li><b>${f.title}</b><br><span class="muted">${f.statement}</span></li>`).join("") || "<li class=muted>None</li>";
+  $("summary").innerHTML = `<p><b>${esc(s.title)}</b>, ${esc(site?.name ?? s.site_id)}. ${fmt(Date.parse(s.at) / 1000, 0)} to ${s.ended_at ? fmt(Date.parse(s.ended_at) / 1000, 0) : "?"}.
+    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.recordings.length} clips.</p><p>${esc(s.summary)}</p><p class="muted">${esc(s.conditions)}</p>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}`;
+  $("findings").innerHTML = B.findings.map((f) => `<li><b>${esc(f.title)}</b><br><span class="muted">${esc(f.statement)}</span></li>`).join("") || "<li class=muted>None</li>";
 }
 
 function toast(msg) { const d = document.createElement("div"); d.className = "toast"; d.textContent = msg; document.body.append(d); setTimeout(() => d.remove(), 2500); }
@@ -784,4 +804,4 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("resize", () => { const w = $("charts").clientWidth; charts.forEach((c) => c.setSize({ width: w, height: c.height })); placePlayheads(); clipKey = null; });
 
-init().then(() => requestAnimationFrame(tick)).catch((e) => { document.body.insertAdjacentHTML("afterbegin", `<p style="color:#f66;padding:16px">${e}</p>`); });
+init().then(() => requestAnimationFrame(tick)).catch((e) => { document.body.insertAdjacentHTML("afterbegin", `<p style="color:#f66;padding:16px">${esc(e)}</p>`); });

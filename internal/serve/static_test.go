@@ -17,11 +17,16 @@ import (
 // The speed menu gains 0.75 and its choice survives a new clip and a reload.
 // Rung 5.3 adds the stick overlay: a centred pair of gimbals on a canvas over the video, drawn
 // from the blackbox stick commands, with a Sticks checkbox and the G key.
+// The 2026-12 review fixes change app.js only (hash above): a pack load that finishes late no longer
+// overwrites the telemetry, Anam text is escaped before it enters the page, a clip with no duration_s
+// no longer loops, fmt rounds before it formats, a new session clears the old charts, telemetry and
+// span, a failed video clears the loading overlay, an empty arm adds no NaN time, and a cancelled
+// scrub releases the scrubber.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css":    "a4d83a00ffa9b5227ce060dbdc4ea927acaafce811b89348f6f02b766e6eefcd",
-		"app.js":     "6f0a682cc91e2ef24c5c8d23b2f6223ff57a6d799b0306b7b528a97283c8e5b6",
+		"app.js":     "4c57d2ee8a4c75b8969fd895ca809c39a466198adbde31373021cf89ad9856c6",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"index.html": "4cc368ef2edb9ef5b03f8acf75751f884e5dccb07a16dec76f09cf49f2f73d32"} {
 		b, err := static.Files.ReadFile(name)
