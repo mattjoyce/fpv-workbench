@@ -94,6 +94,12 @@ const usage = `usage: workbench <command>
                            file for anam_submit.py, and report what each would do to Anam
                            (needs Anam; posts nothing; JSON report on stdout)
                            the flights and events go in a second file, for fpv-records
+  remux <session> [--clip rec:<id>] [--config file]
+                           make the explorer's remuxed copy of each clip of the session in the
+                           cache, so serve opens it at once; one clip at a time, through the
+                           heavy slot, so it runs beside serve; a clip already made is skipped;
+                           one line per clip (made, cached or failed with the reason), and
+                           exit 1 if any failed (needs Anam for the clips; posts nothing)
   quality <session> [--config file]
                            report breakup from cached picture and motion traces (JSON)
   explain <id> [--session name]
@@ -129,6 +135,9 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 	if args[0] == "extract" {
 		return extractCommand(ctx, args[1:], stdout, stderr)
+	}
+	if args[0] == "remux" {
+		return remuxCommand(ctx, args[1:], stdout, stderr)
 	}
 	if args[0] == "quality" {
 		return qualityCommand(ctx, args[1:], stdout, stderr)

@@ -108,6 +108,13 @@ minutes. Cached MP4 reads and byte ranges take no slot, hash no output and read
 no share. Cached reads keep working when the worker is down. Restart serve by
 hand after its worker restart budget is exhausted.
 
+To make the first open instant, run `workbench remux <session>` beforehand (rung 5.4). It makes each clip of the session into the same cache entry serve would make, so serve finds it made. It runs one clip at a time through the heavy slot, beside a running serve, skips a clip already made without reading the share, and prints one line per clip: `made`, `cached` or `failed` with the reason. It exits 1 if any clip failed. `--clip rec:<id>` makes one. It needs Anam, to name the session's clips. Its output stays in `cache_dir` and is never written beside the evidence.
+
+```bash
+go run ./cmd/workbench remux 2026-12-12-peace-park
+go run ./cmd/workbench remux 2026-12-12-peace-park --clip rec:0123456789ab
+```
+
 An ffmpeg failure on the input stays cached until its content or tool key
 changes. Serve has no retry flag. Environment failures remain retryable through
 the job queue. Each clip can add about 400 MB to local disk. Check `workbench
