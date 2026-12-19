@@ -29,8 +29,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template
 .vsize:hover, .vsize:focus-visible, .vsize.drag { opacity: 1; background: linear-gradient(#0000, #0006); outline: none; }
 .vsize:focus-visible::after, .vsize.drag::after { background: var(--accent); }
 .sticks-cv { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-/* The canvas lets clicks through to the video; this box, which app.js sizes to the pair, takes the drag. It sits above the size grip (z-index 2) so the pair can be taken where the two overlap. */
-.sticks-hit { position: absolute; z-index: 3; cursor: grab; touch-action: none; border-radius: 6px; }
+/* The canvas lets clicks through to the video; this box, which app.js sizes to the pair, takes the drag. It sits below the size grip (z-index 2), so where the two overlap at small sizes the grip wins and the pair is taken by its upper part. */
+.sticks-hit { position: absolute; z-index: 1; cursor: grab; touch-action: none; border-radius: 6px; }
 .sticks-hit:hover { outline: 1px dashed #fff6; }
 .sticks-hit.drag { cursor: grabbing; outline: 1px dashed #fffa; }
 video { width: 100%; height: 100%; display: block; object-fit: contain; }

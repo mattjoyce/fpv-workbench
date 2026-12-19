@@ -16,9 +16,13 @@ const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" :
 // `start` (the same instant as the log's `at`) and ending `duration_s` later. Each carries `derived: true`
 // and a synthetic id (`arm:<log id>`, `disarm:<log id>`) so nothing mistakes it for an Anam event id.
 // A log with no usable duration gets an arm and no disarm.
+const ARM_KINDS = ["arm", "disarm"];
 function armEvents(sess) {
   const out = [];
+  // Some sessions already hold an Anam arm fact for a log (with Matt's note); that one stands and no arm is derived.
+  const anamArm = new Set((sess.events || []).filter((e) => e.kind === "arm").map((e) => e.log_id));
   for (const b of sess.blackbox || []) {
+    if (anamArm.has(b.id)) continue;
     const t = Number.isFinite(b.start) ? b.start : Date.parse(b.at) / 1000;
     if (!Number.isFinite(t)) continue;
     const flight = (sess.flights || []).find((f) => (f.arms || []).some((a) => a.log_id === b.id));
@@ -91,7 +95,7 @@ function refText(a, b) {
     if (ra.clip && ra.clip === rb.clip) L.push(`Video: ${ra.clip} ${ra.clipT.toFixed(2)} to ${rb.clipT.toFixed(2)} s`);
     else if (ra.clip || rb.clip) L.push(`Video: ${ra.clip ?? "none"} at ${ra.clipT?.toFixed(2) ?? "-"} s to ${rb.clip ?? "none"} at ${rb.clipT?.toFixed(2) ?? "-"} s`);
     if (ra.log && ra.log === rb.log) L.push(`Blackbox: ${ra.log} (${ra.logId}) ${ra.logT.toFixed(2)} to ${rb.logT.toFixed(2)} s`);
-    const ev = B.events.filter((e) => e.t >= a && e.t <= b && !e.derived); // arm and disarm are derived, and the blackbox line above says it already
+    const ev = B.events.filter((e) => e.t >= a && e.t <= b && !e.derived && !ARM_KINDS.includes(e.kind)); // arms and disarms, derived or from Anam: the blackbox line above says it already
     if (ev.length) L.push(`Events: ${ev.map((e) => `${fmt(e.t)} ${e.label}`).join(", ")}`);
   }
   L.push(linkFor(a, b ?? null));
@@ -626,10 +630,17 @@ function markCurrentEvent() {
   }
 }
 
+// [ and ] step through the list by position from the event they last landed on, so two events less than
+// 0.5 s apart (a crash, then the disarm) are both stopped on. After any other move they start from T.
+let lastJump = null;
 function jumpEvent(dir) {
   const ev = B.events.filter((e) => !hidden.has(e.label));
-  const e = dir > 0 ? ev.find((e) => e.t - 3 > T + 0.5) : [...ev].reverse().find((e) => e.t - 3 < T - 0.5);
-  if (e) seek(e.t - 3, !video.paused);
+  const from = lastJump && Math.abs(T - lastJump.at) < 0.5 ? ev.indexOf(lastJump.e) : -1;
+  const i = from >= 0 ? from + dir : dir > 0 ? ev.findIndex((e) => e.t - 3 > T + 0.5) : ev.findLastIndex((e) => e.t - 3 < T - 0.5);
+  const e = ev[i];
+  if (!e) return;
+  lastJump = { e, at: e.t - 3 };
+  seek(e.t - 3, !video.paused);
 }
 
 // ------------------------------------------------------------------ bottom timeline: whole session, and the clip on screen
@@ -842,15 +853,15 @@ const saveSticksPos = () => {
 // stored once, when the gesture ends. Double-click puts the pair back at the default place.
 {
   let drag = null;
-  const end = () => {
-    if (!drag) return;
+  const end = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
     const moved = drag.moved;
     drag = null;
     stickHit.classList.remove("drag");
     if (moved) saveSticksPos();
   };
   stickHit.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || !stickGeom) return;
+    if (e.button !== 0 || !stickGeom || drag) return;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: stickGeom.cx, cy: stickGeom.cy, moved: false };
     stickHit.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -917,15 +928,15 @@ const saveBoxH = () => {
 };
 {
   let drag = null;
-  const end = () => {
-    if (!drag) return;
+  const end = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
     const moved = drag.moved;
     drag = null;
     vgrip.classList.remove("drag");
     if (moved) saveBoxH();
   };
   vgrip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || drag) return;
     drag = { id: e.pointerId, y: e.clientY, h: vbox.getBoundingClientRect().height, moved: false };
     vgrip.setPointerCapture(e.pointerId);
     e.preventDefault();

@@ -29,8 +29,8 @@ import (
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "aed3ffe8b3c2e7e1b096fa973fe4fd88c0cb03e40ceda1df9391a43029586861",
-		"app.js":     "10def6e5b985ec79659484efb57578bb0726c4f7dc63d06fe44d47b3bf05fcb2",
+		"app.css":    "ffbc033a7385a2c428e84f30b77ec238809c4501e2dbe158f2f64b4853bfc9d2",
+		"app.js":     "2d5b37932c3c2c5b0c2938d496869d963ed9434398da4b10e5e9d2952b16779b",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"index.html": "f5fc21a4845aa2a6d38d28eedac80cee2e0bb9d19ae951f7987e2c330b5e073c"} {
 		b, err := static.Files.ReadFile(name)
