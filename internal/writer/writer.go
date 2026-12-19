@@ -224,9 +224,15 @@ func (w *Writer) Write(rel string, data []byte) (Outcome, error) {
 // is a symlink or a file.
 func ensureFolder(root *os.Root, dir string) error {
 	info, err := root.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Another writer may make the folder between the look and the make, so
+		// a folder that now exists is looked at again rather than refused.
+		if err = root.Mkdir(dir, 0o755); !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err = root.Lstat(dir)
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return root.Mkdir(dir, 0o755)
 	case err != nil:
 		return err
 	case info.Mode()&fs.ModeSymlink != 0 || !info.IsDir():

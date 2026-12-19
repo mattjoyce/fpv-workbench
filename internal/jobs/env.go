@@ -41,7 +41,8 @@ func envFrom(ctx context.Context) toolEnv {
 // when the heavy slot's lock may be released. A group counts from its start
 // until RunTool decides it is gone or wedged. Every caller waits for its tools
 // before its Run returns, and RunTool decides within its bound once the job's
-// context ends, so a wait for the count to reach zero ends. Its methods do
+// context ends and the tool's start has returned. A start that hangs, as on a
+// dead mount, holds the count and the slot until it returns. Its methods do
 // nothing on a nil receiver, as for a tool run outside a store.
 type toolGroups struct {
 	mu      sync.Mutex
