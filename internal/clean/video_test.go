@@ -202,3 +202,46 @@ func TestPipelineErrorKeepsACallersCancelPlain(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A clip of three frames has three frames to sample, not six, and each grab
+// must land on its own frame.
+func TestOSDSamplesAreNoMoreThanTheFramesInRange(t *testing.T) {
+	t.Parallel()
+	m := videoMeta{FPS: 30, Duration: 0.1}
+	times := osdSampleTimes(m, clipRange{})
+	if len(times) != 3 {
+		t.Fatalf("%d samples for 3 frames: %v", len(times), times)
+	}
+	for i, ts := range times {
+		if frame := float64(i) / 30; ts > frame || ts < frame-1.0/30 {
+			t.Errorf("sample %d at %.4f misses frame %d at %.4f", i, ts, i, frame)
+		}
+	}
+	// A long clip is still sampled 28 times, and a short range of a long clip by its frames.
+	if got := osdSampleTimes(videoMeta{FPS: 30, Duration: 60}, clipRange{}); len(got) != 28 {
+		t.Errorf("%d samples for a long clip", len(got))
+	}
+	if got := osdSampleTimes(videoMeta{FPS: 30, Duration: 60}, clipRange{StartS: 10, DurationS: 0.1}); len(got) != 3 {
+		t.Errorf("%d samples for a 3 frame range", len(got))
+	}
+}
+
+func TestCleanThreeFrameClipBuildsItsOSDMap(t *testing.T) {
+	t.Parallel()
+	machine, _ := generatedClip(t, "yuv420p")
+	input := filepath.Join(machine.DataRoot, "three.mkv")
+	cmd := exec.CommandContext(t.Context(), machine.FFmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=30:duration=1", "-frames:v", "3", "-pix_fmt", "yuv420p", "-c:v", "ffv1", input)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate test video: %v %s", err, out)
+	}
+	cfg := DefaultConfig() // OSD restore is on
+	cfg.Workers, cfg.Grid = 2, 4
+	cfg.Timeout = 20 * time.Second
+	r, err := Run(t.Context(), machine, input, filepath.Join(t.TempDir(), "out.mp4"), nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Frames != 3 {
+		t.Fatalf("%+v", r)
+	}
+}

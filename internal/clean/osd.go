@@ -64,6 +64,12 @@ func osdSampleTimes(m videoMeta, r clipRange) []float64 {
 	if numSamples > 28 {
 		numSamples = 28
 	}
+	// A range holds only so many frames, and a grab past the last one returns
+	// nothing, so a short clip is sampled at most once per frame. The quorum is
+	// min(4, samples), so what is sampled can meet it.
+	if span > 0 && m.FPS > 0 {
+		numSamples = max(1, min(numSamples, int(math.Round(span*m.FPS))))
+	}
 
 	times := make([]float64, numSamples)
 	if span > 0.5 {
@@ -74,8 +80,11 @@ func osdSampleTimes(m videoMeta, r clipRange) []float64 {
 			times[i] = t0 + frac*(t1-t0)
 		}
 	} else {
+		// The grab keeps the first frame at or after its time, and the time is
+		// printed to four places, which can round it past the frame's own. So
+		// each grab aims a quarter of a frame early.
 		for i := 0; i < numSamples; i++ {
-			times[i] = startS + float64(i)/m.FPS
+			times[i] = max(startS, startS+(float64(i)-0.25)/m.FPS)
 		}
 	}
 
