@@ -75,7 +75,8 @@ const usage = `usage: workbench <command>
   doctor [--json]          check every dependency: data root, Anam and its token,
                            ffmpeg, ffprobe and blackbox_decode with versions, the cache
   status <session> [--json]
-                           per file: extracted, aligned, proposed, on Anam
+                           per file: extracted, aligned, on Anam; per session:
+                           proposals waiting for fpv
   config check [--json]    check the machine config and its dependencies
   cache show [--json]      show the size, entries and failures of the cache
   cache prune              remove cache entries (--all or --older-than), JSON report on stdout
