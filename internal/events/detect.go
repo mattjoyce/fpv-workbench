@@ -273,10 +273,17 @@ func Detect(l traces.Log, p Params) (Arm, error) {
 	}
 	arm.Incidents = classify(arm, jolts, s.t[n-1], p)
 	if !arm.Turtle && arm.Complete != nil && *arm.Complete {
+		last := jolts[len(jolts)-1].OffsetS
+		// The final group is the jolts that classify groups with the last one. A pull
+		// in it is an incident of its own but does not stop the impact before it from
+		// being the incident that ends the arm.
+		first := len(jolts) - 1
+		for first > 0 && jolts[first].OffsetS-jolts[first-1].OffsetS < p.GroupS {
+			first--
+		}
 		for i := range arm.Incidents {
 			inc := &arm.Incidents[i]
-			last := jolts[len(jolts)-1].OffsetS
-			if inc.Class != Knock && inc.Class != Takeoff || inc.Jolts[len(inc.Jolts)-1].OffsetS != last {
+			if inc.Class != Knock && inc.Class != Takeoff || inc.Jolts[len(inc.Jolts)-1].OffsetS < jolts[first].OffsetS {
 				continue
 			}
 			if rest := s.rest(last, p); rest != nil && arm.End != Upright {

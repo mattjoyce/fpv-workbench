@@ -7,8 +7,8 @@ import (
 )
 
 // lateLog rests after an impact at 10 s, with a delayed switch disarm.
-func lateLog(duration, z float64) traces.Log {
-	l := synthLog(duration, 1, z, spike{at: 10, g: 14.3, rows: 3})
+func lateLog(duration, z float64, extra ...spike) traces.Log {
+	l := synthLog(duration, 1, z, append([]spike{{at: 10, g: 14.3, rows: 3}}, extra...)...)
 	l.Info["clean_end"] = "true"
 	az, _ := l.Column("acc_z")
 	thr, _ := l.Column("rc_throttle")
@@ -120,4 +120,26 @@ func TestLateDisarmEvidenceReachesTheEventValues(t *testing.T) {
 	if e.Values.EndedS == nil || *e.Values.EndedS != 20 || e.Values.End != Inverted {
 		t.Fatalf("end evidence %+v", e.Values)
 	}
+}
+
+// A wide pulse after the impact is a pull, an incident of its own, though it is
+// grouped with the impact. The late disarm crash is still the impact.
+func TestALateDisarmCrashFollowedByAPullIsStillACrash(t *testing.T) {
+	t.Parallel()
+	pull := spike{at: 11.5, g: 6, rows: 21} // 200 ms wide, over PullWidthMs
+	for _, duration := range []float64{30, 13} {
+		a := detect(t, lateLog(duration, -1, pull))
+		wantClasses(t, a, Crash, Pull)
+		if duration == 30 && a.Incidents[0].Rest == nil {
+			t.Error("the late crash has no rest evidence")
+		}
+	}
+}
+
+func TestALatePullDoesNotPromoteAnEarlierGroup(t *testing.T) {
+	t.Parallel()
+	// A knock at 10 s, flown on, then a lone wide pull at 20 s. The final group is
+	// the pull alone, so the knock is not the incident that ends the arm.
+	a := detect(t, lateLog(40, -1, spike{at: 20, g: 6, rows: 21}))
+	wantClasses(t, a, Knock, Pull)
 }
