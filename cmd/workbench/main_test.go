@@ -86,3 +86,15 @@ func TestHelpIsNotAFailure(t *testing.T) {
 		t.Errorf("unknown command exited %d", code)
 	}
 }
+
+// Rung 2.4b removed the per-file proposed column from status, so the usage must
+// not list it as one.
+func TestUsageDescribesStatusWithoutAProposedColumn(t *testing.T) {
+	t.Parallel()
+	if strings.Contains(usage, "aligned, proposed") {
+		t.Fatal("usage still lists the per-file proposed column of status")
+	}
+	if !strings.Contains(usage, "proposals waiting for fpv") {
+		t.Fatal("usage does not say status lists the proposals waiting for fpv")
+	}
+}

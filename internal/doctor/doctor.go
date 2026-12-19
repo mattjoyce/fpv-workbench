@@ -177,12 +177,26 @@ func runAll(ctx context.Context, ps []probe, d time.Duration) []Check {
 		}()
 	}
 	ordered := make([][]Check, len(ps))
+	got := make([]bool, len(ps))
+collect:
 	for range ps {
-		d := <-results
-		ordered[d.i] = d.checks
+		select {
+		case d := <-results:
+			ordered[d.i], got[d.i] = d.checks, true
+		case <-ctx.Done():
+			break collect
+		}
 	}
 	var out []Check
-	for _, checks := range ordered {
+	for i, checks := range ordered {
+		if !got[i] {
+			// A probe that heeds its context has already stopped, and one stuck
+			// where no context reaches is left to finish on its own. Either way
+			// the caller asked to stop, so its row says so.
+			for _, name := range ps[i].names {
+				checks = append(checks, Check{Name: name, Detail: ps[i].what + " not checked: " + ctx.Err().Error()})
+			}
+		}
 		out = append(out, checks...)
 	}
 	return out

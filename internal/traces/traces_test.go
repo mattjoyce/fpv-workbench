@@ -125,3 +125,37 @@ func TestColumnsAreCompact(t *testing.T) {
 		t.Fatalf("%d bytes for %d rows of a clock and a slow counter", n, rows)
 	}
 }
+
+// A damaged gzip trailer is reported as that, and extra bytes as extra bytes.
+func TestReadSaysWhatIsWrongAtTheEnd(t *testing.T) {
+	t.Parallel()
+	whole := encode(t, sample())
+	flipped := bytes.Clone(whole)
+	flipped[len(flipped)-5] ^= 0xff // the CRC32 is the four bytes before the length
+	zr, err := gzip.NewReader(bytes.NewReader(whole))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain bytes.Buffer
+	if _, err := plain.ReadFrom(zr); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	_, _ = w.Write(append(bytes.Clone(plain.Bytes()), 0))
+	_ = w.Close()
+	for name, tc := range map[string]struct {
+		data []byte
+		want string
+		not  string
+	}{
+		"bad checksum":   {flipped, gzip.ErrChecksum.Error(), "trailing bytes"},
+		"short trailer":  {whole[:len(whole)-4], "trace trailer", "trailing bytes"},
+		"trailing bytes": {out.Bytes(), "trailing bytes after the last column", "trace trailer"},
+	} {
+		_, err := Read(bytes.NewReader(tc.data))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
+			t.Errorf("%s: got %v, want %q and not %q", name, err, tc.want, tc.not)
+		}
+	}
+}

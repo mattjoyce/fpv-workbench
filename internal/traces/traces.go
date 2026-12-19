@@ -215,8 +215,13 @@ func Read(r io.Reader) (File, error) {
 			}
 		}
 	}
-	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+	// The gzip trailer is checked as the stream ends, so a damaged one shows
+	// here as an error that is not about extra bytes.
+	switch _, err := br.ReadByte(); {
+	case err == nil:
 		return File{}, errors.New("trailing bytes after the last column")
+	case !errors.Is(err, io.EOF):
+		return File{}, fmt.Errorf("trace trailer: %w", err)
 	}
 	return f, nil
 }

@@ -123,10 +123,19 @@ func readQuality(ctx context.Context, cfg config.Config, r *quality.Report) (cod
 		}
 		clips = append(clips, c)
 	}
-	r.Clips, err = quality.Analyze(clips, r.Params)
+	return analyzeClips(r, clips, code, issues)
+}
+
+// analyzeClips grades the clips that could be read. A clip Analyze refuses
+// fails the report with exit 1 at least, but it keeps the exit code and the
+// issues the reading already found: a dependency error stays exit 3 and is
+// still reported.
+func analyzeClips(r *quality.Report, clips []quality.Clip, code int, issues []error) (int, error) {
+	graded, err := quality.Analyze(clips, r.Params)
 	if err != nil {
-		return 1, err
+		return max(code, 1), errors.Join(append(issues, err)...)
 	}
+	r.Clips = graded
 	return code, errors.Join(issues...)
 }
 

@@ -224,9 +224,15 @@ func (w *Writer) Write(rel string, data []byte) (Outcome, error) {
 // is a symlink or a file.
 func ensureFolder(root *os.Root, dir string) error {
 	info, err := root.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Another writer may make the folder between the look and the make, so
+		// a folder that now exists is looked at again rather than refused.
+		if err = root.Mkdir(dir, 0o755); !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err = root.Lstat(dir)
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return root.Mkdir(dir, 0o755)
 	case err != nil:
 		return err
 	case info.Mode()&fs.ModeSymlink != 0 || !info.IsDir():
@@ -255,8 +261,14 @@ func holds(root *os.Root, rel string, data []byte) (bool, error) {
 	return bytes.Equal(old, data), nil
 }
 
+// staleTemp is how long a temp file must sit untouched before sweep takes it
+// for a dead run's. A live writer finishes its file in seconds, and nothing
+// serialises two writers of one target, so a young temp file may be another
+// process's in the middle of its write.
+const staleTemp = 10 * time.Minute
+
 // sweep removes the temp files an earlier run of this same target left behind,
-// and only those: a name that is this target's temp name from another process.
+// and only those: a name that is this target's temp name, older than staleTemp.
 func sweep(root *os.Root, dir, file, keep string) {
 	d, err := root.Open(dir)
 	if err != nil {
@@ -266,7 +278,11 @@ func sweep(root *os.Root, dir, file, keep string) {
 	_ = d.Close()
 	prefix := "." + file + ".tmp-"
 	for _, n := range names {
-		if p := path.Join(dir, n); strings.HasPrefix(n, prefix) && p != keep {
+		p := path.Join(dir, n)
+		if !strings.HasPrefix(n, prefix) || p == keep {
+			continue
+		}
+		if info, err := root.Lstat(p); err == nil && time.Since(info.ModTime()) > staleTemp {
 			_ = root.Remove(p)
 		}
 	}

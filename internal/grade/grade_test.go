@@ -1,6 +1,10 @@
 package grade
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestGradeSplineMonotoneAndValid(t *testing.T) {
 	t.Parallel()
@@ -34,5 +38,41 @@ func TestGradeSplineMonotoneAndValid(t *testing.T) {
 	bad := Spec{ID: "bad", Points: []ControlPoint{{0, 0}, {0.5, 0.5}, {0.5, 0.7}, {1, 1}}, Saturation: 1.0}
 	if _, err := bad.Compile(); err == nil {
 		t.Fatalf("expected error on duplicate spline X")
+	}
+}
+
+// A custom grade that leaves out "saturation" keeps colour, as Spec documents,
+// and one that says 0 still asks for grey.
+func TestCustomGradeDefaultsToFullSaturation(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "grade.json")
+	if err := os.WriteFile(file, []byte(`{"gamma":1.2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		spec string
+		want float32
+	}{
+		"inline gamma":          {`{"gamma":1.2}`, 1},
+		"inline warmth":         {`{"warmth":5}`, 1},
+		"inline points":         {`{"points":[{"x":0,"y":0},{"x":0.5,"y":0.6},{"x":1,"y":1}]}`, 1},
+		"file gamma":            {"@" + file, 1},
+		"explicit saturation":   {`{"gamma":1.2,"saturation":1.4}`, 1.4},
+		"explicit zero is grey": {`{"gamma":1.2,"saturation":0}`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, err := Lookup(tc.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lut, err := g.Compile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lut.SatScale != tc.want {
+				t.Fatalf("SatScale %v, want %v", lut.SatScale, tc.want)
+			}
+		})
 	}
 }

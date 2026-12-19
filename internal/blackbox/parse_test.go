@@ -233,3 +233,35 @@ func TestTheSyncBeepIsKeptAsTheArmOnlyWhenItIsASaneDistanceBeforeTheFirstFrame(t
 		}
 	}
 }
+
+// A float outside the int64 range has no value: the conversion would give
+// whatever the architecture does, MinInt64 on amd64 and MaxInt64 on arm64. Such a
+// cell is unreadable, so a time cell makes the row skipped and another cell is
+// Missing, the same on every machine.
+func TestACellOutsideInt64IsUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, cell := range []string{"1e20", "-1e20", "1e308", "9223372036854775808", "9223372036854775807.5"} {
+		if v, ok := number(cell, 0, traces.I64); ok {
+			t.Errorf("number(%q) read %d", cell, v)
+		}
+	}
+	if v, ok := number("-9223372036854775808", 0, traces.I64); !ok || v != -1<<63 {
+		t.Errorf("the smallest int64 read %d, %v", v, ok)
+	}
+	if v, ok := number("1e18", 0, traces.I64); !ok || v != 1e18 {
+		t.Errorf("1e18 read %d, %v", v, ok)
+	}
+	if _, ok := number("1e300", 3, traces.I32); ok {
+		t.Error("a scaled overflow was read")
+	}
+
+	lines := strings.SplitAfter(fakedecoder.CSV(4, func(int) string { return "0" }), "\n")
+	lines[2] = strings.Replace(lines[2], "1005000", "1e20", 1)
+	l := parse(t, strings.Join(lines, ""), "", "")
+	if tm := col(t, l, "time_us"); l.Rows != 3 || !slices.Equal(tm.Data, []int64{1_000_000, 1_010_000, 1_015_000}) {
+		t.Fatalf("rows %d, times %v", l.Rows, tm.Data)
+	}
+	if !slices.Contains(l.Notes, "1 rows skipped because their time could not be read") {
+		t.Fatalf("notes %v", l.Notes)
+	}
+}

@@ -69,8 +69,14 @@ type toolPipe struct {
 }
 
 func runPipeline(ctx context.Context, tools video.Tools, input, output string, gt gyroTimeline, cfg Config) (Report, error) {
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
+	ctx, stop := context.WithTimeout(ctx, cfg.Timeout)
+	defer stop()
+	// The stages and this function cancel for a failure of their own, and say so
+	// with the cause, so pipelineError can tell that from the caller's cancel or
+	// the timeout and report what the tools said.
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	cancel := context.CancelFunc(func() { fail(errStageFailed) })
 	started := time.Now()
 	p, err := preparePipeline(ctx, tools, input, gt, cfg)
 	if err != nil {
@@ -174,12 +180,35 @@ func encodeArgs(meta videoMeta, encoder, output string) []string {
 	return append(args, "-pix_fmt", "yuv420p", "-movflags", "+faststart", output)
 }
 
+// errStageFailed is the cause of a cancel that a stage made after its own
+// failure, as opposed to one from the caller or the timeout.
+var errStageFailed = errors.New("a pipeline stage failed")
+
 func pipelineError(ctx context.Context, read, written stageResult, dec, enc toolPipe, decErr, encErr error) error {
 	if read.err != nil {
 		return fmt.Errorf("%w (decode stderr: %s)", read.err, dec.stderr.String())
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errStageFailed) {
 		return errors.Join(ctx.Err(), written.err, decErr, encErr)
+	}
+	if errors.Is(context.Cause(ctx), errStageFailed) {
+		// The failure stopped both tools, so each of their errors may be a
+		// result of that. All are reported, the encoder first, because the
+		// encoder's reason is what a broken pipe hides.
+		var errs []error
+		if written.err != nil {
+			errs = append(errs, fmt.Errorf("encode pipe: %w: %s", written.err, enc.stderr.String()))
+		}
+		if encErr != nil {
+			errs = append(errs, fmt.Errorf("ffmpeg encode: %w: %s", encErr, enc.stderr.String()))
+		}
+		if decErr != nil {
+			errs = append(errs, fmt.Errorf("ffmpeg decode: %w: %s", decErr, dec.stderr.String()))
+		}
+		if len(errs) == 0 {
+			return ctx.Err()
+		}
+		return errors.Join(errs...)
 	}
 	if decErr != nil {
 		return fmt.Errorf("ffmpeg decode: %w: %s", decErr, dec.stderr.String())

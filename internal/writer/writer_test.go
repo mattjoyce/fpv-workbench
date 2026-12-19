@@ -2,10 +2,12 @@ package writer
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -153,8 +155,16 @@ func TestOnlyThisTargetsStaleTempFilesAreSwept(t *testing.T) {
 	mine := filepath.Join(dir, ".workbench-2026-12-12-peace-park-fpv-analysis.jsonl.tmp-1-abc")
 	other := filepath.Join(dir, ".workbench-2026-12-12-peace-park-fpv-records.jsonl.tmp-1-abc")
 	stranger := filepath.Join(dir, "analysis.jsonl")
-	for _, p := range []string{mine, other, stranger} {
+	// Another writer's temp file for this same target, in the middle of its write.
+	live := filepath.Join(dir, ".workbench-2026-12-12-peace-park-fpv-analysis.jsonl.tmp-2-def")
+	for _, p := range []string{mine, other, stranger, live} {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, p := range []string{mine, other} {
+		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,7 +175,7 @@ func TestOnlyThisTargetsStaleTempFilesAreSwept(t *testing.T) {
 	if _, err := os.Stat(mine); err == nil {
 		t.Error("its own stale temp file stayed")
 	}
-	for _, p := range []string{other, stranger} {
+	for _, p := range []string{other, stranger, live} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s was removed: %v", filepath.Base(p), err)
 		}
@@ -255,5 +265,33 @@ func TestAMissingTargetIsNotARefusal(t *testing.T) {
 	_, err := New(filepath.Join(t.TempDir(), "none"), 0)
 	if err == nil || errors.Is(err, ErrRefused) || !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+// Writers of one target are not serialised, so the sweep after one writer's
+// rename must leave another's temp file alone. Before the fix it removed it, and
+// that writer's rename failed with no such file.
+func TestConcurrentWritersOfOneTargetDoNotFailEachOther(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	w, err := New(root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 400)
+	for g := range 4 {
+		wg.Go(func() {
+			for i := range 100 {
+				if _, err := w.Write(rel, fmt.Appendf(nil, "%d-%d\n", g, i)); err != nil {
+					errs <- err
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	if n := len(errs); n > 0 {
+		t.Fatalf("%d writes failed, first: %v", n, <-errs)
 	}
 }
