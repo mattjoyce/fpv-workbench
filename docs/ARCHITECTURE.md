@@ -116,6 +116,16 @@ digest as an ETag and serves standard byte ranges without a hash or heavy slot.
 A miss copies and verifies the clip on local disk, then runs the remux through
 the supervised queue. A busy slot is retried every two seconds up to job_timeout.
 
+The remux is a job of package `internal/clip`, which both `serve` and
+`workbench remux` use (rung 5.4). A clip job is a `Job`: a key function and a
+transform. The package's `Maker` copies the clip off the share into the cache's
+scratch directory, checks its digest, hands the copy to the transform and
+publishes the output through the queue, reading the cache first so a made clip
+costs no slot, no hash and no read of the share. `RemuxKey` is the one place the
+key `clip-remux`, version 1, with the ffmpeg version is built, so a clip the
+command made is a hit for the explorer, and the entries made before the move
+still are. The cleaner (rung 6.5b) adds its own `Job` and reuses the rest.
+
 The default bind is tailnet:8810 and requires one tailnet IPv4 address. There
 is no fallback. The systemd user unit retries after five seconds, with linger
 required for reboot without a login. Shutdown allows five seconds for HTTP,
@@ -300,6 +310,7 @@ Flights and events are facts of the source `fpv-records`, so `propose` writes th
 - `workbench extract <session>`, `align <session>`, `events <session>`: each idempotent, JSON summary on stdout, details in the cache, exit code as in "Contracts".
 - `workbench propose <session>`: writes the facts files for the next submission and says what changed against Anam (new, superseding, unchanged). Two files: the measured facts and placements for `fpv-analysis`, and the flights and events for `fpv-records` ("The records file" below).
 - `workbench explain <event, flight or placement id> [--session name]`: the evidence behind one result, for the agent or Matt to judge. It reads what `propose` reads and says what the proposal would write for that id, why, what Anam holds and the measurements it rests on (report `workbench.explain/1`). Needs Anam; writes nothing. The session is found from Anam, or from the id's date when only one folder has it.
+- `workbench remux <session> [--clip rec:<id>]`: makes the explorer's remuxed copy of each clip of the session in the cache (rung 5.4), so `serve` opens it from there. The clips are the session's `media.recording` facts on Anam, so it needs Anam to read and posts nothing. The output stays in `cache_dir`, never beside the evidence. One clip at a time through the heavy slot, so it runs beside a serving explorer, waiting for the slot while a job of serve's holds it. A clip already made is skipped without reading the share or hashing. One line per clip on stdout (`made`, `cached` or `failed` with the reason). Exit 0, 1 if any clip failed, 2 for usage or a clip or session Anam does not hold, 3 when ffmpeg, Anam, the cache, the share or the worker is not answering or the run was stopped; the clip that was being made then is `stopped`, not `failed`, and later clips are not tried. A session with no recordings prints `no clips in session <name>` and exits 0. Before queueing a clip it looks at the file on the share for 3 s, as serve does, so a share that does not answer stops the run at once and not after `job_timeout` a clip. It rests after each clip it makes (longer than serve's 2 s retry of a busy slot), so a serving explorer is not starved of the slot. It prints the ffmpeg path and version it resolved on stderr; the config's `ffmpeg` should be an absolute path so the command and the serve unit resolve the same binary. Ctrl-C stops the running ffmpeg.
 - `workbench serve`, `workbench doctor`.
 
 ## Machines

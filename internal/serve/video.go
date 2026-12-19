@@ -8,16 +8,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/clip"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
 var recordingHex = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
+// remuxKey is the key the remux command makes entries under, so a clip it made
+// is a hit here.
 func remuxKey(f fact, tools Tools) (resolver.Key, error) {
-	k := resolver.Key{Source: f.SHA256, Job: "clip-remux", Version: "1", Tools: map[string]string{"ffmpeg": tools.FFmpeg.Version}}
-	_, err := k.Path()
-	return k, err
+	return clip.RemuxKey(f.SHA256, tools.FFmpeg.Version)
 }
 func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 	v := s.views.value.Load()
@@ -65,32 +66,5 @@ func (s *server) cachedVideo(w http.ResponseWriter, r *http.Request, key resolve
 // openVideo opens a made clip without hashing it. A nil file with a nil error
 // is a miss. A failure that will not change is returned as an error.
 func (s *server) openVideo(key resolver.Key) (*os.File, jobs.Manifest, error) {
-	m, err := s.store.Lookup(key)
-	if cacheMissing(err) {
-		return nil, m, nil
-	}
-	if err != nil {
-		return nil, m, err
-	}
-	if m.Result == "failed" {
-		if m.Retryable {
-			return nil, m, nil
-		}
-		return nil, m, errors.New(m.Reason)
-	}
-	if m.OutputSHA256 == "" {
-		return nil, m, nil
-	}
-	f, err := s.store.OpenOutput(key)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, m, nil
-	}
-	if err != nil {
-		return nil, m, err
-	}
-	info, err := f.Stat()
-	if err != nil || info.Size() != m.OutputBytes {
-		return nil, m, errors.Join(err, f.Close())
-	}
-	return f, m, nil
+	return clip.Open(s.store, key)
 }
