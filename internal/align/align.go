@@ -258,6 +258,11 @@ func run(ctx context.Context, cfg config.Config, name string, opt Options, open 
 		}
 		files = append(files, l.load(ev, kind))
 	}
+	// A cancel during the last file's read leaves no later file to notice it, and
+	// that read failed because of the cancel, not because of the file.
+	if r.code == 0 && ctx.Err() != nil {
+		r.Error, r.code = "interrupted before the last file was read", 3
+	}
 	if r.code == 0 {
 		r.assemble(in, files)
 	}
