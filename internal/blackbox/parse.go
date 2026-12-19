@@ -333,7 +333,14 @@ func number(cell string, decimals int, t traces.Type) (int64, bool) {
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
-	v := int64(math.Round(f * math.Pow10(decimals)))
+	// A float outside the int64 range converts to a value the architecture
+	// picks, so the range is checked before the conversion. An overflow is an
+	// unreadable cell, as for any other cell that is not a number.
+	scaled := math.Round(f * math.Pow10(decimals))
+	if scaled < -0x1p63 || scaled >= 0x1p63 {
+		return 0, false
+	}
+	v := int64(scaled)
 	return v, inRange(v, t)
 }
 
