@@ -105,11 +105,13 @@ type At struct {
 func (c Clips) Locate(at At) *ClipRef {
 	var viaClock *ClipRef
 	for _, cl := range c.list {
+		fitted := false // the clip has a fit to the event's own log
 		if at.File != "" {
 			for _, p := range cl.placements {
 				if p.ReferenceFile != at.File || p.ReferenceLog != at.Log {
 					continue
 				}
+				fitted = true
 				rate := p.ClipRate
 				if rate <= 0 {
 					rate = cl.rate
@@ -121,7 +123,9 @@ func (c Clips) Locate(at At) *ClipRef {
 				}
 			}
 		}
-		if viaClock == nil && at.HasInstant {
+		// A clip fitted to the event's log has said where the event is in it, so when
+		// that is outside the clip the radio clock does not overrule the fit.
+		if viaClock == nil && at.HasInstant && !fitted {
 			t := float64(at.InstantMs-cl.startMs) / 1000 / cl.rate
 			if t >= 0 && t <= cl.durationS {
 				viaClock = &ClipRef{File: cl.file, SHA256: cl.sha, TimeS: ms(t), Basis: BasisRadioClock, UncertaintyMs: cl.chainMs}
