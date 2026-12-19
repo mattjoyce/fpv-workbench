@@ -713,3 +713,29 @@ func TestDoctorNeverPrintsAnEchoingRedirect(t *testing.T) {
 		t.Fatal("the report holds the token")
 	}
 }
+
+// Ctrl-C ends doctor at once even when a probe is stuck where no context
+// reaches. The rows that did not finish say they were not checked.
+func TestDoctorStopsWhenCancelledWhileAProbeHangs(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	release := make(chan struct{})
+	hung.Store(filepath.Join(m.flags["data_root"], "flights"), release)
+	t.Cleanup(func() { close(release) })
+	path := filepath.Join(m.dir, "config.yaml")
+	write(t, path, "{}\n", 0o600)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	r := Run(ctx, path, m.flags, Options{Version: "test", Deadline: 20 * time.Second, MinFree: 1})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("doctor waited %s after it was cancelled", took)
+	}
+	c := check(t, r, "data_root")
+	if c.OK || !strings.Contains(c.Detail, context.Canceled.Error()) {
+		t.Fatal(c)
+	}
+	if r.ExitCode() != 3 || len(r.Checks) != 10 {
+		t.Fatalf("exit %d, %d checks", r.ExitCode(), len(r.Checks))
+	}
+}
