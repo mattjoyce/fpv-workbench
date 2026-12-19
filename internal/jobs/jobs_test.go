@@ -1112,7 +1112,7 @@ func TestDoRunsNothingForACancelledContext(t *testing.T) {
 	var ran, released atomic.Int32
 	for i := range 200 {
 		j := job()
-		j.Key.Source = fmt.Sprintf("%064x", i)
+		j.Source = fmt.Sprintf("%064x", i)
 		j.Run = func(context.Context, *os.File) error { ran.Add(1); return nil }
 		j.Release = func() { released.Add(1) }
 		if _, err := q.Do(ctx, j, false); !errors.Is(err, context.Canceled) {
