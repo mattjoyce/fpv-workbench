@@ -2,7 +2,7 @@
 :root {
   --bg: #111417; --panel: #1a1f24; --line: #2c343c; --text: #e6e9ec; --muted: #8b96a1;
   --accent: #5fb3ff; --crash: #ff5a5a; --knock: #ffa94d; --turtle: #c08cff; --pull: #4dd4ff;
-  --landing: #6ad58a; --info: #9aa5b1; --play: #ffe066;
+  --landing: #6ad58a; --info: #9aa5b1; --arm: #76808b; --play: #ffe066;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
@@ -29,6 +29,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template
 .vsize:hover, .vsize:focus-visible, .vsize.drag { opacity: 1; background: linear-gradient(#0000, #0006); outline: none; }
 .vsize:focus-visible::after, .vsize.drag::after { background: var(--accent); }
 .sticks-cv { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* The canvas lets clicks through to the video; this box, which app.js sizes to the pair, takes the drag. It sits below the size grip (z-index 2), so where the two overlap at small sizes the grip wins and the pair is taken by its upper part. */
+.sticks-hit { position: absolute; z-index: 1; cursor: grab; touch-action: none; border-radius: 6px; }
+.sticks-hit:hover { outline: 1px dashed #fff6; }
+.sticks-hit.drag { cursor: grabbing; outline: 1px dashed #fffa; }
 video { width: 100%; height: 100%; display: block; object-fit: contain; }
 .novideo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); background: #000c; }
 .transport { display: flex; align-items: center; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
@@ -56,6 +60,7 @@ aside { min-width: 0; display: flex; flex-direction: column; }
 .events li { display: grid; grid-template-columns: 74px 10px 1fr auto; gap: 6px; align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .events li:hover { background: #222a31; }
 .events li.current { background: #2a3440; }
+.events li.derived { opacity: .8; }
 .events .t { font: 12px ui-monospace, monospace; color: var(--muted); }
 .events .dot { width: 10px; height: 10px; border-radius: 50%; }
 .events .ti { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

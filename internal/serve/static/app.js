@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const TZ = "Australia/Sydney";
 const KIND_COLOR = {
   crash: "--crash", "rearm-attempt": "--info", turtle: "--turtle", manoeuvre: "--pull", landing: "--landing",
-  arm: "--info", disarm: "--info", takeoff: "--knock",
+  arm: "--arm", disarm: "--arm", takeoff: "--knock",
 };
 // Text from Anam and from file names is data, never markup: escape it before it goes into innerHTML.
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -12,13 +12,36 @@ const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v
 const evColor = (e) => css(e.kind === "crash" && e.severity !== "major" ? "--knock" : (KIND_COLOR[e.kind] || "--info"));
 const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" : e.kind === "rearm-attempt" ? "blocked" : e.kind === "manoeuvre" ? "pull" : e.kind);
 
+// Arm and disarm are not Anam facts. The page derives them from the blackbox logs: one log is one arm, at
+// `start` (the same instant as the log's `at`) and ending `duration_s` later. Each carries `derived: true`
+// and a synthetic id (`arm:<log id>`, `disarm:<log id>`) so nothing mistakes it for an Anam event id.
+// A log with no usable duration gets an arm and no disarm.
+const ARM_KINDS = ["arm", "disarm"];
+function armEvents(sess) {
+  const out = [];
+  // Some sessions already hold an Anam arm fact for a log (with Matt's note); that one stands and only the disarm is derived.
+  const anamArm = new Set((sess.events || []).filter((e) => e.kind === "arm").map((e) => e.log_id));
+  for (const b of sess.blackbox || []) {
+    const t = Number.isFinite(b.start) ? b.start : Date.parse(b.at) / 1000;
+    if (!Number.isFinite(t)) continue;
+    const flight = (sess.flights || []).find((f) => (f.arms || []).some((a) => a.log_id === b.id));
+    const file = b.file?.path?.split("/").pop() ?? b.id;
+    const base = { log_id: b.id, flight_id: flight?.id, derived: true, evidence: ["blackbox"] };
+    if (!anamArm.has(b.id)) out.push({ ...base, id: `arm:${b.id}`, kind: "arm", t, title: "armed", detail: `Armed: the start of blackbox log ${file} (${b.id}). Derived from the log, not an Anam event.` });
+    if (Number.isFinite(b.duration_s) && b.duration_s > 0) {
+      out.push({ ...base, id: `disarm:${b.id}`, kind: "disarm", t: t + b.duration_s, title: "disarmed", detail: `Disarmed: the end of blackbox log ${file} (${b.id}), ${b.duration_s} s after arming. Derived from the log, not an Anam event.` });
+    }
+  }
+  return out;
+}
+
 let B = null;            // session bundle from /api/session
 let T = 0;               // current time
 let rec = null;          // recording on screen
 let pack = null;         // flight (pack) whose charts are shown
 let charts = [];         // uPlot instances for the pack
 let tele = { bb: [], tx: [] }; // loaded telemetry for the pack
-let hidden = new Set(["arm", "disarm"]);
+let hidden = new Set();
 let SPAN = null;         // {a, b}: a selected stretch of time, shareable
 let LOOP = false;
 const video = $("video");
@@ -71,7 +94,7 @@ function refText(a, b) {
     if (ra.clip && ra.clip === rb.clip) L.push(`Video: ${ra.clip} ${ra.clipT.toFixed(2)} to ${rb.clipT.toFixed(2)} s`);
     else if (ra.clip || rb.clip) L.push(`Video: ${ra.clip ?? "none"} at ${ra.clipT?.toFixed(2) ?? "-"} s to ${rb.clip ?? "none"} at ${rb.clipT?.toFixed(2) ?? "-"} s`);
     if (ra.log && ra.log === rb.log) L.push(`Blackbox: ${ra.log} (${ra.logId}) ${ra.logT.toFixed(2)} to ${rb.logT.toFixed(2)} s`);
-    const ev = B.events.filter((e) => e.t >= a && e.t <= b && !["arm", "disarm"].includes(e.label));
+    const ev = B.events.filter((e) => e.t >= a && e.t <= b && !e.derived && !ARM_KINDS.includes(e.kind)); // arms and disarms, derived or from Anam: the blackbox line above says it already
     if (ev.length) L.push(`Events: ${ev.map((e) => `${fmt(e.t)} ${e.label}`).join(", ")}`);
   }
   L.push(linkFor(a, b ?? null));
@@ -130,6 +153,8 @@ async function init() {
 async function openSession(sid, tParam) {
   B = await getJSON(`/api/session?id=${encodeURIComponent(sid)}`);
   B.recordings.sort((a, b) => a.start - b.start);
+  B.events.push(...armEvents(B));
+  B.events.sort((a, b) => a.t - b.t); // stable: an Anam event and a derived one at the same instant keep their order
   B.events.forEach((e) => (e.label = evLabel(e)));
   showW();
   pack = null; rec = null; video.removeAttribute("src"); video.load();
@@ -258,7 +283,7 @@ function eventsPlugin() {
           const xv = X(e.t);
           if (xv < x0 || xv > x1) continue;
           const x = Math.round(u.valToPos(xv, "x", true));
-          ctx.strokeStyle = evColor(e); ctx.globalAlpha = e.label === "knock" ? 0.5 : 0.9;
+          ctx.strokeStyle = evColor(e); ctx.globalAlpha = e.derived || e.label === "knock" ? 0.5 : 0.9;
           ctx.beginPath(); ctx.moveTo(x, u.bbox.top); ctx.lineTo(x, u.bbox.top + u.bbox.height); ctx.stroke();
         }
         ctx.restore();
@@ -379,7 +404,10 @@ function sticksNow() {
 
 let STICKS_ON = true;
 const stickCv = $("sticks-cv");
+const stickHit = $("sticks-hit"); // a transparent box over the pair: the canvas passes clicks through to the video, this takes the drag
 let stickKey = null;
+let stickPos = null; // where the pair's centre is, as fractions of the picture (fx, fy); null is the default place
+let stickGeom = null; // the last layout, in canvas pixels: the picture, the pair's size and its centre
 // The picture inside the video element: object-fit contain leaves bars when the clip is not 3:2.
 function pictureRect(w, h) {
   const vw = video.videoWidth, vh = video.videoHeight;
@@ -451,27 +479,40 @@ function gimbal(ctx, x, y, s, nx, ny, dim) {
   ctx.restore();
 }
 // Each gimbal is a square whose side is 10% of the picture's height (at most 20% of its width, so a portrait
-// clip keeps the pair on screen). The pair sits side by side, centred on the picture's horizontal centre with
-// a gap of 6% of the side, its bottom edge 2% of the picture's height above the picture's bottom, like the
-// sticks on a radio. Matt asked for much more compact gimbals on 2026-12-19; they were 20% before, then 12%, and he settled on 10%.
+// clip keeps the pair on screen). The pair sits side by side with a gap of 6% of the side. By default it is
+// centred on the picture's horizontal centre with its bottom edge 2% of the picture's height above the
+// picture's bottom, like the sticks on a radio. Matt asked for much more compact gimbals on 2026-12-19; they
+// were 20% before, then 12%, and he settled on 10%. Matt asked to drag them about on 2026-12-20: stickPos
+// holds the pair's centre as fractions of the picture, so it survives a resize and the video-size grip, and
+// the pair is kept inside the picture whatever was stored.
+function stickLayout(pic) {
+  const side = Math.min(pic.h * 0.1, pic.w * 0.2), gap = side * 0.06, pw = side * 2 + gap;
+  let cx = pic.x + pic.w / 2, cy = pic.y + pic.h - pic.h * 0.02 - side / 2;
+  if (stickPos) { cx = pic.x + stickPos.fx * pic.w; cy = pic.y + stickPos.fy * pic.h; }
+  cx = Math.max(pic.x + pw / 2, Math.min(pic.x + pic.w - pw / 2, cx));
+  cy = Math.max(pic.y + side / 2, Math.min(pic.y + pic.h - side / 2, cy));
+  return { pic, side, gap, pw, cx, cy };
+}
 function drawSticks() {
   const w = stickCv.clientWidth, h = stickCv.clientHeight, dpr = devicePixelRatio || 1;
   const show = STICKS_ON && !!rec && w > 0 && h > 0;
   const pos = show ? sticksNow() : null;
-  const pic = show ? pictureRect(w, h) : null;
-  const key = show ? [w, h, dpr, pic.w, pic.h, pos ? Object.values(pos).map((v) => v.toFixed(3)).join() : "none"].join("|") : "off";
+  const lay = show ? stickLayout(pictureRect(w, h)) : null;
+  const key = show ? [w, h, dpr, lay.pic.x, lay.pic.y, lay.pic.w, lay.pic.h, lay.cx.toFixed(1), lay.cy.toFixed(1), pos ? Object.values(pos).map((v) => v.toFixed(3)).join() : "none"].join("|") : "off";
   if (key === stickKey) return;
   stickKey = key;
+  stickGeom = lay;
   const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
   if (stickCv.width !== pw || stickCv.height !== ph) { stickCv.width = pw; stickCv.height = ph; }
   const ctx = stickCv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
+  stickHit.hidden = !show;
   if (!show) return;
-  const side = Math.min(pic.h * 0.1, pic.w * 0.2), gap = side * 0.06, m = pic.h * 0.02, y = pic.y + pic.h - m - side;
-  const left = pic.x + pic.w / 2 - gap / 2 - side;
+  const { side, gap } = lay, left = lay.cx - lay.pw / 2, y = lay.cy - side / 2;
   gimbal(ctx, left, y, side, pos?.lx ?? 0, pos?.ly ?? 0, !pos);
   gimbal(ctx, left + side + gap, y, side, pos?.rx ?? 0, pos?.ry ?? 0, !pos);
+  Object.assign(stickHit.style, { left: `${left}px`, top: `${y}px`, width: `${lay.pw}px`, height: `${side}px` });
 }
 new ResizeObserver(() => drawSticks()).observe(stickCv);
 video.addEventListener("loadedmetadata", () => drawSticks());
@@ -540,8 +581,10 @@ function spark(cv, c, s) {
 }
 
 // ------------------------------------------------------------------ events
+const derivedKind = (k) => Number(B.events.some((e) => e.label === k && e.derived));
 function drawFilters() {
-  const kinds = [...new Set(B.events.map((e) => e.label))];
+  // Anam's kinds first, in the order they occur, then the two the page derives.
+  const kinds = [...new Set(B.events.map((e) => e.label))].sort((a, b) => derivedKind(a) - derivedKind(b));
   $("filters").innerHTML = "";
   for (const k of kinds) {
     const e = B.events.find((x) => x.label === k);
@@ -557,6 +600,7 @@ function drawEvents() {
   for (const e of B.events) {
     if (hidden.has(e.label)) continue;
     const li = document.createElement("li"); li._e = e;
+    if (e.derived) li.classList.add("derived");
     const f = B.flights.find((x) => x.id === e.flight_id);
     const g = e.values?.peak_g ?? e.values?.g;
     li.innerHTML = `<span class="t">${fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
@@ -565,7 +609,9 @@ function drawEvents() {
     li.title = [e.title, e.detail, e.note].filter(Boolean).join("\n\n");
     li.onclick = (ev) => {
       if (ev.target.classList.contains("link")) {
-        copyText(refText(e.t - 3, e.t + 3) + `\nEvent: ${e.label}, ${e.title} (${e.id})`, "Event reference"); return;
+        // an Anam event is named by its id; a derived one has no Anam id, so it names the blackbox log it came from
+        const who = e.derived ? `derived from blackbox log ${e.log_id}, not an Anam event` : e.id;
+        copyText(refText(e.t - 3, e.t + 3) + `\nEvent: ${e.label}, ${e.title} (${who})`, "Event reference"); return;
       }
       seek(e.t - 3, true); // 3 s of lead-in
     };
@@ -583,10 +629,17 @@ function markCurrentEvent() {
   }
 }
 
+// [ and ] step through the list by position from the event they last landed on, so two events less than
+// 0.5 s apart (a crash, then the disarm) are both stopped on. After any other move they start from T.
+let lastJump = null;
 function jumpEvent(dir) {
   const ev = B.events.filter((e) => !hidden.has(e.label));
-  const e = dir > 0 ? ev.find((e) => e.t - 3 > T + 0.5) : [...ev].reverse().find((e) => e.t - 3 < T - 0.5);
-  if (e) seek(e.t - 3, !video.paused);
+  const from = lastJump && Math.abs(T - lastJump.at) < 0.5 ? ev.indexOf(lastJump.e) : -1;
+  const i = from >= 0 ? from + dir : dir > 0 ? ev.findIndex((e) => e.t - 3 > T + 0.5) : ev.findLastIndex((e) => e.t - 3 < T - 0.5);
+  const e = ev[i];
+  if (!e) return;
+  lastJump = { e, at: e.t - 3 };
+  seek(e.t - 3, !video.paused);
 }
 
 // ------------------------------------------------------------------ bottom timeline: whole session, and the clip on screen
@@ -608,7 +661,7 @@ function drawStrip() {
   for (const e of B.events) {
     if (hidden.has(e.label)) continue;
     const big = e.label === "crash";
-    s += `<rect x="${X(e.t) - (big ? 1.5 : 0.75)}" y="${big ? 28 : 31}" width="${big ? 3 : 1.5}" height="${big ? 15 : 10}" fill="${evColor(e)}"/>`;
+    s += `<rect x="${X(e.t) - (big ? 1.5 : 0.75)}" y="${big ? 28 : 31}" width="${big ? 3 : 1.5}" height="${big ? 15 : 10}" fill="${evColor(e)}"${e.derived ? ' opacity=".6"' : ""}/>`;
   }
   s += `<rect id="strip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="strip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
   el.innerHTML = s;
@@ -643,7 +696,7 @@ function drawClipRow() {
     }
     for (const e of B.events) {
       if (hidden.has(e.label) || e.t < c0 || e.t > c1) continue;
-      s += `<rect x="${X(e.t) - 1}" y="4" width="2" height="22" fill="${evColor(e)}"/>`;
+      s += `<rect x="${X(e.t) - 1}" y="4" width="2" height="22" fill="${evColor(e)}"${e.derived ? ' opacity=".6"' : ""}/>`;
     }
     s += `<text x="4" y="8" fill="#8b96a1" font-size="8">${esc(name)}</text><rect id="clip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="clip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
     el.innerHTML = s;
@@ -775,6 +828,66 @@ $("sticks").onchange = (e) => {
   }
   if (saved === "0") setSticks(false);
 }
+// The pair's place is kept like the choice above, as "fx,fy" under wb.sticksPos (fractions of the picture,
+// four places). Nothing stored, or a bad value, means the default place.
+const saveSticksPos = () => {
+  try {
+    if (stickPos) localStorage.setItem("wb.sticksPos", `${stickPos.fx.toFixed(4)},${stickPos.fy.toFixed(4)}`);
+    else localStorage.removeItem("wb.sticksPos");
+  } catch {
+    // storage may be off; the place still holds for this page
+  }
+};
+{
+  let saved = null;
+  try {
+    saved = localStorage.getItem("wb.sticksPos");
+  } catch {
+    // storage may be off
+  }
+  const [fx, fy] = (saved ?? "").split(",").map(Number);
+  if (saved && [fx, fy].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)) stickPos = { fx, fy };
+}
+// A press on the pair becomes a drag after DRAG_SLOP px of travel (the grip's pattern, below). The place is
+// stored once, when the gesture ends. Double-click puts the pair back at the default place.
+{
+  let drag = null;
+  const end = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    const moved = drag.moved;
+    drag = null;
+    stickHit.classList.remove("drag");
+    if (moved) saveSticksPos();
+  };
+  stickHit.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !stickGeom || drag) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: stickGeom.cx, cy: stickGeom.cy, moved: false };
+    stickHit.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  stickHit.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id || !stickGeom) return;
+    if (!(e.buttons & 1)) return end();
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_SLOP) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      stickHit.classList.add("drag");
+    }
+    const { pic } = stickGeom;
+    stickPos = { fx: (drag.cx + dx - pic.x) / pic.w, fy: (drag.cy + dy - pic.y) / pic.h };
+    drawSticks(); // clamps it to the picture; the stored fractions follow the clamp below
+    if (stickGeom) stickPos = { fx: (stickGeom.cx - pic.x) / pic.w, fy: (stickGeom.cy - pic.y) / pic.h };
+  });
+  stickHit.addEventListener("pointerup", end);
+  stickHit.addEventListener("pointercancel", end);
+  stickHit.addEventListener("lostpointercapture", end);
+  stickHit.addEventListener("dblclick", () => {
+    stickPos = null;
+    saveSticksPos();
+    drawSticks();
+  });
+}
 // The video box fits the window by default: the CSS caps its height at 100dvh less --chrome, and --chrome
 // is measured below from the real layout (262 px in the CSS until the first measure). Dragging the grip on
 // its bottom edge sets its height in pixels; the width follows at 3:2 and never passes the column.
@@ -814,15 +927,15 @@ const saveBoxH = () => {
 };
 {
   let drag = null;
-  const end = () => {
-    if (!drag) return;
+  const end = (e) => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
     const moved = drag.moved;
     drag = null;
     vgrip.classList.remove("drag");
     if (moved) saveBoxH();
   };
   vgrip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || drag) return;
     drag = { id: e.pointerId, y: e.clientY, h: vbox.getBoundingClientRect().height, moved: false };
     vgrip.setPointerCapture(e.pointerId);
     e.preventDefault();
