@@ -343,8 +343,14 @@ var statRoot = os.Stat
 // since its bytes are its cache key; logs are small. A video or audio file is
 // never hashed here.
 func readLocal(dataRoot, name string) (localView, error) {
-	if _, err := statRoot(dataRoot); err != nil {
+	info, err := statRoot(dataRoot)
+	if err != nil {
 		return localView{}, rootError{fmt.Errorf("data root: %w", err)}
+	}
+	// A data root that is a file is as unusable as one that is gone. It is the
+	// machine's setting and not the caller's session, so it is a dependency.
+	if !info.IsDir() {
+		return localView{}, rootError{fmt.Errorf("data root: %s is not a directory", dataRoot)}
 	}
 	folder, err := session.ReadFolder(dataRoot, name)
 	if err != nil {

@@ -577,6 +577,20 @@ func TestStatusOfAnUnknownSession(t *testing.T) {
 	}
 }
 
+// A data root that is a regular file is the machine's setting gone wrong, as one
+// that is not there is, and is a dependency.
+func TestStatusOnADataRootThatIsAFileIsADependency(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	file := w.cfg
+	file.DataRoot = filepath.Join(t.TempDir(), "root-file")
+	write(t, file.DataRoot, "not a directory")
+	r := Run(context.Background(), file, name, Options{Version: "test"})
+	if r.ExitCode() != 3 || r.OK || !strings.Contains(r.Error, "data root") || !strings.Contains(r.Error, "not a directory") {
+		t.Fatalf("exit %d: %+v", r.ExitCode(), r)
+	}
+}
+
 // A folder the filesystem fails to read after the data root answered is a
 // dependency down, exit 3, and not a usage error.
 func TestStatusOfAnUnreadableFolderIsExit3(t *testing.T) {
