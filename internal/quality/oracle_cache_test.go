@@ -3,6 +3,7 @@
 package quality
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -20,7 +22,7 @@ import (
 
 var oracleCache = flag.String("oracle-cache", "", "read-only cache containing index.json")
 var oracleOutput = flag.String("oracle-output", "", "write full replay JSON here")
-var oracleFlags = flag.String("oracle-flags", "", "write regional flagged frame details")
+var oracleFlags = flag.String("oracle-flags", "", "write regional and row-shift flagged frame details")
 
 var oracleFrames = flag.String("oracle-frames", "", "write adapted full-clip measures here")
 
@@ -86,6 +88,7 @@ func TestReplayCache(t *testing.T) {
 		}
 		clips = append(clips, c)
 	}
+	slices.SortFunc(clips, func(a, b Clip) int { return cmp.Compare(a.ID, b.ID) })
 	if *oracleFrames != "" {
 		writeOracleJSON(t, *oracleFrames, clips)
 	}
@@ -95,11 +98,11 @@ func TestReplayCache(t *testing.T) {
 	}
 	if *oracleFlags != "" {
 		var flags []struct {
-			File                 string
-			Frame                int
-			Burst                *float64
-			Match                *float64
-			ColourNoise, Tearing bool
+			File                           string
+			Frame                          int
+			Burst                          *float64
+			Match                          *float64
+			ColourNoise, Tearing, RowShift bool
 		}
 		for _, c := range clips {
 			var b *Baseline
@@ -110,14 +113,14 @@ func TestReplayCache(t *testing.T) {
 			}
 			for i, f := range c.Frames {
 				sig := signatures(f, frameBaseline(c, i, b, DefaultParams()), DefaultParams())
-				if sig.regional {
+				if sig.regional || sig.rowShift {
 					flags = append(flags, struct {
-						File                 string
-						Frame                int
-						Burst                *float64
-						Match                *float64
-						ColourNoise, Tearing bool
-					}{c.ID, i, f.ChromaBurst, f.Match, sig.colourNoise, sig.tearing})
+						File                           string
+						Frame                          int
+						Burst                          *float64
+						Match                          *float64
+						ColourNoise, Tearing, RowShift bool
+					}{c.ID, i, f.ChromaBurst, f.Match, sig.colourNoise, sig.tearing, sig.rowShift})
 				}
 			}
 		}

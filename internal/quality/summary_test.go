@@ -160,8 +160,8 @@ func TestSummaryMethodPinsDefaultsAndAlgorithm(t *testing.T) {
 	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != summaryParamsSHA256 {
 		t.Fatalf("DefaultParams hash %s differs from %s, bump SummaryMethod", got, summaryParamsSHA256)
 	}
-	if picturestats.Version != "3" || SummaryMethod != "workbench-breakup-2" || summaryAlgorithm != "picture-signatures-2/30s-picture-bins/merge-0.3s" ||
-		summaryAlgorithm != fmt.Sprintf("picture-signatures-2/%ds-picture-bins/merge-%gs", SummaryBinSeconds, SummaryMergeGapSeconds) {
+	if picturestats.Version != "5" || SummaryMethod != "workbench-breakup-3" || summaryAlgorithm != "picture-signatures-3/30s-picture-bins/merge-0.3s" ||
+		summaryAlgorithm != fmt.Sprintf("picture-signatures-3/%ds-picture-bins/merge-%gs", SummaryBinSeconds, SummaryMergeGapSeconds) {
 		t.Fatal("algorithm identity changed, bump SummaryMethod and its pinned contract")
 	}
 }

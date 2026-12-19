@@ -217,8 +217,9 @@ func qualityPayload(recID, at string, s quality.Summary, q quality.ClipQuality, 
 	for _, bin := range s.Bins {
 		out.Bins = append(out.Bins, QualityBin{wire.Fixed(bin.From, 2), wire.Fixed(bin.To, 2), wire.Fixed(bin.Fraction, 3)})
 	}
-	matched, picture, regional := 0, 0, 0
+	matched, picture, regional, shifts := 0, 0, 0, 0
 	for _, sec := range q.Seconds {
+		shifts += sec.RowShiftMeasuredFrames
 		matched += sec.MatchedFrames
 		regional += sec.RegionalMeasuredFrames
 		picture += sec.PictureFrames
@@ -228,6 +229,9 @@ func qualityPayload(recID, at string, s quality.Summary, q quality.ClipQuality, 
 	}
 	if matched == picture && regional < picture {
 		out.Note += " Regional colour change is missing for some picture frames, so breakup is a lower bound."
+	}
+	if shifts < picture {
+		out.Note += " Horizontal row alignment is missing for some picture frames, so breakup is a lower bound."
 	}
 	if q.BaselineNote != "" {
 		out.Note += " " + q.BaselineNote + "."

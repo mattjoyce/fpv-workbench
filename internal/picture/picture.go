@@ -7,7 +7,7 @@ import (
 )
 
 // Version changes whenever the measured values or their trace encoding change.
-const Version = "3"
+const Version = "5"
 
 // Frame contains tightly packed full-size planes. Chroma dimensions round up.
 // Measure borrows the slices and never modifies them.
@@ -18,7 +18,7 @@ type Frame struct {
 
 // Stats holds raw code-value measurements. DiffPrev is nil on the first frame.
 // Sat and HF retain clean-proto's float32 arithmetic and sampling exactly.
-// ChromaBurst is filled separately when previous chroma planes are available.
+// ChromaBurst and RowShift are filled separately from borrowed previous planes.
 type Stats struct {
 	LumaMean     float64  `json:"luma_mean"`
 	LumaSD       float64  `json:"luma_sd"`
@@ -32,6 +32,7 @@ type Stats struct {
 	BandRowJit   float64  `json:"band_rowjit"`
 	BandChromaHF float64  `json:"band_chroma_hf"`
 	ChromaBurst  *float64 `json:"chroma_burst"`
+	RowShift     *float64 `json:"row_shift"`
 }
 
 // Measure measures one frame. A nil previous plane means frame zero; otherwise
