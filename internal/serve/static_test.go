@@ -17,6 +17,8 @@ import (
 // The speed menu gains 0.75 and its choice survives a new clip and a reload.
 // Rung 5.3 adds the stick overlay: a centred pair of gimbals on a canvas over the video, drawn
 // from the blackbox stick commands, with a Sticks checkbox and the G key.
+// Rung 5.5 sizes the video box: it fits the window by default, a grip on its bottom edge resizes it (kept as
+// wb.videoH), and the gimbals are much more compact (10% of the picture's height).
 // The 2026-12 review fixes change app.js only (hash above): a pack load that finishes late no longer
 // overwrites the telemetry, Anam text is escaped before it enters the page, a clip with no duration_s
 // no longer loops, fmt rounds before it formats, a new session clears the old charts, telemetry and
@@ -25,10 +27,10 @@ import (
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "a4d83a00ffa9b5227ce060dbdc4ea927acaafce811b89348f6f02b766e6eefcd",
-		"app.js":     "4c57d2ee8a4c75b8969fd895ca809c39a466198adbde31373021cf89ad9856c6",
+		"app.css":    "bab8105a3b8bf59ef77db052efc32309ccd5a446b7dbc4754574cad13b4e7dba",
+		"app.js":     "b7ca7e184c6ec2bdcc4434d6fd7d54f2aed58035452e2ec6f09edaf2c6ac0108",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"index.html": "4cc368ef2edb9ef5b03f8acf75751f884e5dccb07a16dec76f09cf49f2f73d32"} {
+		"index.html": "4f5986489fda6b649771d62e31a79edcc84ea0c615b04684e74f6ecac57fd681"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
