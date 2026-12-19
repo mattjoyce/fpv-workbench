@@ -6,6 +6,8 @@ const KIND_COLOR = {
   crash: "--crash", "rearm-attempt": "--info", turtle: "--turtle", manoeuvre: "--pull", landing: "--landing",
   arm: "--info", disarm: "--info", takeoff: "--knock",
 };
+// Text from Anam and from file names is data, never markup: escape it before it goes into innerHTML.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const evColor = (e) => css(e.kind === "crash" && e.severity !== "major" ? "--knock" : (KIND_COLOR[e.kind] || "--info"));
 const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" : e.kind === "rearm-attempt" ? "blocked" : e.kind === "manoeuvre" ? "pull" : e.kind);
@@ -529,7 +531,7 @@ function drawFilters() {
   for (const k of kinds) {
     const e = B.events.find((x) => x.label === k);
     const l = document.createElement("label");
-    l.innerHTML = `<input type="checkbox" ${hidden.has(k) ? "" : "checked"}><span style="color:${evColor(e)}">${k}</span> <span class="muted">${B.events.filter((x) => x.label === k).length}</span>`;
+    l.innerHTML = `<input type="checkbox" ${hidden.has(k) ? "" : "checked"}><span style="color:${evColor(e)}">${esc(k)}</span> <span class="muted">${B.events.filter((x) => x.label === k).length}</span>`;
     l.querySelector("input").onchange = (ev) => { ev.target.checked ? hidden.delete(k) : hidden.add(k); drawEvents(); drawStrip(); charts.forEach((c) => c.redraw(false)); };
     $("filters").append(l);
   }
@@ -543,7 +545,7 @@ function drawEvents() {
     const f = B.flights.find((x) => x.id === e.flight_id);
     const g = e.values?.peak_g ?? e.values?.g;
     li.innerHTML = `<span class="t">${fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
-      <span class="ti">${e.label} <small>p${f?.pack ?? "?"}${g ? `, ${g} g` : ""} &middot; ${e.title}</small></span>
+      <span class="ti">${esc(e.label)} <small>p${esc(f?.pack ?? "?")}${g ? `, ${esc(g)} g` : ""} &middot; ${esc(e.title)}</small></span>
       <button class="link" title="Copy a link to this moment">&#x1F517;</button>`;
     li.title = [e.title, e.detail, e.note].filter(Boolean).join("\n\n");
     li.onclick = (ev) => {
@@ -628,7 +630,7 @@ function drawClipRow() {
       if (hidden.has(e.label) || e.t < c0 || e.t > c1) continue;
       s += `<rect x="${X(e.t) - 1}" y="4" width="2" height="22" fill="${evColor(e)}"/>`;
     }
-    s += `<text x="4" y="8" fill="#8b96a1" font-size="8">${name}</text><rect id="clip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="clip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
+    s += `<text x="4" y="8" fill="#8b96a1" font-size="8">${esc(name)}</text><rect id="clip-span" x="0" y="0" width="0" height="${H}" fill="rgba(255,224,102,0.22)"/><rect id="clip-head" x="0" y="0" width="2" height="${H}" fill="${css("--play")}"/></svg>`;
     el.innerHTML = s;
     scrubber(el, (fx) => c0 + fx * (c1 - c0));
   }
@@ -697,9 +699,9 @@ function drawMap() {
 
 function drawNotes() {
   const s = B.session, site = B.site;
-  $("summary").innerHTML = `<p><b>${s.title}</b>, ${site?.name ?? s.site_id}. ${fmt(Date.parse(s.at) / 1000, 0)} to ${s.ended_at ? fmt(Date.parse(s.ended_at) / 1000, 0) : "?"}.
-    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.recordings.length} clips.</p><p>${s.summary ?? ""}</p><p class="muted">${s.conditions ?? ""}</p>${s.note ? `<p class="muted">${s.note}</p>` : ""}`;
-  $("findings").innerHTML = B.findings.map((f) => `<li><b>${f.title}</b><br><span class="muted">${f.statement}</span></li>`).join("") || "<li class=muted>None</li>";
+  $("summary").innerHTML = `<p><b>${esc(s.title)}</b>, ${esc(site?.name ?? s.site_id)}. ${fmt(Date.parse(s.at) / 1000, 0)} to ${s.ended_at ? fmt(Date.parse(s.ended_at) / 1000, 0) : "?"}.
+    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.recordings.length} clips.</p><p>${esc(s.summary)}</p><p class="muted">${esc(s.conditions)}</p>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}`;
+  $("findings").innerHTML = B.findings.map((f) => `<li><b>${esc(f.title)}</b><br><span class="muted">${esc(f.statement)}</span></li>`).join("") || "<li class=muted>None</li>";
 }
 
 function toast(msg) { const d = document.createElement("div"); d.className = "toast"; d.textContent = msg; document.body.append(d); setTimeout(() => d.remove(), 2500); }
@@ -789,4 +791,4 @@ window.addEventListener("hashchange", () => {
 });
 window.addEventListener("resize", () => { const w = $("charts").clientWidth; charts.forEach((c) => c.setSize({ width: w, height: c.height })); placePlayheads(); clipKey = null; });
 
-init().then(() => requestAnimationFrame(tick)).catch((e) => { document.body.insertAdjacentHTML("afterbegin", `<p style="color:#f66;padding:16px">${e}</p>`); });
+init().then(() => requestAnimationFrame(tick)).catch((e) => { document.body.insertAdjacentHTML("afterbegin", `<p style="color:#f66;padding:16px">${esc(e)}</p>`); });
