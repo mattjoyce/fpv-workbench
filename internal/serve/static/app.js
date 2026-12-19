@@ -166,6 +166,7 @@ async function seek(t, play) {
     }
   } else {
     rec = null; video.pause(); video.removeAttribute("src"); video.load();
+    $("loading").hidden = true;
     $("novideo").hidden = false;
   }
   await update(t);
@@ -200,6 +201,10 @@ video.addEventListener("ended", () => {
   const i = B.recordings.indexOf(rec);
   const next = B.recordings[i + 1];
   if (next && next.start - (rec.start + (rec.duration_s || 0)) < 120) seek(next.start, true);
+});
+video.addEventListener("error", () => {
+  $("loading").hidden = true;
+  if (video.getAttribute("src")) toast("The video did not load");
 });
 video.addEventListener("pause", () => update(rec ? rec.start + video.currentTime : T));
 video.addEventListener("play", () => update(T));
