@@ -115,6 +115,10 @@ type Proposal struct {
 	// fpv-records (rung 4.2), nil when there is none. rec is how it was made.
 	Records *File
 	rec     *recBuild
+	// live is what Anam holds for the analysis source, by type and id, as the
+	// analysis build read it. explain looks a placement up here, since the records
+	// build holds only the record types of its own source.
+	live map[string]anam.Entry
 }
 
 // Commit writes the file through the writer and records what it did. A proposal
@@ -222,6 +226,7 @@ func Propose(ctx context.Context, in Input) (*Proposal, error) {
 	p := &Proposal{Report: *b.rep}
 	err := b.run(ctx)
 	p.Report = *b.rep
+	p.live = b.live
 	if err != nil {
 		p.Report.OK, p.Report.Error = false, err.Error()
 		if errors.Is(err, ErrPartial) && len(b.lines) > 0 {

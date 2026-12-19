@@ -131,6 +131,26 @@ func TestExplainAPlacementOfTheAnalysisFile(t *testing.T) {
 	if rep.Status != "proposed" || rep.Log == nil || rep.Verdict == nil || !rep.Verdict.Sent || rep.Proposed == nil || rep.Bar == nil || !strings.Contains(strings.Join(rep.Why, " "), "throttle-fit") {
 		t.Errorf("%+v", rep)
 	}
+	if rep.OnAnam != nil {
+		t.Errorf("nothing is held yet, but on_anam is %s", rep.OnAnam)
+	}
+	// Once Anam holds the placement, the report shows what it holds.
+	r.record.holds(p)
+	p2, err := Propose(context.Background(), r.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err = WithRecords(context.Background(), in, p2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep = &ExplainReport{Kind: "placement", ID: id, Why: []string{}}
+	if err := p2.rec.explain(p2, id, rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.OnAnam == nil || rep.Outcome != OutcomeUnchanged || !strings.Contains(string(rep.OnAnam), "throttle-fit") {
+		t.Errorf("what Anam holds is not shown: outcome %q on_anam %s", rep.Outcome, rep.OnAnam)
+	}
 	rep = &ExplainReport{Kind: "placement", ID: strings.Replace(id, "throttle-fit", "sticks-fit", 1), Why: []string{}}
 	if err := p.rec.explain(p, rep.ID, rep); !errors.Is(err, ErrNotFound) {
 		t.Errorf("%v", err)

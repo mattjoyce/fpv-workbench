@@ -432,7 +432,7 @@ func explainPlacement(p *Proposal, b *recBuild, id string, rep *ExplainReport) e
 				rep.Outcome, rep.Changes = fr.Outcome, fr.Changes
 			}
 		}
-		if e, ok := b.live[TypePlacement+"\x00"+id]; ok {
+		if e, ok := p.live[TypePlacement+"\x00"+id]; ok {
 			rep.OnAnam = e.Payload
 		}
 	}
