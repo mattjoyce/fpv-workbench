@@ -1,6 +1,7 @@
 package events
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -142,4 +143,19 @@ func TestALatePullDoesNotPromoteAnEarlierGroup(t *testing.T) {
 	// the pull alone, so the knock is not the incident that ends the arm.
 	a := detect(t, lateLog(40, -1, spike{at: 20, g: 6, rows: 21}))
 	wantClasses(t, a, Knock, Pull)
+}
+
+// A short tail after the last full window has no median of its own, so a single
+// spike on the last sample must not refuse the inference.
+func TestAOneSampleTailWindowDoesNotBypassTheMedian(t *testing.T) {
+	t.Parallel()
+	for _, duration := range []float64{30, 30.1, 30.07} {
+		t.Run(strconv.FormatFloat(duration, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			l := lateLog(duration, -1)
+			z, _ := l.Column("acc_z")
+			z.Data[l.Rows-1] = 1229
+			wantClasses(t, detect(t, l), Crash)
+		})
+	}
 }
