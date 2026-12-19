@@ -205,13 +205,14 @@ async function loadPack(f) {
   for (const id of ids) bb.push(await getJSON(`/api/bb?id=${encodeURIComponent(id)}`).catch(() => null)); // one at a time
   const tx = [];
   for (const x of txs) tx.push(await getJSON(`/api/tx?id=${encodeURIComponent(x.id)}`).catch(() => null));
-  tele = { bb: bb.filter(Boolean), tx: tx.filter(Boolean) };
+  // A newer pack may have been chosen while these were loading. Then they are not wanted, and tele stays as it is.
   if (pack !== f) return;
-  const b = concat(tele.bb, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z"]);
-  const x = concat(tele.tx, ["rq", "rssi"]);
+  const arms = bb.filter(Boolean), links = tx.filter(Boolean);
+  const b = concat(arms, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z"]);
+  const x = concat(links, ["rq", "rssi"]);
   b.thrPct = b.thr.map((v) => (v == null ? null : (v - 1000) / 10));
   b.motPct = b.mot.map((v) => (v == null ? null : v / 20.47));
-  tele.flat = { bb: b, tx: x };
+  tele = { bb: arms, tx: links, flat: { bb: b, tx: x } };
   buildCharts();
 }
 
@@ -314,6 +315,7 @@ function buildCharts() {
 
 let lastFocus = 0;
 function refocus() {
+  if (!tele.flat) return;
   // the transform moves with T, so the data are re-mapped; at most 20 times a second
   const now = performance.now();
   if (now - lastFocus < 50) { placePlayheads(); return; }
