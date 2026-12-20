@@ -213,6 +213,8 @@ type AudioFit struct {
 	Candidates   []candidate `json:"candidates"`
 }
 
+var devHook func(tl []*toneLog, spec spectrum.File)
+
 var errNoERPM = errors.New("no eRPM")
 
 // newToneLog reads a log's rotation, each motor's, from its eRPM and the poles
@@ -336,6 +338,9 @@ func (in input) placeAudioResult(ctx context.Context, res *Result, f loaded, log
 		sum.Reason = ReasonNoERPM
 		sum.Detail = "no log of the session gives a motor's speed: " + sum.Logs[0].Why
 		return
+	}
+	if devHook != nil {
+		devHook(tl, spec)
 	}
 	r, err := fitTone(ctx, prepare(spec), tl)
 	if err != nil {
