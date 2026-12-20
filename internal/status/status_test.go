@@ -28,6 +28,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/testutil/audiotest"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/fakedecoder"
 )
 
@@ -983,5 +984,49 @@ func TestStatusText(t *testing.T) {
 	b.Reset()
 	if err := (Report{Session: "x", Error: "data root not answering"}).WriteText(&b); err != nil || b.String() != "session x\nerror: data root not answering\n" {
 		t.Fatalf("%q %v", b.String(), err)
+	}
+}
+
+// A recording is shown from the cache like any log, and a recording with no
+// digest in a manifest is not read by status: its key is the digest of a
+// gigabyte.
+func TestStatusShowsARecordingsExtractedColumnFromTheCache(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	spec := audiotest.Spec{Seconds: 1.2, Noise: 1e-4, Seed: 2, Date: "2026-01-02"}
+	raw := spec.Bytes()
+	audio := filepath.Join(w.root, evdir, "audio")
+	write(t, filepath.Join(audio, "261212_001.WAV"), string(raw))
+	write(t, filepath.Join(audio, "SHA256SUMS"), sum(string(raw))+"  261212_001.WAV\n")
+	write(t, filepath.Join(audio, "261206_001.WAV"), string(raw)+"x")
+	write(t, filepath.Join(audio, "notes.txt"), "not a recording")
+	w.hold()
+	// Before extract the declared recording is simply not extracted.
+	before := w.status(Options{})
+	if f := file(t, before, "audio/261212_001.WAV"); f.Kind != KindAudio || f.Extracted.State != No || !f.Declared || f.SHA256 != sum(string(raw)) {
+		t.Fatalf("%+v", f)
+	}
+	r := extract.Run(context.Background(), w.cfg, name, extract.Options{Version: "test"})
+	for _, res := range r.Results {
+		if res.Job == extract.AudioJob && res.Status != extract.StatusOK {
+			t.Fatalf("%+v", res)
+		}
+	}
+	after := w.status(Options{})
+	declared := file(t, after, "audio/261212_001.WAV")
+	if declared.Extracted.State != Yes || declared.Aligned.State != NotApplicable || declared.Anam.State != No {
+		t.Fatalf("%+v", declared)
+	}
+	// The recording with no digest is unknown, with the reason, and its bytes are not
+	// read for it. That is an answer and not a dependency that failed.
+	undeclared := file(t, after, "audio/261206_001.WAV")
+	if undeclared.Extracted.State != Unknown || !strings.Contains(undeclared.Extracted.Reason, "SHA256SUMS") || undeclared.SHA256 != "" || undeclared.Declared {
+		t.Fatalf("%+v", undeclared)
+	}
+	if after.ExitCode() != before.ExitCode() {
+		t.Fatalf("a recording with no digest changed the exit code from %d to %d", before.ExitCode(), after.ExitCode())
+	}
+	if f := file(t, after, "audio/notes.txt"); f.Extracted.State != NotApplicable {
+		t.Fatalf("%+v", f)
 	}
 }
