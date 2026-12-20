@@ -216,9 +216,14 @@ func TestALogWithNoSpeedToFitWithIsNamed(t *testing.T) {
 	t.Parallel()
 	fl := synthFlights()[:1]
 	for name, edit := range map[string]func(b *box){
-		"no poles":     func(b *box) { delete(b.log.Info, "motor_poles") },
-		"odd poles":    func(b *box) { b.log.Info["motor_poles"] = "13" },
-		"zero eRPM":    func(b *box) { clear(b.log.Columns[1].Data); clear(b.log.Columns[2].Data); clear(b.log.Columns[3].Data); clear(b.log.Columns[4].Data) },
+		"no poles":  func(b *box) { delete(b.log.Info, "motor_poles") },
+		"odd poles": func(b *box) { b.log.Info["motor_poles"] = "13" },
+		"zero eRPM": func(b *box) {
+			clear(b.log.Columns[1].Data)
+			clear(b.log.Columns[2].Data)
+			clear(b.log.Columns[3].Data)
+			clear(b.log.Columns[4].Data)
+		},
 		"no eRPM cols": func(b *box) { b.log.Columns = b.log.Columns[:1] },
 	} {
 		t.Run(name, func(t *testing.T) {
