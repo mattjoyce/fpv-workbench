@@ -1,13 +1,10 @@
 package align
 
 import (
-	"cmp"
 	"context"
 	"math"
-	"runtime"
 	"slices"
 	"strconv"
-	"sync"
 )
 
 // Reason codes of a recording that was not placed. They are slugs, as a clip's
@@ -135,54 +132,9 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 		res.Reason, res.Detail = ReasonNoArmOverlap, "no shift leaves 30 s of armed flight inside the recording"
 		return res, nil
 	}
-	// Pass one: which multiples carry the sound. Each multiple's own lag curve is
-	// put in standard scores, and the shift where the multiples that stand clear
-	// of their curves are most numerous and strongest is the one whose multiples
-	// are weighed.
-	var zh [nHarmonics]standard
-	p1 := make([]float64, k)
-	for hh := 0; hh < nHarmonics; hh++ {
-		zh[hh] = standardize(cv.sum[hh], toFloat(cv.cnt[hh]), ok)
-		for i, z := range zh[hh].z {
-			if !math.IsNaN(z) && z > 0 {
-				p1[i] += z * z
-			}
-		}
-	}
-	for i := range p1 {
-		if !ok[i] {
-			p1[i] = math.NaN()
-		}
-	}
-	best1 := peaks(p1, 1, 1)
-	if len(best1) == 0 {
-		res.Reason, res.Detail = ReasonNoToneFit, "no shift scored"
+	active, good := res.weigh(cv, ok)
+	if !good {
 		return res, nil
-	}
-	kStar := best1[0]
-	var wsum float64
-	for hh := 0; hh < nHarmonics; hh++ {
-		hf := harmonicFit{Multiple: hh + 1, ScoreZ: zh[hh].z[kStar], LevelDB: zh[hh].score[kStar] - zh[hh].med}
-		if hf.ScoreZ >= weightedZ && hf.LevelDB > 0 {
-			res.Weights[hh] = hf.LevelDB
-			wsum += hf.LevelDB
-		}
-		res.Harmonics = append(res.Harmonics, hf)
-	}
-	if wsum == 0 {
-		z := slices.Max(zhAt(zh[:], kStar))
-		res.Reason = ReasonNoToneFit
-		res.Detail = "no multiple of the rotation stands clear of its own lag curve at the best shift (the best stands " + f1(z) + " standard deviations over it, and " + f1(weightedZ) + " is the least)"
-		res.Session = &sessionFit{StartMs: shiftMs(s0, res.StepS, kStar), ScoreZ: z, Tried: countTrue(ok)}
-		return res, nil
-	}
-	var active [nHarmonics]bool
-	for hh := range res.Weights {
-		if res.Weights[hh] > 0 {
-			res.Weights[hh] /= wsum
-			res.Harmonics[hh].Weight = res.Weights[hh]
-			active[hh] = true
-		}
 	}
 	// Pass two: the weighted comb's lag curve.
 	sum, cnt := cv.sumOf(res.Weights)
@@ -200,40 +152,104 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 	}
 	sess.Tried = countTrue(ok)
 	res.Session = sess
-	// Runner-up and margin come from the coarse curve beyond the fitted peak.
-	kBest := int(math.Round((sess.StartMs - float64(s0)) / (res.StepS * 1000)))
-	kBest = max(0, min(k-1, kBest))
+	sess.margin(zw, s0, res.StepS, sep)
+	sess.MedianDB = zw.med
+	for _, l := range logs {
+		d := (sess.StartMs - float64(l.startMs)) / 1000
+		sess.OverlapS += max(0, min(l.durS, d+h.DurationS())-max(0, d))
+	}
+	// The scan of continuous multiples, and each log on its own.
+	res.Continuous = continuousMultiples(mt, h, logs, sess.StartMs, res.StepS)
+	if res.Logs, err = fitLogs(ctx, fs, mt, h, logs, sess, res.StepS, active); err != nil {
+		return res, err
+	}
+	err = fs.describe(ctx, &res, zw.med)
+	return res, err
+}
+
+// weigh is pass one: which multiples carry the sound. Each multiple's own lag
+// curve is put in standard scores, and the shift where the sum of the squares of
+// the positive scores is greatest is the one whose multiples are weighed. It
+// fills the profile and the weights, and says false, with the reason set, when
+// no multiple stands clear of its curve.
+func (res *toneResult) weigh(cv *lagCurves, ok []bool) (active [nHarmonics]bool, good bool) {
+	var zh [nHarmonics]standard
+	p1 := make([]float64, cv.k)
+	for hh := 0; hh < nHarmonics; hh++ {
+		zh[hh] = standardize(cv.sum[hh], toFloat(cv.cnt[hh]), ok)
+		for i, z := range zh[hh].z {
+			if !math.IsNaN(z) && z > 0 {
+				p1[i] += z * z
+			}
+		}
+	}
+	for i := range p1 {
+		if !ok[i] {
+			p1[i] = math.NaN()
+		}
+	}
+	best1 := peaks(p1, 1, 1)
+	if len(best1) == 0 {
+		res.Reason, res.Detail = ReasonNoToneFit, "no shift scored"
+		return active, false
+	}
+	kStar := best1[0]
+	var wsum float64
+	for hh := 0; hh < nHarmonics; hh++ {
+		hf := harmonicFit{Multiple: hh + 1, ScoreZ: zh[hh].z[kStar], LevelDB: zh[hh].score[kStar] - zh[hh].med}
+		if hf.ScoreZ >= weightedZ && hf.LevelDB > 0 {
+			res.Weights[hh] = hf.LevelDB
+			wsum += hf.LevelDB
+		}
+		res.Harmonics = append(res.Harmonics, hf)
+	}
+	if wsum == 0 {
+		z := slices.Max(zhAt(zh[:], kStar))
+		res.Reason = ReasonNoToneFit
+		res.Detail = "no multiple of the rotation stands clear of its own lag curve at the best shift (the best stands " + f1(z) + " standard deviations over it, and " + f1(weightedZ) + " is the least)"
+		res.Session = &sessionFit{StartMs: shiftMs(cv.s0Ms, res.StepS, kStar), ScoreZ: z, Tried: countTrue(ok)}
+		return active, false
+	}
+	for hh := range res.Weights {
+		if res.Weights[hh] > 0 {
+			res.Weights[hh] /= wsum
+			res.Harmonics[hh].Weight = res.Weights[hh]
+			active[hh] = true
+		}
+	}
+	return active, true
+}
+
+// margin sets the runner-up and the margin from the coarse curve beyond the
+// fitted peak.
+func (sess *sessionFit) margin(zw standard, s0 int64, step float64, sep int) {
+	kBest := int(math.Round((sess.StartMs - float64(s0)) / (step * 1000)))
+	kBest = max(0, min(len(zw.z)-1, kBest))
 	runK, runZ := -1, math.Inf(-1)
 	for i, z := range zw.z {
 		if !math.IsNaN(z) && abs(int64(i-kBest)) > int64(sep) && z > runZ {
 			runK, runZ = i, z
 		}
 	}
-	if runK >= 0 {
-		sess.RunnerUpMs = shiftMs(s0, res.StepS, runK)
-		sess.MarginZ = sess.ScoreZ - runZ
-	} else {
+	if runK < 0 {
 		sess.MarginZ = math.Inf(1)
+		return
 	}
-	sess.MedianDB = zw.med
-	for _, l := range logs {
-		d := (sess.StartMs - float64(l.startMs)) / 1000
-		sess.OverlapS += max(0, min(l.durS, d+h.DurationS())-max(0, d))
+	sess.RunnerUpMs = shiftMs(s0, step, runK)
+	sess.MarginZ = sess.ScoreZ - runZ
+}
+
+// describe measures the fit over every log together and over each fitted log on
+// its own: the correlation, the audible share and the residual.
+func (fs *fineScan) describe(ctx context.Context, res *toneResult, floorDB float64) error {
+	all := make([]int, len(fs.logs))
+	for i := range all {
+		all[i] = i
 	}
-	// The multiples' profile and the continuous scan, from the weighted fit.
-	res.Continuous = continuousMultiples(mt, h, logs, sess.StartMs, res.StepS)
-	// Each log on its own.
-	if res.Logs, err = fitLogs(ctx, fs, mt, h, logs, sess, res.StepS, active); err != nil {
-		return res, err
-	}
-	// What the fit looks like, over every log together and over each on its own.
-	all2 := make([]int, len(logs))
-	for i := range all2 {
-		all2[i] = i
-	}
-	d, err := fs.detail(ctx, all2, int64(math.Round(sess.StartMs)), zw.med)
+	sess := res.Session
+	d, err := fs.detail(ctx, all, int64(math.Round(sess.StartMs)), floorDB)
 	if err != nil {
-		return res, err
+		return err
 	}
 	sess.Correlation, sess.Audible, sess.ResidualPct = d.corr, d.audible, d.residual
 	for i := range res.Logs {
@@ -241,13 +257,13 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 		if !lf.Tried {
 			continue
 		}
-		ld, err := fs.detail(ctx, []int{lf.li}, int64(math.Round(lf.StartMs)), zw.med)
+		ld, err := fs.detail(ctx, []int{lf.li}, int64(math.Round(lf.StartMs)), floorDB)
 		if err != nil {
-			return res, err
+			return err
 		}
 		lf.Correlation, lf.Audible, lf.ResidualPct = ld.corr, ld.audible, ld.residual
 	}
-	return res, nil
+	return nil
 }
 
 func zhAt(zh []standard, k int) []float64 {
@@ -312,59 +328,11 @@ func (fs *fineScan) scan(ctx context.Context, li int, shiftsMs []int64) (num, de
 	const chunk = 128
 	nChunks := (jHi - jLo + chunk) / chunk
 	numC, denC := make([][]float64, nChunks), make([][]float64, nChunks)
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var mu sync.Mutex
-	var firstErr error
-	for ci := 0; ci < nChunks; ci++ {
-		lo, hi := jLo+ci*chunk, min(jHi+1, jLo+(ci+1)*chunk)
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			if err := ctx.Err(); err != nil {
-				mu.Lock()
-				firstErr = cmp.Or(firstErr, err)
-				mu.Unlock()
-				return
-			}
-			w := newWhitener(fs.p, poolTol)
-			row := make([]float32, h.Bins)
-			pooled := make([]float32, h.Bins)
-			n, d := make([]float64, len(shiftsMs)), make([]float64, len(shiftsMs))
-			for j := lo; j < hi; j++ {
-				w.whiten(j, row)
-				copy(pooled, row)
-				w.pool(pooled)
-				xj := h.FrameTime(j)
-				for si, s := range shiftsMs {
-					tau := float64(s-l.startMs)/1000 + xj
-					if tau < 0 || tau > l.durS {
-						continue
-					}
-					for m := 0; m < 4; m++ {
-						rot := l.rotAt(m, tau)
-						if rot < minRotHz {
-							continue
-						}
-						for hh, wh := range fs.weights {
-							if wh == 0 {
-								continue
-							}
-							if b := lineBin(rot, hh+1, h.BinHz, h.Bins); b >= 0 {
-								n[si] += wh * float64(pooled[b])
-								d[si] += wh
-							}
-						}
-					}
-				}
-			}
-			numC[ci], denC[ci] = n, d
-		}()
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, nil, firstErr
+	err = parallel(ctx, nChunks, func(ci int) {
+		numC[ci], denC[ci] = fs.scanFrames(l, shiftsMs, jLo+ci*chunk, min(jHi+1, jLo+(ci+1)*chunk))
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 	for ci := range numC {
 		for si := range num {
@@ -373,6 +341,39 @@ func (fs *fineScan) scan(ctx context.Context, li int, shiftsMs []int64) (num, de
 		}
 	}
 	return num, den, nil
+}
+
+// scanFrames is the weighted sum of levels, and the weight, at each shift over
+// the frames lo to hi of the recording.
+func (fs *fineScan) scanFrames(l *toneLog, shiftsMs []int64, lo, hi int) (n, d []float64) {
+	h := fs.p.Header
+	w := newWhitener(fs.p, poolTol)
+	row := make([]float32, h.Bins)
+	n, d = make([]float64, len(shiftsMs)), make([]float64, len(shiftsMs))
+	for j := lo; j < hi; j++ {
+		w.whiten(j, row)
+		w.pool(row)
+		xj := h.FrameTime(j)
+		for si, s := range shiftsMs {
+			tau := float64(s-l.startMs)/1000 + xj
+			if tau < 0 || tau > l.durS {
+				continue
+			}
+			for m := 0; m < 4; m++ {
+				rot := l.rotAt(m, tau)
+				if rot < minRotHz {
+					continue
+				}
+				for hh, wh := range fs.weights {
+					if b := lineBin(rot, hh+1, h.BinHz, h.Bins); wh != 0 && b >= 0 {
+						n[si] += wh * float64(row[b])
+						d[si] += wh
+					}
+				}
+			}
+		}
+	}
+	return n, d
 }
 
 // peak refines the best of a fine curve to a fraction of a step by a parabola

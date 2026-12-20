@@ -130,7 +130,7 @@ func prepare(f spectrum.File) *prepared {
 			hist[b][v]++
 		}
 	}
-	half := int32((f.Frames + 1) / 2)
+	half := int32(min((f.Frames+1)/2, math.MaxInt32)) //nolint:gosec,nolintlint // bounded above
 	for b := range hist {
 		var cum int32
 		for v := 0; v < 256; v++ {
@@ -230,35 +230,43 @@ func toneMatrix(ctx context.Context, p *prepared, decim int) ([][]float32, error
 		mt[b] = make([]float32, nf)
 	}
 	const chunk = 512
+	err := parallel(ctx, (nf+chunk-1)/chunk, func(ci int) {
+		w := newWhitener(p, poolTol)
+		row := make([]float32, p.Bins)
+		for i := ci * chunk; i < min(nf, (ci+1)*chunk); i++ {
+			w.whiten(i*decim, row)
+			w.pool(row)
+			for b, v := range row {
+				mt[b][i] = v
+			}
+		}
+	})
+	return mt, err
+}
+
+// parallel runs fn for each of n tasks, side by side, and returns the context's
+// error if it ended before they were all started or while they ran. Each task
+// writes only its own part of what it fills, and the tasks are cut by the caller
+// to a size that does not depend on the machine, so the sums come out the same
+// everywhere.
+func parallel(ctx context.Context, n int, fn func(i int)) error {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var firstErr error
-	var mu sync.Mutex
-	for lo := 0; lo < nf; lo += chunk {
-		hi := min(nf, lo+chunk)
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			break
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; wg.Done() }()
-			w := newWhitener(p, poolTol)
-			row := make([]float32, p.Bins)
-			for i := lo; i < hi; i++ {
-				if err := ctx.Err(); err != nil {
-					mu.Lock()
-					firstErr = cmp.Or(firstErr, err)
-					mu.Unlock()
-					return
-				}
-				w.whiten(i*decim, row)
-				w.pool(row)
-				for b, v := range row {
-					mt[b][i] = v
-				}
+			if ctx.Err() == nil {
+				fn(i)
 			}
 		}()
 	}
 	wg.Wait()
-	return mt, firstErr
+	return ctx.Err()
 }
 
 // lagCurves are the sums of a comb's lines over every shift tried, by multiple,
@@ -284,10 +292,7 @@ type predTable struct {
 // them, against every log given. The sum of each multiple's lines is kept by
 // itself so that the weights can be fitted from them afterwards.
 func toneCoarse(ctx context.Context, mt [][]float32, h spectrum.Header, logs []*toneLog, s0Ms int64, k int, use [nHarmonics]bool) (*lagCurves, error) {
-	decim := decimation(h)
-	step := float64(decim) * h.StepS()
-	x0 := h.FrameTime(0)
-	nf := len(mt[0])
+	step := float64(decimation(h)) * h.StepS()
 	c := &lagCurves{s0Ms: s0Ms, k: k, step: step, ovl: make([]float64, k)}
 	for hh := range c.sum {
 		c.sum[hh] = make([]float64, k)
@@ -295,7 +300,7 @@ func toneCoarse(ctx context.Context, mt [][]float32, h spectrum.Header, logs []*
 	}
 	tables := make([]predTable, len(logs))
 	for li, l := range logs {
-		tables[li] = predict(l, h, step, x0, s0Ms)
+		tables[li] = predict(l, h, step, h.FrameTime(0), s0Ms)
 	}
 	for ki := range c.ovl {
 		s := float64(s0Ms) + step*1000*float64(ki)
@@ -304,61 +309,47 @@ func toneCoarse(ctx context.Context, mt [][]float32, h spectrum.Header, logs []*
 			c.ovl[ki] += max(0, min(l.durS, d+h.DurationS())-max(0, d))
 		}
 	}
-	nChunks := (k + chunkK - 1) / chunkK
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var mu sync.Mutex
-	var firstErr error
-	for ci := 0; ci < nChunks; ci++ {
-		lo, hi := ci*chunkK, min(k, (ci+1)*chunkK)
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			if err := ctx.Err(); err != nil {
-				mu.Lock()
-				firstErr = cmp.Or(firstErr, err)
-				mu.Unlock()
-				return
-			}
-			diff := make([]int32, hi-lo+1)
-			for hh := 0; hh < nHarmonics; hh++ {
-				if !use[hh] {
-					continue
-				}
-				clear(diff)
-				sum := c.sum[hh]
-				for li := range tables {
-					t := &tables[li]
-					for m := 0; m < 4; m++ {
-						for off, b := range t.bins[m][hh] {
-							if b < 0 {
-								continue
-							}
-							n := t.n0 + off
-							klo, khi := max(lo, n-nf+1), min(hi-1, n)
-							if klo > khi {
-								continue
-							}
-							col := mt[b]
-							for ki := klo; ki <= khi; ki++ {
-								sum[ki] += float64(col[n-ki])
-							}
-							diff[klo-lo]++
-							diff[khi+1-lo]--
-						}
+	err := parallel(ctx, (k+chunkK-1)/chunkK, func(ci int) {
+		c.accumulate(mt, tables, use, ci*chunkK, min(k, (ci+1)*chunkK))
+	})
+	return c, err
+}
+
+// accumulate adds the lines of every log, motor and multiple to the sums of the
+// shifts lo to hi. It writes only to those shifts.
+func (c *lagCurves) accumulate(mt [][]float32, tables []predTable, use [nHarmonics]bool, lo, hi int) {
+	nf := len(mt[0])
+	diff := make([]int32, hi-lo+1)
+	for hh := 0; hh < nHarmonics; hh++ {
+		if !use[hh] {
+			continue
+		}
+		clear(diff)
+		sum := c.sum[hh]
+		for li := range tables {
+			t := &tables[li]
+			for m := 0; m < 4; m++ {
+				for off, b := range t.bins[m][hh] {
+					n := t.n0 + off
+					klo, khi := max(lo, n-nf+1), min(hi-1, n)
+					if b < 0 || klo > khi {
+						continue
 					}
-				}
-				var run int32
-				for i := lo; i < hi; i++ {
-					run += diff[i-lo]
-					c.cnt[hh][i] = run
+					col := mt[b]
+					for ki := klo; ki <= khi; ki++ {
+						sum[ki] += float64(col[n-ki])
+					}
+					diff[klo-lo]++
+					diff[khi+1-lo]--
 				}
 			}
-		}()
+		}
+		var run int32
+		for i := lo; i < hi; i++ {
+			run += diff[i-lo]
+			c.cnt[hh][i] = run
+		}
 	}
-	wg.Wait()
-	return c, firstErr
 }
 
 // predict is a log's lines at the steps of the coarse grid. The grid's phase is

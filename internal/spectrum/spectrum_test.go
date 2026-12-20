@@ -24,8 +24,8 @@ func compute(t *testing.T, spec audiotest.Spec) (File, []byte, Stats) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Header.Frames != h.Frames {
-		t.Fatalf("header %d frames, file %d", h.Frames, f.Header.Frames)
+	if f.Frames != h.Frames {
+		t.Fatalf("header %d frames, file %d", h.Frames, f.Frames)
 	}
 	return f, out.Bytes(), stats
 }

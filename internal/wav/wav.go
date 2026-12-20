@@ -135,28 +135,9 @@ func ReadHeader(r io.Reader, size int64) (Info, error) {
 			}
 			return finish(info, body, n, ds64Data, size)
 		}
-		var b []byte
-		switch id {
-		case "ds64", "fmt ", "bext", "iXML":
-			if n > maxChunk {
-				return Info{}, fmt.Errorf("the %q chunk is %d bytes", id, n)
-			}
-			b = make([]byte, n)
-			if _, err := io.ReadFull(r, b); err != nil {
-				return Info{}, fmt.Errorf("the %q chunk is cut short: %w", id, err)
-			}
-		default:
-			if _, err := io.CopyN(io.Discard, r, n); err != nil {
-				return Info{}, fmt.Errorf("the %q chunk is cut short: %w", id, err)
-			}
-		}
-		// Chunks are word aligned.
-		consumed := n
-		if n%2 == 1 {
-			if _, err := io.CopyN(io.Discard, r, 1); err != nil {
-				return Info{}, fmt.Errorf("the %q chunk is cut short: %w", id, err)
-			}
-			consumed++
+		b, consumed, err := readChunk(r, id, n)
+		if err != nil {
+			return Info{}, err
 		}
 		pos = body + consumed
 		switch id {
@@ -175,6 +156,30 @@ func ReadHeader(r io.Reader, size int64) (Info, error) {
 			info.ixml = cstr(b)
 		}
 	}
+}
+
+// readChunk takes a chunk's body from r and its padding byte. It keeps the body
+// of the chunks the reader reads, and discards any other.
+func readChunk(r io.Reader, id string, n int64) (b []byte, consumed int64, err error) {
+	switch id {
+	case "ds64", "fmt ", "bext", "iXML":
+		if n > maxChunk {
+			return nil, 0, fmt.Errorf("the %q chunk is %d bytes", id, n)
+		}
+		b = make([]byte, n)
+		_, err = io.ReadFull(r, b)
+	default:
+		_, err = io.CopyN(io.Discard, r, n)
+	}
+	consumed = n
+	if err == nil && n%2 == 1 { // chunks are word aligned
+		_, err = io.CopyN(io.Discard, r, 1)
+		consumed++
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("the %q chunk is cut short: %w", id, err)
+	}
+	return b, consumed, nil
 }
 
 func readFmt(info *Info, b []byte) error {

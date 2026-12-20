@@ -357,52 +357,15 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 		sum.Search.Tried = r.Session.Tried
 	}
 	sum.Harmonics, sum.Continuous = r.Harmonics, r.Continuous
-	if r.Reason != "" && r.Session == nil {
-		sum.Reason, sum.Detail = r.Reason, r.Detail
-		return
+	if r.Session != nil {
+		sum.Session = sessionSummary(r.Session)
 	}
-	s := r.Session
-	fit := &AudioFit{StartMs: s.StartMs, ScoreZ: round(s.ScoreZ, 2), MarginZ: round(s.MarginZ, 2), RunnerUpMs: s.RunnerUpMs, ScoreDB: round(s.ScoreDB, 3), MedianDB: round(s.MedianDB, 3),
-		SigmaMs: round(s.SigmaMs, 1), Correlation: round(s.Correlation, 4), AudibleShare: round(s.Audible, 3), OverlapS: round(s.OverlapS, 1), Candidates: s.Candidates}
-	if s.ResidualPct != nil {
-		v := round(*s.ResidualPct, 2)
-		fit.ResidualPct = &v
-	}
-	sum.Session = fit
 	if r.Reason != "" {
 		sum.Reason, sum.Detail = r.Reason, r.Detail
 		return
 	}
-	// Every log's own fit, and which cleared its bars.
-	idx := map[boxKey]int{}
-	for i, l := range sum.Logs {
-		idx[boxKey{l.File, l.Log}] = i
-	}
-	var placed []logFit
-	for _, lf := range r.Logs {
-		al := &sum.Logs[idx[tl[lf.li].key]]
-		al.OverlapS = round(lf.OverlapS, 1)
-		al.Tried, al.Why = lf.Tried, lf.Why
-		if !lf.Tried {
-			continue
-		}
-		ms := int64(math.Round(lf.StartMs))
-		al.StartMs = &ms
-		al.ScoreZ, al.MarginZ = round(lf.ScoreZ, 2), round(finite(lf.MarginZ), 2)
-		switch {
-		case !lf.Peak:
-			al.Why = "the log's best shift is at the edge of the second either side of the session's fit, so it is not a peak"
-		case lf.ScoreZ < minLogZ:
-			al.Why = fmt.Sprintf("the log's fit stands %.1f over its lag curve, under the %.1f the bar asks", lf.ScoreZ, minLogZ)
-		case lf.MarginZ < minLogMargin:
-			al.Why = fmt.Sprintf("the log's fit stands only %.1f over the best other place, under the %.1f the bar asks", lf.MarginZ, minLogMargin)
-		default:
-			al.Placed = true
-			placed = append(placed, lf)
-		}
-	}
-	nonFinite := func(f float64) float64 { return finite(f) }
-	_ = nonFinite
+	s := r.Session
+	placed := judgeLogFits(sum, r.Logs, tl)
 	switch {
 	case s.ScoreZ < minSessionZ || s.MarginZ < minSessionMargin:
 		sum.Reason = ReasonNoToneFit
@@ -416,38 +379,16 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 	}
 	// Drift, and the placements.
 	rate, ppm := recorderRate(placed)
-	var pls []AudioPlacement
-	var lo, hi float64
-	for i, lf := range placed {
-		if i == 0 || lf.StartMs < lo {
-			lo = lf.StartMs
-		}
-		if i == 0 || lf.StartMs > hi {
-			hi = lf.StartMs
-		}
+	lo, hi := placed[0].StartMs, placed[0].StartMs
+	for _, lf := range placed {
+		lo, hi = min(lo, lf.StartMs), max(hi, lf.StartMs)
 	}
 	spread := hi - lo
+	var pls []AudioPlacement
 	for _, lf := range placed {
 		pls = append(pls, in.audioPlacement(res, spec, cb[lf.li], lf, s, spread, rate, ppm, hasHeader))
 	}
-	// Do the logs agree, within what each says it can tell?
-	agree := true
-	for i := range pls {
-		for j := i + 1; j < len(pls); j++ {
-			if math.Abs(float64(pls[i].StartMs-pls[j].StartMs)) > float64(pls[i].UncertaintyMs+pls[j].UncertaintyMs) {
-				agree = false
-			}
-		}
-	}
-	conf := Medium
-	var note string
-	switch {
-	case len(pls) >= 2 && !agree:
-		conf = Low
-		note = "the logs' fits disagree by more than their uncertainties allow"
-	case len(pls) >= 2 && s.MarginZ >= highSessionMargin:
-		conf = High
-	}
+	conf, note := audioConfidence(pls, s.MarginZ)
 	for i := range pls {
 		pls[i].Confidence = conf
 		if note != "" {
@@ -472,6 +413,70 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 		sum.Outcome, sum.Reason = "unplaced", ReasonNoToneFit
 		sum.Detail = note
 	}
+}
+
+// sessionSummary is the fit of all the logs as the report has it.
+func sessionSummary(s *sessionFit) *AudioFit {
+	fit := &AudioFit{StartMs: s.StartMs, ScoreZ: round(s.ScoreZ, 2), MarginZ: round(finite(s.MarginZ), 2), RunnerUpMs: s.RunnerUpMs, ScoreDB: round(s.ScoreDB, 3), MedianDB: round(s.MedianDB, 3),
+		SigmaMs: round(s.SigmaMs, 1), Correlation: round(s.Correlation, 4), AudibleShare: round(s.Audible, 3), OverlapS: round(s.OverlapS, 1), Candidates: s.Candidates}
+	if s.ResidualPct != nil {
+		v := round(*s.ResidualPct, 2)
+		fit.ResidualPct = &v
+	}
+	return fit
+}
+
+// judgeLogFits records every log's own fit in the summary and returns those that
+// cleared their bars.
+func judgeLogFits(sum *AudioSummary, fits []logFit, tl []*toneLog) []logFit {
+	idx := map[boxKey]int{}
+	for i, l := range sum.Logs {
+		idx[boxKey{l.File, l.Log}] = i
+	}
+	var placed []logFit
+	for _, lf := range fits {
+		al := &sum.Logs[idx[tl[lf.li].key]]
+		al.OverlapS = round(lf.OverlapS, 1)
+		al.Tried, al.Why = lf.Tried, lf.Why
+		if !lf.Tried {
+			continue
+		}
+		ms := int64(math.Round(lf.StartMs))
+		al.StartMs = &ms
+		al.ScoreZ, al.MarginZ = round(lf.ScoreZ, 2), round(finite(lf.MarginZ), 2)
+		switch {
+		case !lf.Peak:
+			al.Why = "the log's best shift is at the edge of the second either side of the session's fit, so it is not a peak"
+		case lf.ScoreZ < minLogZ:
+			al.Why = fmt.Sprintf("the log's fit stands %.1f over its lag curve, under the %.1f the bar asks", lf.ScoreZ, minLogZ)
+		case lf.MarginZ < minLogMargin:
+			al.Why = fmt.Sprintf("the log's fit stands only %.1f over the best other place, under the %.1f the bar asks", lf.MarginZ, minLogMargin)
+		default:
+			al.Placed = true
+			placed = append(placed, lf)
+		}
+	}
+	return placed
+}
+
+// audioConfidence says whether the logs agree, within what each says it can
+// tell, and how sure the placement is. A note says why it is low.
+func audioConfidence(pls []AudioPlacement, sessionMargin float64) (conf, note string) {
+	agree := true
+	for i := range pls {
+		for j := i + 1; j < len(pls); j++ {
+			if math.Abs(float64(pls[i].StartMs-pls[j].StartMs)) > float64(pls[i].UncertaintyMs+pls[j].UncertaintyMs) {
+				agree = false
+			}
+		}
+	}
+	switch {
+	case len(pls) >= 2 && !agree:
+		return Low, "the logs' fits disagree by more than their uncertainties allow"
+	case len(pls) >= 2 && sessionMargin >= highSessionMargin:
+		return High, ""
+	}
+	return Medium, ""
 }
 
 func audioChain(p AudioPlacement) int64 {
@@ -522,8 +527,8 @@ func recorderRate(fits []logFit) (rate float64, ppm *float64) {
 	mean := ss / n
 	var rssLine, rssConst, uMax float64
 	for _, f := range fits {
-		rssLine += math.Pow(f.StartMs-(icpt+slope*f.MidS), 2)
-		rssConst += math.Pow(f.StartMs-mean, 2)
+		rssLine += sq(f.StartMs - (icpt + slope*f.MidS))
+		rssConst += sq(f.StartMs - mean)
 		uMax = math.Max(uMax, f.SigmaMs*3)
 	}
 	// The line must change the starts over the span by more than the fits can
@@ -587,3 +592,5 @@ func (in input) audioPlacement(res *Result, spec spectrum.File, c clipBox, lf lo
 	}
 	return p
 }
+
+func sq(x float64) float64 { return x * x }

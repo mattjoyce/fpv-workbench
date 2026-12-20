@@ -354,20 +354,27 @@ func (l *loader) notAnswering(err error) {
 	}
 }
 
+// readEither reads a recording's spectrum or another file's traces, and says why
+// the reader cannot when it cannot.
+func (l *loader) readEither(ev session.Evidence, kind string) (f traces.File, sf spectrum.File, unreadable string, err error) {
+	if kind != extract.KindAudio {
+		f, err = l.tr.Read(l.ctx, ev)
+		return f, sf, "", err
+	}
+	sr, ok := l.tr.(SpectrumReader)
+	if !ok {
+		return f, sf, "this trace reader cannot read a recording's spectrum", nil
+	}
+	sf, err = sr.ReadSpectrum(l.ctx, ev)
+	return f, sf, "", err
+}
+
 func (l *loader) read(out loaded) loaded {
 	ev, kind := out.ev, out.kind
-	var f traces.File
-	var sf spectrum.File
-	var err error
-	if kind == extract.KindAudio {
-		sr, ok := l.tr.(SpectrumReader)
-		if !ok {
-			out.status, out.reason, out.retry, out.code = StatusSkipped, "this trace reader cannot read a recording's spectrum", false, exitDependency
-			return out
-		}
-		sf, err = sr.ReadSpectrum(l.ctx, ev)
-	} else {
-		f, err = l.tr.Read(l.ctx, ev)
+	f, sf, unreadable, err := l.readEither(ev, kind)
+	if unreadable != "" {
+		out.status, out.reason, out.retry, out.code = StatusSkipped, unreadable, false, exitDependency
+		return out
 	}
 	var failed *extract.FailedError
 	switch {
