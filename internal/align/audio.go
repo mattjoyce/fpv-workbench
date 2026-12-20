@@ -403,6 +403,12 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 		}
 	}
 	res.AudioPlacements = pls
+	sum.placed(pls, conf, note, spread, hasHeader)
+}
+
+// placed writes a placement of the recording into its summary: the one of least
+// chain uncertainty, how far the logs spread and the header's error.
+func (sum *AudioSummary) placed(pls []AudioPlacement, conf, note string, spread float64, hasHeader bool) {
 	best := slices.MinFunc(pls, func(a, b AudioPlacement) int {
 		return cmp.Or(cmp.Compare(audioChain(a), audioChain(b)), cmp.Compare(b.ScoreZ, a.ScoreZ), cmp.Compare(a.ReferenceFile, b.ReferenceFile), cmp.Compare(a.ReferenceLog, b.ReferenceLog))
 	})
