@@ -44,10 +44,14 @@ func (b builder) make(class Class, src Source, offsetS float64, pl place, title,
 	return e
 }
 
-// armEvents makes the events of one arm: a turtle for an arm that started on its
-// back, and an event for each incident.
+// armEvents makes the events of one arm: the arm itself at the log's first frame,
+// a turtle for an arm that started on its back, an event for each incident, and
+// the disarm at the log's last frame. The disarm is beside the crash or landing
+// that ends the arm and does not replace it. A log with no length gets an arm and
+// no disarm, as the explorer does.
 func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
-	var out []Event
+	out := []Event{b.make(Armed, src, 0, pl, "armed",
+		fmt.Sprintf("The arm began: the first frame of the blackbox log, with the craft %s.", arm.Start), Values{Start: arm.Start})}
 	if arm.Turtle {
 		title := "turtle, flipped upright"
 		if arm.End != Upright {
@@ -59,6 +63,11 @@ func (b builder) armEvents(src Source, arm Arm, pl place) []Event {
 	}
 	for _, inc := range arm.Incidents {
 		out = append(out, b.incident(src, arm, inc, pl))
+	}
+	if arm.DurationS > 0 {
+		armS := round(arm.DurationS, 1)
+		out = append(out, b.make(Disarmed, src, arm.DurationS, pl, "disarmed",
+			fmt.Sprintf("The arm ended %s s after it began: the last frame of the blackbox log, with the craft %s.", g1(armS), arm.End), Values{End: arm.End}))
 	}
 	return out
 }

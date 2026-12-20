@@ -98,6 +98,9 @@ func matchEvents(det []detectedAt, live []liveAt, tolS float64) map[int]pair {
 			if !ok || dist > tolS {
 				continue
 			}
+			if apart(d.kind, l.kind) {
+				continue
+			}
 			cands = append(cands, cand{i, j, pair{live: j, distance: dist, basis: basis, sameKind: d.kind == l.kind, near: math.Abs(d.offsetS - l.offsetS)}})
 		}
 	}
@@ -159,4 +162,22 @@ func matchFlights(packs []map[string]bool, live []map[string]bool, ids []string)
 		taken[c.j] = true
 	}
 	return out
+}
+
+// apart says two kinds may not be paired. An arm and a disarm sit beside the
+// events at their place (the turtle at the first frame, the crash or landing at
+// the last), so they pair with their own kind and no other, and cannot take an
+// older event's id. A turtle flip is the jolt itself, so it may pair with a crash
+// or a knock Anam holds at that jolt (and be held as a kind difference for a
+// person to judge), but never with the arm's turtle, which it sits beside.
+func apart(a, b string) bool {
+	if a == b {
+		return false
+	}
+	for _, k := range []string{"arm", "disarm"} {
+		if a == k || b == k {
+			return true
+		}
+	}
+	return (a == "turtle-flip" && b == "turtle") || (a == "turtle" && b == "turtle-flip")
 }

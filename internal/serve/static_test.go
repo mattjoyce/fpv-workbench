@@ -26,11 +26,13 @@ import (
 // no longer loops, fmt rounds before it formats, a new session clears the old charts, telemetry and
 // span, a failed video clears the loading overlay, an empty arm adds no NaN time, and a cancelled
 // scrub releases the scrubber.
+// Rung 4.4 (app.js only): an Anam disarm for a log replaces the page's derived one as an Anam arm does, and
+// turtle-flip has the turtle colour.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css":    "807a5aa926f2f51b9fae88b23c85316f68151b8706ade40216c7e3741f05c935",
-		"app.js":     "7f1fc65f8cbf4bbe4d70e2a467007a996f1084ec761605666553e5cd6accdf10",
+		"app.js":     "c33211de5a098da1e9dd5951301a43b3eb2c7c24b1e1e2dfa3061d43459d1b56",
 		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"index.html": "625b741bee38342fd8ffca9bc633d0e8890c14cf861ef38a83aaec7578e4087c"} {
 		b, err := static.Files.ReadFile(name)

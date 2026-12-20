@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const TZ = "Australia/Sydney";
 const KIND_COLOR = {
   crash: "--crash", "rearm-attempt": "--info", turtle: "--turtle", manoeuvre: "--pull", landing: "--landing",
-  arm: "--arm", disarm: "--arm", takeoff: "--knock",
+  arm: "--arm", disarm: "--arm", takeoff: "--knock", "turtle-flip": "--turtle",
 };
 // Text from Anam and from file names is data, never markup: escape it before it goes into innerHTML.
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -12,15 +12,18 @@ const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v
 const evColor = (e) => css(e.kind === "crash" && e.severity !== "major" ? "--knock" : (KIND_COLOR[e.kind] || "--info"));
 const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" : e.kind === "rearm-attempt" ? "blocked" : e.kind === "manoeuvre" ? "pull" : e.kind);
 
-// Arm and disarm are not Anam facts. The page derives them from the blackbox logs: one log is one arm, at
+// Arm and disarm are Anam kinds, but most sessions hold none yet. The page derives them from the blackbox logs: one log is one arm, at
 // `start` (the same instant as the log's `at`) and ending `duration_s` later. Each carries `derived: true`
 // and a synthetic id (`arm:<log id>`, `disarm:<log id>`) so nothing mistakes it for an Anam event id.
-// A log with no usable duration gets an arm and no disarm.
+// A log with no usable duration gets an arm and no disarm. Where Anam holds an arm or a disarm for a log, that one
+// stands and the page's own is dropped.
 const ARM_KINDS = ["arm", "disarm"];
 function armEvents(sess) {
   const out = [];
-  // Some sessions already hold an Anam arm fact for a log (with Matt's note); that one stands and only the disarm is derived.
-  const anamArm = new Set((sess.events || []).filter((e) => e.kind === "arm").map((e) => e.log_id));
+  // Some sessions already hold an Anam arm or disarm fact for a log (with Matt's note); that one stands and the page derives only what Anam lacks.
+  const anamOf = (kind) => new Set((sess.events || []).filter((e) => e.kind === kind).map((e) => e.log_id));
+  const anamArm = anamOf("arm");
+  const anamDisarm = anamOf("disarm");
   for (const b of sess.blackbox || []) {
     const t = Number.isFinite(b.start) ? b.start : Date.parse(b.at) / 1000;
     if (!Number.isFinite(t)) continue;
@@ -28,7 +31,7 @@ function armEvents(sess) {
     const file = b.file?.path?.split("/").pop() ?? b.id;
     const base = { log_id: b.id, flight_id: flight?.id, derived: true, evidence: ["blackbox"] };
     if (!anamArm.has(b.id)) out.push({ ...base, id: `arm:${b.id}`, kind: "arm", t, title: "armed", detail: `Armed: the start of blackbox log ${file} (${b.id}). Derived from the log, not an Anam event.` });
-    if (Number.isFinite(b.duration_s) && b.duration_s > 0) {
+    if (!anamDisarm.has(b.id) && Number.isFinite(b.duration_s) && b.duration_s > 0) {
       out.push({ ...base, id: `disarm:${b.id}`, kind: "disarm", t: t + b.duration_s, title: "disarmed", detail: `Disarmed: the end of blackbox log ${file} (${b.id}), ${b.duration_s} s after arming. Derived from the log, not an Anam event.` });
     }
   }

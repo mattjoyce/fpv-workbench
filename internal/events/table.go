@@ -37,6 +37,11 @@ const (
 	// Pull is a jolt wider than a pull's width at half its peak: sustained g in a
 	// manoeuvre, not an impact.
 	Pull Class = "pull"
+	// Armed is the start of a blackbox log, the moment the craft armed.
+	Armed Class = "arm"
+	// Disarmed is the end of a blackbox log, the moment the craft disarmed. It sits
+	// beside the crash or landing that ends the same arm and does not replace it.
+	Disarmed Class = "disarm"
 	// Turtle is an arm that began with the craft on its back.
 	Turtle Class = "turtle"
 	// TurtleFlip is a jolt in a turtle arm, the craft flipping back over.
@@ -55,6 +60,10 @@ type mapping struct {
 	// why says what the pairing rests on, or for a class with no kind, why none
 	// fits and what would.
 	why string
+	// awaits marks a row whose kind the live definition may not name yet. While
+	// the definition lacks the kind the row is not proposable and says so; it does
+	// not stop the run. Only the rows Anam was asked to add carry it.
+	awaits bool
 }
 
 // table is the one place the detector's words meet Anam's. A row with no kind
@@ -63,15 +72,30 @@ type mapping struct {
 // (work/2026-12-12/build_facts.py, lines 85 to 116, read through the 39 live
 // facets at W 453). Nothing else in this package names a kind.
 var table = []mapping{
-	{Crash, "crash", "major", "the arm ended within seconds of a jolt with the craft not upright; Anam holds these as crash, major"},
-	{Landing, "landing", "info", "the arm ended within seconds of a jolt with the craft upright; Anam holds these as landing, info"},
-	{Knock, "crash", "minor", "12-12 precedent: a jolt after which flying went on went to Anam as crash, minor; no kind says an impact that was flown on from"},
-	{Takeoff, "crash", "minor", "12-12 precedent: a bump in the first seconds went to Anam as crash, minor; failed-takeoff means the craft did not leave"},
-	{Pull, "manoeuvre", "info", "sustained g over 150 ms is a hard manoeuvre, not an impact"},
-	{Turtle, "turtle", "info", "an arm that began on its back, which the pilot then flipped over"},
-	{TurtleFlip, "", "", "the jolt of the flip itself, already said by the arm's turtle event; a kind for it would double the turtle"},
-	{Blocked, "rearm-attempt", "info", "the radio logged a whole run with the arm refused"},
-	{ModeChange, "", "", "Anam has no kind for a change of flight mode; the mode is in the flight's own fact, a kind such as mode-change would put the change on the timeline"},
+	{Crash, "crash", "major", "the arm ended within seconds of a jolt with the craft not upright; Anam holds these as crash, major", false},
+	{Landing, "landing", "info", "the arm ended within seconds of a jolt with the craft upright; Anam holds these as landing, info", false},
+	{Knock, "crash", "minor", "12-12 precedent: a jolt after which flying went on went to Anam as crash, minor; no kind says an impact that was flown on from", false},
+	{Takeoff, "crash", "minor", "12-12 precedent: a bump in the first seconds went to Anam as crash, minor; failed-takeoff means the craft did not leave", false},
+	{Pull, "manoeuvre", "info", "sustained g over 150 ms is a hard manoeuvre, not an impact", false},
+	{Turtle, "turtle", "info", "an arm that began on its back, which the pilot then flipped over", false},
+	{TurtleFlip, "turtle-flip", "info", "the jolt of the flip itself in an arm that began on its back; Matt accepted it as an event of its own, sitting near the arm's turtle event, on 20 Dec", true},
+	{Armed, "arm", "info", "the first frame of a blackbox log, the moment the craft armed; Matt asked on 20 Dec for each arm to be an event of its own", true},
+	{Disarmed, "disarm", "info", "the last frame of a blackbox log, the moment the craft disarmed; it sits beside the crash or landing that ends the same arm and does not replace it", true},
+	{Blocked, "rearm-attempt", "info", "the radio logged a whole run with the arm refused", false},
+	{ModeChange, "", "", "Anam has no kind for a change of flight mode; the mode is in the flight's own fact, a kind such as mode-change would put the change on the timeline", false},
+}
+
+// SeparateKind says a kind is one the table gave to a class that waits for the
+// definition (arm, disarm, turtle-flip). Such an event sits beside another at the
+// same place, a disarm beside the landing that ends the same arm, so a caller that
+// pairs events by place must never pair one of these with an event of another kind.
+func SeparateKind(kind string) bool {
+	for _, m := range table {
+		if m.awaits && m.kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // Mapping is a row of the table as the report shows it.
@@ -81,8 +105,12 @@ type Mapping struct {
 	Severity string `json:"severity,omitempty"`
 	// Proposable is true for a class with a kind. Only those can become a facts
 	// line.
-	Proposable bool   `json:"proposable"`
-	Why        string `json:"why"`
+	Proposable bool `json:"proposable"`
+	// Awaits is the kind a class is waiting for the definition to name, for a row
+	// that may wait and whose kind the definition lacks. Kind and Severity are then
+	// empty, since no facts line may carry a kind Anam would refuse.
+	Awaits string `json:"awaits,omitempty"`
+	Why    string `json:"why"`
 }
 
 // Classes lists the classes of the table, in its order.
@@ -132,7 +160,10 @@ var ErrTable = errors.New("the class table does not match the definition")
 
 // Check reads the kind and severity enumerations out of the schema of a
 // definition of activity.flight-event and holds the table to them. It returns the
-// checked table, or ErrTable naming every class that is wrong.
+// checked table, or ErrTable naming every class that is wrong. A row that may wait
+// (the three Anam was asked to add) whose kind the definition lacks is not wrong:
+// it is reported as not proposable, with the kind it waits for, and the rest of the
+// table still holds. Its severity must still be one the definition names.
 func Check(version int, schema []byte) (Checked, error) {
 	var s struct {
 		Properties map[string]struct {
@@ -149,7 +180,12 @@ func Check(version int, schema []byte) (Checked, error) {
 	c := Checked{Definition: version, rows: map[Class]Mapping{}}
 	var bad []string
 	for _, m := range table {
+		waiting := m.awaits && m.kind != "" && !slices.Contains(kinds, m.kind)
 		switch {
+		case waiting && m.severity != "" && !slices.Contains(severities, m.severity):
+			bad = append(bad, fmt.Sprintf("%s: severity %q is not one of %s", m.class, m.severity, strings.Join(severities, ", ")))
+		case waiting:
+			// Not a mistake of the table: the definition has not caught up.
 		case (m.kind == "") != (m.severity == ""):
 			bad = append(bad, fmt.Sprintf("%s has a kind or a severity but not both", m.class))
 		case m.kind != "" && !slices.Contains(kinds, m.kind):
@@ -160,7 +196,12 @@ func Check(version int, schema []byte) (Checked, error) {
 		if _, dup := c.rows[m.class]; dup {
 			bad = append(bad, fmt.Sprintf("%s is in the table twice", m.class))
 		}
-		c.rows[m.class] = Mapping{Class: m.class, Kind: m.kind, Severity: m.severity, Proposable: m.kind != "", Why: m.why}
+		row := Mapping{Class: m.class, Kind: m.kind, Severity: m.severity, Proposable: m.kind != "", Why: m.why}
+		if waiting {
+			row = Mapping{Class: m.class, Awaits: m.kind,
+				Why: fmt.Sprintf("not proposable yet: the definition of %s (version %d) does not name the kind %q, and this class waits for it; %s", Type, version, m.kind, m.why)}
+		}
+		c.rows[m.class] = row
 		c.order = append(c.order, m.class)
 	}
 	if len(bad) > 0 {

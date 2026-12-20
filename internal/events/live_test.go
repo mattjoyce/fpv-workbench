@@ -107,7 +107,7 @@ func TestThe1212EventsAreTheOnesOnAnam(t *testing.T) {
 	// The card's counts: 8 crashes, 19 knocks (18, and a bump on takeoff), 2 pulls,
 	// 6 turtles, 2 blocked, and the 2 landings Anam holds as well.
 	got := r.Summary.Classes
-	for class, n := range map[Class]int{Crash: 8, Knock: 18, Takeoff: 1, Pull: 2, Turtle: 6, Blocked: 2, Landing: 2, ModeChange: 0, TurtleFlip: 6} {
+	for class, n := range map[Class]int{Armed: 20, Disarmed: 20, Crash: 8, Knock: 18, Takeoff: 1, Pull: 2, Turtle: 6, Blocked: 2, Landing: 2, ModeChange: 0, TurtleFlip: 6} {
 		if got[class] != n {
 			t.Errorf("%s: %d events, want %d", class, got[class], n)
 		}
@@ -118,7 +118,9 @@ func TestThe1212EventsAreTheOnesOnAnam(t *testing.T) {
 
 	var mine []Event
 	for _, e := range r.Events {
-		if e.Proposable {
+		// The arms and disarms are new since the 39 went to Anam, so they are left out
+		// of the comparison with them.
+		if e.Proposable && e.Class != Armed && e.Class != Disarmed {
 			mine = append(mine, e)
 		}
 	}

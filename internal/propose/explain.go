@@ -336,7 +336,7 @@ func (b *recBuild) explainEvent(f *recFact, rep *ExplainReport) {
 	}
 	switch {
 	case f.Match != nil:
-		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the one Anam already holds: the detected event is %.3f s from it, by %s (the tolerance is %.1f s). An id names no class and no clock, so a better alignment or a better classifier does not move it.", *f.Match.DistanceS, f.Match.Basis, MatchToleranceS))
+		rep.Why = append(rep.Why, fmt.Sprintf("Its id is the one Anam already holds: the detected event is %.3f s from it, by %s (the tolerance is %.1f s). An id names no clock (and no class, but for an arm, a disarm or a turtle flip, which sit beside other events at one place and carry their kind), so a better alignment or a better classifier does not move it.", *f.Match.DistanceS, f.Match.Basis, MatchToleranceS))
 		var live fields
 		_ = json.Unmarshal(f.Live.Payload, &live)
 		if refreshLateCrash(*e, live) {
@@ -345,7 +345,7 @@ func (b *recBuild) explainEvent(f *recFact, rep *ExplainReport) {
 			rep.Why = append(rep.Why, "The measured fields (time, log, offset, clip, values, flight) are the evidence's now. The judged fields (kind, severity, title, detail, note, evidence, inferred) are what Anam holds, so what a person wrote or confirmed stands.")
 		}
 	default:
-		rep.Why = append(rep.Why, "Its id is new: it names the log's twelve digits and the event's offset in the log's own clock, which nothing the workbench improves can change. It goes to Anam marked inferred, with a note that nobody has checked it on video (review Q4).")
+		rep.Why = append(rep.Why, "Its id is new: it names the log's twelve digits and the event's offset in the log's own clock (and, for an arm, a disarm or a turtle flip, its kind), which nothing the workbench improves can change. It goes to Anam marked inferred, with a note that nobody has checked it on video (review Q4).")
 	}
 	if f.Judgement != nil {
 		rep.Why = append(rep.Why, "The session file's judgement for this id is applied last.")
