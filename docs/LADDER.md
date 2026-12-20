@@ -45,6 +45,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 6.5a | `6.5a-cleaner-in` | The cleaner and grader under `internal/clean` and `internal/grade`, with `workbench clean` |
 | 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |
 | 7 | `7-audio-align-play-sim` | Zoom audio aligned and playing; motor sound sim |
+| 7.1 | `7.1-sound-align` | Each Zoom WAV placed on the radio clock by the motor tone predicted from eRPM, the recorder's own clock reported against it |
 | 8 | `8-battery-sag` | Sag and internal resistance per battery |
 
 Rungs 6 to 8 are one card each until reached, then split. Stage 1 (ingest) stays in fpv as a skill: fpv card `fpv-ingest-skill`.
