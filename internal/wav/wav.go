@@ -71,11 +71,19 @@ func (i Info) DurationS() float64 {
 // StartTime is the recorder's date and the time reference of the first sample, as
 // a wall clock read as UTC, as the workbench holds the radio's. It is what the
 // recorder's own clock said and is never taken for the radio's. It is false when
-// the file carries no date or time reference.
+// the file carries no date, or a zero time reference and no time text.
 func (i Info) StartTime() (time.Time, bool) {
 	d, err := time.Parse("2006-01-02", i.Date)
-	if err != nil || i.SampleRate <= 0 || (i.TimeReference == 0 && i.Time == "") {
+	if err != nil || i.SampleRate <= 0 {
 		return time.Time{}, false
+	}
+	if i.TimeReference == 0 {
+		// A recorder that left the reference at zero still says the time as text.
+		t, err := time.Parse("15:04:05", i.Time)
+		if err != nil {
+			return time.Time{}, false
+		}
+		return d.Add(time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute + time.Duration(t.Second())*time.Second).UTC(), true
 	}
 	ns := float64(i.TimeReference) / float64(i.SampleRate) * 1e9
 	return d.Add(time.Duration(ns)).UTC(), true

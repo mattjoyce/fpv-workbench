@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 	"github.com/mattjoyce/fpv-workbench/internal/testutil/audiotest"
@@ -19,14 +20,13 @@ import (
 // so that only one place on the radio's clock lays the recording over them.
 
 const (
-	synthBase    = int64(1_797_053_000_000) // a start on the radio clock, in ms
-	synthPoles   = 12
-	synthPairs   = synthPoles / 2
-	synthRecAt   = 25.0  // the recording begins this many seconds after the first log
-	synthRecDur  = 200.0 // and is this long
-	synthHeader  = 1.7   // the recorder's clock is this many seconds ahead
-	synthMotors  = 4
-	synthWeights = "1 2 3"
+	synthBase   = int64(1_797_053_000_000) // a start on the radio clock, in ms
+	synthPoles  = 12
+	synthPairs  = synthPoles / 2
+	synthRecAt  = 25.0  // the recording begins this many seconds after the first log
+	synthRecDur = 200.0 // and is this long
+	synthHeader = 1.7   // the recorder's clock reads this many seconds ahead of the radio's
+	synthMotors = 4
 )
 
 // synthFlight is one log of the synthetic craft: when it begins on the radio
@@ -81,8 +81,11 @@ func tone(fl []synthFlight, t float64) float64 {
 // white noise. It is made once, and is only read.
 var synthRecording = sync.OnceValue(func() spectrum.File {
 	fl := synthFlights()
-	spec := audiotest.Spec{Seconds: synthRecDur, Noise: 0.02, Seed: 11, Date: "2026-12-12",
-		TimeRef: uint64((5*3600 + 35*60) * audiotest.Rate), // 05:35:00 on the recorder's clock
+	// The recorder's clock at the first sample is the radio's, which is where the
+	// recording starts, and synthHeader seconds more.
+	header := time.UnixMilli(synthBase + int64((synthRecAt+synthHeader)*1000)).UTC()
+	spec := audiotest.Spec{Seconds: synthRecDur, Noise: 0.02, Seed: 11, Date: header.Format("2006-01-02"),
+		TimeRef: uint64(header.Hour()*3600+header.Minute()*60+header.Second())*audiotest.Rate + uint64(header.Nanosecond()/1e6)*audiotest.Rate/1000,
 		Signal: func(t float64) float64 {
 			return tone(fl, t+synthRecAt) + 0.02*math.Sin(2*math.Pi*1200*t)
 		}}

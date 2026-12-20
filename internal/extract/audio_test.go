@@ -251,3 +251,48 @@ func TestTheDecodeVersionKeepsMotorPolesAndAnAudioKeyNamesNoTool(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// flakyOnce fails one read part way, as a share does, and then reads on from the
+// same place, so the bytes that were hashed are all of the file's.
+type flakyOnce struct {
+	io.ReadCloser
+	after  int
+	read   int
+	failed bool
+}
+
+func (f *flakyOnce) Read(p []byte) (int, error) {
+	if !f.failed && f.read >= f.after {
+		f.failed = true
+		return 0, errors.New("the share dropped the read")
+	}
+	n, err := f.ReadCloser.Read(p[:min(len(p), 100_000)])
+	f.read += n
+	return n, err
+}
+
+// A read the share failed in the middle of the transform stays the share's, and
+// is retried, even though the digest of what was read afterwards is the right one.
+func TestAReadErrorMidTransformIsTransientEvenIfTheDigestLaterMatches(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fakedecoder.Options{})
+	rel, digest := addAudio(t, w, "261212_001.WAV", audioSpec(3), true)
+	e, _, _ := audioExtractor(t, w)
+	flaky := true
+	e.openSource = func(root, rel string) (io.ReadCloser, error) {
+		f, err := openEvidence(root, rel)
+		if err != nil || !flaky {
+			return f, err
+		}
+		return &flakyOnce{ReadCloser: f, after: 200_000}, nil
+	}
+	tgt := target{session.Evidence{Path: rel, SHA256: digest}, KindAudio}
+	res := e.one(t.Context(), tgt)[0]
+	if res.Status != StatusFailed || !res.RetryMayHelp || !strings.Contains(res.Reason, "dropped") {
+		t.Fatalf("%+v", res)
+	}
+	flaky = false
+	if res = e.one(t.Context(), tgt)[0]; res.Status != StatusOK || res.Cached {
+		t.Fatalf("the retry %+v", res)
+	}
+}

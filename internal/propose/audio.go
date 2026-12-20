@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mattjoyce/fpv-workbench/internal/align"
+	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
@@ -25,8 +26,9 @@ const ReasonAwaitingDefinition = "awaiting-definition"
 var soundKinds = []string{"field", "audio"}
 
 // soundKind is the kind the live media.recording admits for a sound file, or "".
-func (b *build) soundKind() string {
-	def := b.defs[TypeRecording]
+func (b *build) soundKind() string { return soundKindOf(b.defs[TypeRecording]) }
+
+func soundKindOf(def *definition) string {
 	if def == nil {
 		return ""
 	}
@@ -46,6 +48,9 @@ func (b *build) soundKind() string {
 // ReasonAwaitingDefinition, and no other line of the proposal is touched.
 func (b *build) soundRecordings() error {
 	kind := b.soundKind()
+	if kind == "" {
+		b.holdUnmeasured()
+	}
 	for _, res := range b.in.Align.Results {
 		if res.Job != align.AudioJob {
 			continue
@@ -85,6 +90,27 @@ func (b *build) soundRecordings() error {
 		}
 	}
 	return nil
+}
+
+// holdUnmeasured holds each recording of the folder that align was not asked
+// about, so that a session whose definition admits no sound is not made to read
+// its recordings to say so.
+func (b *build) holdUnmeasured() {
+	measured := map[string]bool{}
+	for _, res := range b.in.Align.Results {
+		measured[res.File] = res.Job == align.AudioJob
+	}
+	def := b.defs[TypeRecording]
+	for _, ev := range b.in.Folder.Evidence() {
+		if extract.JobFor(ev.Path) != extract.AudioJob || measured[ev.Path] {
+			continue
+		}
+		v, kinds := 0, "none"
+		if def != nil {
+			v, kinds = def.Version, strings.Join(def.Kinds, ", ")
+		}
+		b.hold("recording", ev.Path, ReasonAwaitingDefinition, fmt.Sprintf("the live media.recording (version %d) is one video file, and its kind is one of %s, so a sound recording is not admitted; it was not measured in this run, so no placement is known", v, kinds))
+	}
 }
 
 // holdSound reports a recording and its placements as held, since the live

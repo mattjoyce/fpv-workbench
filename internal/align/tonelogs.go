@@ -53,57 +53,45 @@ func fitOneLog(ctx context.Context, fs *fineScan, mt [][]float32, h spectrum.Hea
 		return lf, nil
 	}
 	// Its fine fit, within a second of the session's.
-	centre := int64(math.Round(sess.StartMs))
-	n := int(logHalfS / toneFineStepS)
-	shifts := make([]int64, 0, 2*n+1)
-	for i := -n; i <= n; i++ {
-		shifts = append(shifts, centre+int64(math.Round(float64(i)*toneFineStepS*1000)))
-	}
-	num, den, err := fs.scan(ctx, li, shifts)
+	fp, err := fs.fitAround(ctx, []int{li}, int64(math.Round(sess.StartMs)), logHalfS, zl)
 	if err != nil {
 		return lf, err
 	}
-	score := make([]float64, len(shifts))
-	for i := range score {
-		score[i] = math.NaN()
-		if den[i] > 0 {
-			score[i] = num[i] / den[i]
-		}
-	}
-	at, height, curv, found := peak(score, toneFineStepS, 0.03)
-	if !found {
+	if !fp.ok {
 		lf.Why = "the log leaves no shift to fit in"
 		return lf, nil
 	}
-	start := float64(shifts[0]) + at*1000
-	lines := den[max(0, min(len(den)-1, int(math.Round(at/toneFineStepS))))] / float64(fs.decim)
-	lf.Tried, lf.StartMs = true, start
-	lf.ScoreZ = (height - zl.med) * math.Sqrt(lines/zl.cntRef) / zl.sd
-	if fm := height - zl.med; curv > 0 && fm > 0 {
-		lf.SigmaMs = zl.sd * math.Sqrt(zl.cntRef/lines) / math.Sqrt(curv*fm) * 1000
+	lf.Tried, lf.StartMs, lf.ScoreZ, lf.SigmaMs = true, fp.start, fp.z, fp.sigmaMs
+	lf.Peak = math.Abs(fp.index-fp.half) < fp.half-1
+	// The margin is over the best other place in its local curve, more than two
+	// seconds from the fit, fitted as finely as the fit is.
+	lf.MarginZ = math.Inf(1)
+	if runK := bestOther(zl.z, int(math.Round((fp.start-float64(s0))/(step*1000))), int(separationS/step+0.5)); runK >= 0 {
+		other, err := fs.fitAround(ctx, []int{li}, int64(math.Round(shiftMs(s0, step, runK))), fineHalfS, zl)
+		if err != nil {
+			return lf, err
+		}
+		if other.ok {
+			lf.MarginZ, lf.RunnerUpMs = fp.z-other.z, other.start
+		}
 	}
-	lf.MarginZ, lf.RunnerUpMs = logMargin(zl, lf.ScoreZ, int(math.Round((start-float64(s0))/(step*1000))), int(separationS/step+0.5), s0, step)
 	// Where in the recording the log is heard, and for how long.
-	dl := (start - float64(l.startMs)) / 1000
+	dl := (fp.start - float64(l.startMs)) / 1000
 	lo, hi := max(0, -dl), min(h.DurationS(), l.durS-dl)
 	lf.MidS, lf.OverlapS = (lo+hi)/2, max(0, hi-lo)
-	lf.Peak = math.Abs(at/toneFineStepS-float64(n)) < float64(n-1)
 	return lf, nil
 }
 
-// logMargin is how far a log's fit stands over the best other place in its
-// local curve, more than sep shifts from the fit at kp, and where that place is.
-func logMargin(zl standard, score float64, kp, sep int, s0 int64, step float64) (margin, runnerUpMs float64) {
-	runZ, runK := math.Inf(-1), -1
-	for i, z := range zl.z {
-		if !math.IsNaN(z) && abs(int64(i-kp)) > int64(sep) && z > runZ {
-			runZ, runK = z, i
+// bestOther is the shift of the greatest standard score more than sep shifts from
+// kp, or -1 when there is none.
+func bestOther(z []float64, kp, sep int) int {
+	best, bk := math.Inf(-1), -1
+	for i, v := range z {
+		if !math.IsNaN(v) && abs(int64(i-kp)) > int64(sep) && v > best {
+			best, bk = v, i
 		}
 	}
-	if runK < 0 {
-		return math.Inf(1), 0
-	}
-	return score - runZ, shiftMs(s0, step, runK)
+	return bk
 }
 
 // detail is what the fit looks like at one shift over some logs.

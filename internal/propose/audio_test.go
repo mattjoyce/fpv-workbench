@@ -153,3 +153,31 @@ func writeFile(path, data string) error {
 	}
 	return os.WriteFile(path, []byte(data), 0o644)
 }
+
+// A recording that align was not asked about (the live definition admits no sound,
+// so nothing was fitted or hashed) is held from what the folder lists.
+func TestARecordingNotMeasuredIsHeldFromTheFolderAlone(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).withWAV()
+	r.report.Results = r.report.Results[:len(r.report.Results)-1] // align did not measure it
+	p := r.mustPropose()
+	h := heldFor(p, ReasonAwaitingDefinition)
+	if len(h) != 1 || h[0].What != wavPath || !strings.Contains(h[0].Detail, "not measured in this run") {
+		t.Fatalf("%+v", p.Report.Held)
+	}
+	if string(p.Bytes) != string(newRig(t).mustPropose().Bytes) {
+		t.Fatal("the proposal changed")
+	}
+}
+
+func TestOnlyADefinitionWithASoundKindAsksAlignForRecordings(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		r    *rig
+		want bool
+	}{"today's": {newRig(t), false}, "one with field": {newRig(t).admitsSound(), true}} {
+		if got := admitsSound(t.Context(), c.r.record); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

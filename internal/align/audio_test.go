@@ -2,6 +2,7 @@ package align
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"reflect"
 	"strings"
@@ -97,10 +98,10 @@ func TestNegativeControlAnotherSessionsLogsDoNotPlaceTheRecording(t *testing.T) 
 		t.Fatalf("no fit was made: %s", r.Detail)
 	}
 	t.Logf("best wrong fit: score %.2f (bar %.1f), margin %.2f (bar %.1f), weights %v", r.Session.ScoreZ, minSessionZ, r.Session.MarginZ, minSessionMargin, r.Weights)
-	if r.Reason == "" && r.Session.ScoreZ >= minSessionZ-scoreRoom {
+	if r.Session.ScoreZ >= minSessionZ-scoreRoom {
 		t.Errorf("the wrong logs score %.2f, within %.1f of the bar %.1f", r.Session.ScoreZ, scoreRoom, minSessionZ)
 	}
-	if r.Reason == "" && r.Session.MarginZ >= minSessionMargin-marginRoom && r.Session.ScoreZ >= minSessionZ-scoreRoom {
+	if r.Session.MarginZ >= minSessionMargin-marginRoom {
 		t.Errorf("the wrong logs' margin is %.2f, within %.1f of the bar %.1f", r.Session.MarginZ, marginRoom, minSessionMargin)
 	}
 }
@@ -161,9 +162,10 @@ func TestPlacementsCarryTheChainAndTheRecordersClock(t *testing.T) {
 		if p.UncertaintyMs < 13 || p.RateBasis != BasisAssumed || p.RatePPM != nil || p.RunnerUpOffsetMs == nil {
 			t.Errorf("%+v", p)
 		}
-		// The header says 05:35:00 and the radio clock has the recording 1.7 s earlier.
-		if p.HeaderOffsetMs == nil || math.Abs(float64(*p.HeaderOffsetMs)) > 1e9 {
-			t.Errorf("header offset %v", p.HeaderOffsetMs)
+		// The header reads synthHeader seconds after the placed start: the recorder's
+		// clock is ahead of the radio's, and the offset is positive.
+		if p.HeaderOffsetMs == nil || math.Abs(float64(*p.HeaderOffsetMs)-synthHeader*1000) > 40 {
+			t.Errorf("header offset %v ms, want %.0f", ptrOr(p.HeaderOffsetMs), synthHeader*1000)
 		}
 		if len(p.Notes) == 0 || !strings.Contains(p.Notes[0], "travel time") {
 			t.Errorf("notes %v", p.Notes)
@@ -181,6 +183,13 @@ func TestPlacementsCarryTheChainAndTheRecordersClock(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func ptrOr(p *int64) any {
+	if p == nil {
+		return "none"
+	}
+	return *p
+}
 
 func TestNothingInTheFitAssumesPolesOrBlades(t *testing.T) {
 	t.Parallel()
@@ -331,5 +340,115 @@ func TestPoolTakesTheGreatestLevelWithinTheTolerance(t *testing.T) {
 		if x[b] != want {
 			t.Fatalf("bin %d is %v, want %v", b, x[b], want)
 		}
+	}
+}
+
+// One log that puts the recording elsewhere is left out and says so, and the
+// others keep their uncertainties and their agreement.
+func TestOneOutlierLogIsCaughtAndDoesNotWidenTheOthers(t *testing.T) {
+	t.Parallel()
+	fl := synthFlights()
+	boxes := synthBoxes(fl, synthPoles)
+	var logs []clipBox
+	for i, b := range boxes {
+		start := fl[i].startMs
+		if i == 2 {
+			start += 700 // this log's own placement on the radio clock is wrong
+		}
+		u := int64(10)
+		logs = append(logs, clipBox{box: b, pl: Placement{StartMs: start, UncertaintyMs: &u, Method: MethodThrottle, RadioFile: "r.csv"}})
+	}
+	res := Result{Job: AudioJob, File: "w.WAV", SHA256: strings.Repeat("a", 64)}
+	(input{}).placeAudioResult(context.Background(), &res, loaded{spec: ptr(synthRecording())}, logs)
+	a := res.Audio
+	if a.Outcome != "placed" || len(res.AudioPlacements) != 2 {
+		t.Fatalf("%s %s %d placements: %+v", a.Outcome, a.Detail, len(res.AudioPlacements), a.Logs)
+	}
+	if a.Logs[2].Placed || !strings.Contains(a.Logs[2].Why, "left out") || !a.Logs[0].Placed || !a.Logs[1].Placed {
+		t.Fatalf("%+v", a.Logs)
+	}
+	// The two that agree are as certain as they were without the outlier: the spread is theirs.
+	for _, p := range res.AudioPlacements {
+		if p.UncertaintyMs > 150 {
+			t.Errorf("the outlier widened an uncertainty to %d ms", p.UncertaintyMs)
+		}
+	}
+}
+
+func TestLogsThatDisagreeBeyondTheirOwnUncertaintiesAreLow(t *testing.T) {
+	t.Parallel()
+	pls := []AudioPlacement{{StartMs: 1000}, {StartMs: 1500}}
+	if conf, note := audioConfidence(pls, []int64{40, 40}, 20, false); conf != Low || note == "" {
+		t.Fatalf("%s %q", conf, note)
+	}
+	pls[1].StartMs = 1060
+	if conf, _ := audioConfidence(pls, []int64{40, 40}, 20, false); conf != High {
+		t.Fatalf("%s", conf)
+	}
+	if conf, _ := audioConfidence(pls, []int64{40, 40}, 2, false); conf != Medium {
+		t.Fatalf("%s", conf)
+	}
+	if conf, _ := audioConfidence(pls, []int64{40, 40}, 20, true); conf != Low {
+		t.Fatalf("%s", conf)
+	}
+	// Three logs, one far out: the median catches it.
+	sum := &AudioSummary{Logs: []AudioLog{{File: "a", Log: 1, Placed: true}, {File: "b", Log: 1, Placed: true}, {File: "c", Log: 1, Placed: true}}}
+	tl := []*toneLog{{key: boxKey{"a", 1}}, {key: boxKey{"b", 1}}, {key: boxKey{"c", 1}}}
+	placed := []logFit{{li: 0, StartMs: 5000, SigmaMs: 5}, {li: 1, StartMs: 5010, SigmaMs: 5}, {li: 2, StartMs: 5900, SigmaMs: 5}}
+	kept, noMajority := rejectOutliers(sum, placed, tl, 13)
+	if len(kept) != 2 || noMajority || sum.Logs[2].Placed {
+		t.Fatalf("%+v %v %+v", kept, noMajority, sum.Logs)
+	}
+	// With the logs split there is no majority, and nothing is dropped.
+	placed[1].StartMs = 6800
+	if kept, noMajority = rejectOutliers(sum, placed, tl, 13); !noMajority || len(kept) != 3 {
+		t.Fatalf("%+v %v", kept, noMajority)
+	}
+}
+
+// A multiple whose lines all fall above the band has no score, and no NaN
+// reaches the report, which a NaN would make unwritable.
+func TestAMultipleWithNoLinesInTheBandLeavesTheReportWritable(t *testing.T) {
+	t.Parallel()
+	fl := synthFlights()
+	boxes := synthBoxes(fl, synthPoles)
+	var logs []clipBox
+	for i, b := range boxes {
+		for m := 1; m <= synthMotors; m++ {
+			for k := range b.log.Columns[m].Data {
+				b.log.Columns[m].Data[k] *= 6 // 1,350 Hz: only the first multiple is under 4 kHz
+			}
+		}
+		u := int64(10)
+		logs = append(logs, clipBox{box: b, pl: Placement{StartMs: fl[i].startMs, UncertaintyMs: &u, Method: MethodThrottle, RadioFile: "r.csv"}})
+	}
+	res := Result{Job: AudioJob, File: "w.WAV", SHA256: strings.Repeat("a", 64)}
+	(input{}).placeAudioResult(context.Background(), &res, loaded{spec: ptr(synthRecording())}, logs)
+	if res.Status != StatusOK || res.Audio == nil {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := json.Marshal(res); err != nil {
+		t.Fatalf("the result cannot be written: %v", err)
+	}
+	for _, h := range res.Audio.Harmonics {
+		if math.IsNaN(h.ScoreZ) || math.IsNaN(h.LevelDB) {
+			t.Fatalf("%+v", h)
+		}
+	}
+}
+
+func TestACancelledFitIsInterruptedAndNotFailed(t *testing.T) {
+	t.Parallel()
+	fl := synthFlights()
+	var logs []clipBox
+	for i, b := range synthBoxes(fl, synthPoles) {
+		logs = append(logs, clipBox{box: b, pl: Placement{StartMs: fl[i].startMs, Method: MethodThrottle}})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := Result{Job: AudioJob, File: "w.WAV"}
+	(input{}).placeAudioResult(ctx, &res, loaded{spec: ptr(synthRecording())}, logs)
+	if res.Status != StatusSkipped || !res.RetryMayHelp || res.Audio != nil {
+		t.Fatalf("%+v", res)
 	}
 }

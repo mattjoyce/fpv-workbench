@@ -135,7 +135,8 @@ func (e *extractor) spectrum(ctx context.Context, ev session.Evidence, digest st
 	defer func() { _ = in.Close() }()
 	h := sha256.New()
 	var read int64
-	src := io.TeeReader(&countRead{r: in, n: &read}, h)
+	cr := &countRead{r: in, n: &read}
+	src := io.TeeReader(cr, h)
 	// The length clamps a data size that runs past the end of the file. A size
 	// the inventory did not record is not known, and nothing is clamped to it.
 	size := ev.Size
@@ -151,6 +152,11 @@ func (e *extractor) spectrum(ctx context.Context, ev session.Evidence, digest st
 	if _, err := io.Copy(io.Discard, src); err != nil {
 		return jobs.Transient(fmt.Errorf("reading %s after %d bytes: %w", ev.Path, read, err))
 	}
+	if cr.err != nil {
+		// A read the share failed is the share's, whatever the rest of the file
+		// gave: the failure is not the file's and a retry may well do.
+		return jobs.Transient(fmt.Errorf("reading %s after %d bytes: %w", ev.Path, read, cr.err))
+	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != digest {
 		return jobs.Refuse(digestMismatch(ev.Path, got, digest))
 	}
@@ -161,13 +167,17 @@ func (e *extractor) spectrum(ctx context.Context, ev session.Evidence, digest st
 }
 
 type countRead struct {
-	r io.Reader
-	n *int64
+	r   io.Reader
+	n   *int64
+	err error // the first read error that was not the end of the file
 }
 
 func (c *countRead) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	*c.n += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) && c.err == nil {
+		c.err = err
+	}
 	return n, err
 }
 

@@ -148,7 +148,6 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 	}
 	sess.Tried = countTrue(ok)
 	res.Session = sess
-	sess.margin(zw, s0, res.StepS, sep)
 	sess.MedianDB = zw.med
 	for _, l := range logs {
 		d := (sess.StartMs - float64(l.startMs)) / 1000
@@ -192,7 +191,7 @@ func (res *toneResult) weigh(cv *lagCurves, ok []bool) (active [nHarmonics]bool,
 	kStar := best1[0]
 	var wsum float64
 	for hh := 0; hh < nHarmonics; hh++ {
-		hf := harmonicFit{Multiple: hh + 1, ScoreZ: zh[hh].z[kStar], LevelDB: zh[hh].score[kStar] - zh[hh].med}
+		hf := harmonicFit{Multiple: hh + 1, ScoreZ: num0(zh[hh].z[kStar]), LevelDB: num0(zh[hh].score[kStar] - zh[hh].med)}
 		if hf.ScoreZ >= weightedZ && hf.LevelDB > 0 {
 			res.Weights[hh] = hf.LevelDB
 			wsum += hf.LevelDB
@@ -214,25 +213,6 @@ func (res *toneResult) weigh(cv *lagCurves, ok []bool) (active [nHarmonics]bool,
 		}
 	}
 	return active, true
-}
-
-// margin sets the runner-up and the margin from the coarse curve beyond the
-// fitted peak.
-func (sess *sessionFit) margin(zw standard, s0 int64, step float64, sep int) {
-	kBest := int(math.Round((sess.StartMs - float64(s0)) / (step * 1000)))
-	kBest = max(0, min(len(zw.z)-1, kBest))
-	runK, runZ := -1, math.Inf(-1)
-	for i, z := range zw.z {
-		if !math.IsNaN(z) && abs(int64(i-kBest)) > int64(sep) && z > runZ {
-			runK, runZ = i, z
-		}
-	}
-	if runK < 0 {
-		sess.MarginZ = math.Inf(1)
-		return
-	}
-	sess.RunnerUpMs = shiftMs(s0, step, runK)
-	sess.MarginZ = sess.ScoreZ - runZ
 }
 
 // describe measures the fit over every log together and over each fitted log on
@@ -273,9 +253,18 @@ func allMultiples() (all [nHarmonics]bool) {
 func zhAt(zh []standard, k int) []float64 {
 	out := make([]float64, len(zh))
 	for i := range zh {
-		out[i] = zh[i].z[k]
+		out[i] = num0(zh[i].z[k])
 	}
 	return out
+}
+
+// num0 is a number a report can hold: zero for one that is not, as a multiple
+// with no line in the band has no score.
+func num0(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
 }
 
 func toFloat(c []int32) []float64 {
@@ -434,64 +423,94 @@ func peak(score []float64, stepS, halfS float64) (at, height, curvature float64,
 // the one whose fine fit stands highest.
 func (fs *fineScan) session(ctx context.Context, s0Ms int64, step float64, pk []int, zw standard) (*sessionFit, error) {
 	sess := &sessionFit{}
-	bestZ := math.Inf(-1)
-	var bestStart, bestSigma, bestHeight float64
-	var bestPk int
-	for _, k := range pk {
-		centre := int64(math.Round(shiftMs(s0Ms, step, k)))
-		n := int(fineHalfS / toneFineStepS)
-		shifts := make([]int64, 0, 2*n+1)
-		for i := -n; i <= n; i++ {
-			shifts = append(shifts, centre+int64(math.Round(float64(i)*toneFineStepS*1000)))
-		}
-		num, den := make([]float64, len(shifts)), make([]float64, len(shifts))
-		for li := range fs.logs {
-			nl, dl, err := fs.scan(ctx, li, shifts)
-			if err != nil {
-				return nil, err
-			}
-			for i := range num {
-				num[i] += nl[i]
-				den[i] += dl[i]
-			}
-		}
-		score := make([]float64, len(shifts))
-		for i := range score {
-			score[i] = math.NaN()
-			if den[i] > 0 {
-				score[i] = num[i] / den[i]
-			}
-		}
-		at, height, curv, ok := peak(score, toneFineStepS, 0.03)
-		cand := candidate{CoarseZ: zw.z[k]}
-		if !ok {
-			sess.Candidates = append(sess.Candidates, cand)
-			continue
-		}
-		start := float64(shifts[0]) + at*1000
-		// The fine fit's count is of lines at the full frame rate, so it is
-		// scaled to the coarse curve's before it is read against it.
-		bi := int(math.Round(at / toneFineStepS))
-		bi = max(0, min(len(den)-1, bi))
-		z := (height - zw.med) * math.Sqrt(den[bi]/float64(fs.decim)/zw.cntRef) / zw.sd
-		cand.StartMs, cand.FineZ = start, z
-		sess.Candidates = append(sess.Candidates, cand)
-		if z > bestZ {
-			bestZ, bestStart, bestHeight, bestPk = z, start, height, k
-			fm := height - zw.med
-			sigmaF := zw.sd * math.Sqrt(zw.cntRef/(den[bi]/float64(fs.decim)))
-			bestSigma = 0
-			if curv > 0 && fm > 0 {
-				bestSigma = sigmaF / math.Sqrt(curv*fm) * 1000
-			}
-		}
+	all := make([]int, len(fs.logs))
+	for i := range all {
+		all[i] = i
 	}
-	if math.IsInf(bestZ, -1) {
+	var fits []finePeak
+	best := -1
+	for _, k := range pk {
+		fp, err := fs.fitAround(ctx, all, int64(math.Round(shiftMs(s0Ms, step, k))), fineHalfS, zw)
+		if err != nil {
+			return nil, err
+		}
+		fits = append(fits, fp)
+		cand := candidate{CoarseZ: zw.z[k]}
+		if fp.ok {
+			cand.StartMs, cand.FineZ = fp.start, fp.z
+			if best < 0 || fp.z > fits[best].z {
+				best = len(fits) - 1
+			}
+		}
+		sess.Candidates = append(sess.Candidates, cand)
+	}
+	if best < 0 {
 		return nil, errNoShift
 	}
-	sess.StartMs, sess.ScoreZ, sess.SigmaMs, sess.ScoreDB = bestStart, bestZ, bestSigma, bestHeight
-	_ = bestPk
+	w := fits[best]
+	sess.StartMs, sess.ScoreZ, sess.SigmaMs, sess.ScoreDB = w.start, w.z, w.sigmaMs, w.height
+	// The margin is over the best other of the peaks, each fitted as finely as
+	// this one and more than two seconds from it, so the two are read alike.
+	sess.MarginZ = math.Inf(1)
+	for i, fp := range fits {
+		if i != best && fp.ok && (math.IsInf(sess.MarginZ, 1) || w.z-fp.z < sess.MarginZ) {
+			sess.MarginZ, sess.RunnerUpMs = w.z-fp.z, fp.start
+		}
+	}
 	return sess, nil
+}
+
+// finePeak is a fine fit's best shift, read against a coarse curve.
+type finePeak struct {
+	ok bool
+	// start is the shift in milliseconds on the radio clock, z its standard score
+	// over the curve it is read against, height its mean level and sigmaMs the
+	// position error from the sharpness of the peak. index is where the peak is in
+	// the window, in steps from its first shift, and half the window's size in steps.
+	start, z, height, sigmaMs float64
+	index, half               float64
+}
+
+// fitAround fits the logs lis together, finely, in a window of half seconds
+// either side of centre, and reads the peak against the coarse curve ref. The
+// fine fit's count is of lines at the full frame rate, so it is scaled to the
+// coarse curve's before it is read against it.
+func (fs *fineScan) fitAround(ctx context.Context, lis []int, centre int64, half float64, ref standard) (finePeak, error) {
+	n := int(half/toneFineStepS + 1e-9)
+	shifts := make([]int64, 0, 2*n+1)
+	for i := -n; i <= n; i++ {
+		shifts = append(shifts, centre+int64(math.Round(float64(i)*toneFineStepS*1000)))
+	}
+	num, den := make([]float64, len(shifts)), make([]float64, len(shifts))
+	for _, li := range lis {
+		nl, dl, err := fs.scan(ctx, li, shifts)
+		if err != nil {
+			return finePeak{}, err
+		}
+		for i := range num {
+			num[i] += nl[i]
+			den[i] += dl[i]
+		}
+	}
+	score := make([]float64, len(shifts))
+	for i := range score {
+		score[i] = math.NaN()
+		if den[i] > 0 {
+			score[i] = num[i] / den[i]
+		}
+	}
+	at, height, curv, ok := peak(score, toneFineStepS, 0.03)
+	bi := max(0, min(len(den)-1, int(math.Round(at/toneFineStepS))))
+	if !ok || den[bi] <= 0 {
+		return finePeak{}, nil
+	}
+	lines := den[bi] / float64(fs.decim)
+	fp := finePeak{ok: true, start: float64(shifts[0]) + at*1000, height: height, index: at / toneFineStepS, half: float64(n)}
+	fp.z = (height - ref.med) * math.Sqrt(lines/ref.cntRef) / ref.sd
+	if fm := height - ref.med; curv > 0 && fm > 0 {
+		fp.sigmaMs = ref.sd * math.Sqrt(ref.cntRef/lines) / math.Sqrt(curv*fm) * 1000
+	}
+	return fp, nil
 }
 
 // solve3 solves a 3 by 3 system by elimination with partial pivoting.

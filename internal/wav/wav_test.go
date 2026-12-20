@@ -163,3 +163,14 @@ func TestStartTimeNeedsADate(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAZeroTimeReferenceReadsTheTimeText(t *testing.T) {
+	t.Parallel()
+	got, ok := Info{SampleRate: 48000, Date: "2026-12-12", Time: "05:35:07"}.StartTime()
+	if !ok || got.Format("2006-01-02T15:04:05") != "2026-12-12T05:35:07" {
+		t.Fatalf("%v %v", got, ok)
+	}
+	if _, ok := (Info{SampleRate: 48000, Date: "2026-12-12"}).StartTime(); ok {
+		t.Fatal("a recording with no time reference and no time is not at midnight")
+	}
+}

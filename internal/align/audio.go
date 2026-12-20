@@ -341,8 +341,13 @@ func (in input) placeAudioResult(ctx context.Context, res *Result, f loaded, log
 	}
 	r, err := fitTone(ctx, prepare(spec), tl)
 	if err != nil {
-		res.Status, res.Reason, res.RetryMayHelp = StatusSkipped, "interrupted: "+err.Error(), true
 		res.Audio = nil
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			res.Status, res.Reason, res.RetryMayHelp = StatusSkipped, "interrupted: "+err.Error(), true
+			return
+		}
+		// The fit failed on what it was given, which a retry does not change.
+		res.Status, res.Reason = StatusFailed, "the fit of the recording failed: "+err.Error()
 		return
 	}
 	in.audioOutcome(res, &sum, spec, r, cb, tl, hasHeader)
@@ -372,18 +377,25 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 		sum.Detail = "the fit of all the logs clears its bars, but no log's own fit does, so no placement stands on a single log's evidence"
 		return
 	}
+	// A log that puts the recording where the others do not is left out and says
+	// so, and does not widen the others' uncertainty. With no majority nothing
+	// is trusted.
+	halfHop := spectrum.Hop / float64(spec.SampleRate) * 1000 / 2
+	kept, noMajority := rejectOutliers(sum, placed, tl, halfHop)
 	// Drift, and the placements.
-	rate, ppm := recorderRate(placed)
-	lo, hi := placed[0].StartMs, placed[0].StartMs
-	for _, lf := range placed {
+	rate, ppm := recorderRate(kept)
+	lo, hi := kept[0].StartMs, kept[0].StartMs
+	for _, lf := range kept {
 		lo, hi = min(lo, lf.StartMs), max(hi, lf.StartMs)
 	}
 	spread := hi - lo
 	var pls []AudioPlacement
-	for _, lf := range placed {
+	var own []int64
+	for _, lf := range kept {
 		pls = append(pls, in.audioPlacement(res, spec, cb[lf.li], lf, s, spread, rate, ppm, hasHeader))
+		own = append(own, ownUncertaintyMs(lf, clockAllowance(ppm), halfHop))
 	}
-	conf, note := audioConfidence(pls, s.MarginZ)
+	conf, note := audioConfidence(pls, own, s.MarginZ, noMajority)
 	for i := range pls {
 		pls[i].Confidence = conf
 		if note != "" {
@@ -465,21 +477,71 @@ func judgeLogFits(sum *AudioSummary, fits []logFit, tl []*toneLog) []logFit {
 	return placed
 }
 
-// audioConfidence says whether the logs agree, within what each says it can
-// tell, and how sure the placement is. A note says why it is low.
-func audioConfidence(pls []AudioPlacement, sessionMargin float64) (conf, note string) {
-	agree := true
+// ownUncertaintyMs is how far a log's fit can say the recording starts: three
+// standard deviations of the fit or half a hop, and the recorder's clock over
+// the distance to the middle of the block fitted. It leaves out the spread of
+// the logs, which is how far they disagree and so cannot be what they are
+// tested against.
+func ownUncertaintyMs(lf logFit, allowance, halfHopMs float64) int64 {
+	return int64(math.Ceil(math.Max(3*lf.SigmaMs, halfHopMs))) + int64(math.Ceil(allowance*lf.MidS))
+}
+
+// clockAllowance is the milliseconds a second the recorder's clock may be out.
+func clockAllowance(ppm *float64) float64 {
+	if ppm != nil {
+		return 0.02
+	}
+	return 0.05
+}
+
+// rejectOutliers drops each placed log whose start is further from the median
+// of the starts than its own uncertainty and the median uncertainty together,
+// marks it in the summary, and says whether the logs that remain are not the
+// majority.
+func rejectOutliers(sum *AudioSummary, placed []logFit, tl []*toneLog, halfHop float64) (kept []logFit, noMajority bool) {
+	if len(placed) < 3 {
+		return placed, false
+	}
+	starts := make([]float64, len(placed))
+	owns := make([]float64, len(placed))
+	for i, lf := range placed {
+		starts[i], owns[i] = lf.StartMs, float64(ownUncertaintyMs(lf, clockAllowance(nil), halfHop))
+	}
+	med, _ := robust(starts)
+	medOwn, _ := robust(owns)
+	idx := map[boxKey]int{}
+	for i, l := range sum.Logs {
+		idx[boxKey{l.File, l.Log}] = i
+	}
+	for i, lf := range placed {
+		if math.Abs(lf.StartMs-med) <= owns[i]+medOwn {
+			kept = append(kept, lf)
+			continue
+		}
+		al := &sum.Logs[idx[tl[lf.li].key]]
+		al.Placed = false
+		al.Why = fmt.Sprintf("the log puts the recording %.0f ms from where most logs do (the median), more than its own uncertainty of %.0f ms and theirs of %.0f ms allow, so it is left out", lf.StartMs-med, owns[i], medOwn)
+	}
+	if len(kept)*2 <= len(placed) {
+		return placed, true
+	}
+	return kept, false
+}
+
+// audioConfidence says how sure the placement is. The logs must agree within
+// what each says it can tell, its own uncertainty, which leaves out their spread.
+func audioConfidence(pls []AudioPlacement, own []int64, sessionMargin float64, noMajority bool) (conf, note string) {
+	if noMajority {
+		return Low, "no majority of the logs agree where the recording starts"
+	}
 	for i := range pls {
 		for j := i + 1; j < len(pls); j++ {
-			if math.Abs(float64(pls[i].StartMs-pls[j].StartMs)) > float64(pls[i].UncertaintyMs+pls[j].UncertaintyMs) {
-				agree = false
+			if math.Abs(float64(pls[i].StartMs-pls[j].StartMs)) > float64(own[i]+own[j]) {
+				return Low, "the logs' fits disagree by more than their uncertainties allow"
 			}
 		}
 	}
-	switch {
-	case len(pls) >= 2 && !agree:
-		return Low, "the logs' fits disagree by more than their uncertainties allow"
-	case len(pls) >= 2 && sessionMargin >= highSessionMargin:
+	if len(pls) >= 2 && sessionMargin >= highSessionMargin {
 		return High, ""
 	}
 	return Medium, ""
@@ -548,16 +610,18 @@ func recorderRate(fits []logFit) (rate float64, ppm *float64) {
 
 // audioPlacement builds the placement of the recording on one log.
 func (in input) audioPlacement(res *Result, spec spectrum.File, c clipBox, lf logFit, s *sessionFit, spread, rate float64, ppm *float64, hasHeader bool) AudioPlacement {
-	allowance := 0.05
+	allowance := clockAllowance(ppm)
 	basis := BasisAssumed
 	start := lf.StartMs
 	if ppm != nil {
-		allowance, basis = 0.02, BasisFit
+		basis = BasisFit
 		// The line's value at the recording's start is what every log gives.
 		start = lf.StartMs - (rate-1)*1000*lf.MidS
 	}
 	startMs := int64(math.Round(start))
-	u := int64(math.Ceil(math.Max(3*lf.SigmaMs, math.Max(spread, spectrum.Hop/float64(spec.SampleRate)*1000/2)))) + int64(math.Ceil(allowance*lf.MidS))
+	// Its own uncertainty, widened by how far the logs spread.
+	halfHop := spectrum.Hop / float64(spec.SampleRate) * 1000 / 2
+	u := int64(math.Ceil(math.Max(3*lf.SigmaMs, math.Max(spread, halfHop)))) + int64(math.Ceil(allowance*lf.MidS))
 	p := AudioPlacement{
 		Schema: PlacementSchema, Kind: "audio", File: res.File, SHA256: res.SHA256,
 		ReferenceFile: c.box.file, ReferenceSHA256: c.box.sha, ReferenceLog: c.box.index, RadioFile: c.pl.RadioFile,

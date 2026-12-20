@@ -96,7 +96,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 		defer func() { _ = t.Close() }()
 		tr = t
 	}
-	rep := align.RunReader(ctx, cfg, r.Session, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline})
+	rep := align.RunReader(ctx, cfg, r.Session, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline, WithoutAudio: true})
 	if code, err := alignStop(rep); err != nil {
 		r.stop(code, err)
 		return r
