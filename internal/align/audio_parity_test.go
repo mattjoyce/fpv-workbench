@@ -17,7 +17,9 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
-// The live tests of rung 7.1 read the machine's own cache and write nothing. They
+// The live tests of rung 7.1 run one after another, not side by side: a recording
+// read whole off the share starves the probes of the data root the others make,
+// which then say it is not answering. They read the machine's own cache and write nothing. They
 // need the data root, a decoder and the recordings extracted on this machine
 // (`workbench extract <session> --no-video`, about three minutes a recording over
 // the share and not repeated), and skip without them.
@@ -90,7 +92,6 @@ func ptrVal(p *int64) any {
 // logs agree within their uncertainties, and the recorder's clock reads about 1.7
 // s ahead of the radio's, as the probe on two windows of it found (card 7.1).
 func TestAudioParityOn1212(t *testing.T) {
-	t.Parallel()
 	cfg := machineConfig(t, paritySession)
 	res, _ := audioOf(t, cfg, paritySession, "261212_001.WAV")
 	logFitsLog(t, res)
@@ -153,7 +154,6 @@ func TestAudioParityOn1212(t *testing.T) {
 // the radio clock (fpv's lab notes, from two take-off bursts 674.8 s apart,
 // good to about 2 s).
 func TestAudioHoldOutOn1206(t *testing.T) {
-	t.Parallel()
 	const name = "2026-12-06-bark-huts-reserve"
 	cfg := machineConfig(t, name)
 	res, _ := audioOf(t, cfg, name, "261206_001.WAV")
@@ -183,7 +183,6 @@ func TestAudioHoldOutOn1206(t *testing.T) {
 // TestAudioOn1217: where loudness matching failed, the recording is placed or
 // reported unplaced with its reason and its scores, and never guessed.
 func TestAudioOn1217(t *testing.T) {
-	t.Parallel()
 	const name = "2026-12-17-peace-park"
 	cfg := machineConfig(t, name)
 	res, _ := audioOf(t, cfg, name, "261217_001.WAV")
@@ -244,7 +243,6 @@ func sessionLogs(t *testing.T, cfg config.Config, name string) (input, []clipBox
 // here before it places anything. A recording fitted against the wrong logs must
 // not be placed.
 func TestAudioNegativeControl(t *testing.T) {
-	t.Parallel()
 	const (
 		scoreRoom  = 2.0 // the wrong fit's score must be this far under the bar
 		marginRoom = 0.5 // and its margin this far, when its score is near
