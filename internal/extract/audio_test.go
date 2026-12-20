@@ -232,3 +232,22 @@ func TestACancelledRecordingJobStoresNothing(t *testing.T) {
 		t.Fatalf("%d cache entries after a cancel, %v", n, err)
 	}
 }
+
+// The decode job's version changed so that every blackbox cache is rebuilt with
+// motor_poles in its info, and the audio job's key names no tool.
+func TestTheDecodeVersionKeepsMotorPolesAndAnAudioKeyNamesNoTool(t *testing.T) {
+	t.Parallel()
+	if got := KeyFor(DecodeJob, strings.Repeat("a", 64), "tool 1").Version; !strings.HasPrefix(got, "5-m") {
+		t.Fatalf("decode version %q", got)
+	}
+	k := AudioKey(strings.Repeat("b", 64))
+	if k.Job != AudioJob || k.Version != audioVersion || len(k.Tools) != 0 {
+		t.Fatalf("%+v", k)
+	}
+	if KeyFor(AudioJob, strings.Repeat("b", 64), "ignored").Job != AudioJob {
+		t.Fatal("KeyFor does not know the audio job")
+	}
+	if _, err := k.Path(); err != nil {
+		t.Fatal(err)
+	}
+}

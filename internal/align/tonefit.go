@@ -3,9 +3,7 @@ package align
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"math"
-	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -154,31 +152,6 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 	for i := range p1 {
 		if !ok[i] {
 			p1[i] = math.NaN()
-		}
-	}
-	if v := os.Getenv("WB71_TRUTH_MS"); v != "" {
-		tm, _ := strconv.ParseFloat(v, 64)
-		kt := int(math.Round((tm - float64(s0)) / (res.StepS * 1000)))
-		for d := -3; d <= 3; d++ {
-			var zs []string
-			for hh := 0; hh < nHarmonics; hh++ {
-				zs = append(zs, f1(zh[hh].z[kt+d]))
-			}
-			fmt.Fprintf(os.Stderr, "TRUTH k%+d ovl=%.1f p1=%.1f z_h=%v\n", d, cv.ovl[kt+d], p1[kt+d], zs)
-		}
-		fmt.Fprintf(os.Stderr, "tried=%d p1max=%.1f\n", countTrue(ok), slices.Max(slices.DeleteFunc(slices.Clone(p1), math.IsNaN)))
-		for _, win := range []int{50, 300, 3000} {
-			bk, bv := kt, -1.0
-			for d := -win; d <= win; d++ {
-				if i := kt + d; i >= 0 && i < k && !math.IsNaN(p1[i]) && p1[i] > bv {
-					bk, bv = i, p1[i]
-				}
-			}
-			var zs []string
-			for hh := 0; hh < nHarmonics; hh++ {
-				zs = append(zs, f1(zh[hh].z[bk]))
-			}
-			fmt.Fprintf(os.Stderr, "within +-%.0fs best p1=%.1f at %+.1fs z_h=%v\n", float64(win)*res.StepS, bv, float64(bk-kt)*res.StepS, zs)
 		}
 	}
 	best1 := peaks(p1, 1, 1)
@@ -485,12 +458,6 @@ func (fs *fineScan) session(ctx context.Context, s0Ms int64, step float64, pk []
 			}
 		}
 		at, height, curv, ok := peak(score, toneFineStepS, 0.03)
-		if os.Getenv("WB71_DEBUG") != "" && len(sess.Candidates) == 0 {
-			fmt.Fprintf(os.Stderr, "fine curve around coarse k=%d: at=%.4f height=%.4f curv=%.4f\n", k, at, height, curv)
-			for i, v := range score {
-				fmt.Fprintf(os.Stderr, "%d %.4f\n", i, v)
-			}
-		}
 		cand := candidate{CoarseZ: zw.z[k]}
 		if !ok {
 			sess.Candidates = append(sess.Candidates, cand)

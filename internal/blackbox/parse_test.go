@@ -265,3 +265,23 @@ func TestACellOutsideInt64IsUnreadable(t *testing.T) {
 		t.Fatalf("notes %v", l.Notes)
 	}
 }
+
+// The motor's poles turn eRPM into rotation, so a log keeps what its header says
+// of them, and a header with none keeps none: the fit of a recording to the
+// motors' tone assumes no count (rung 7.1).
+func TestMotorPolesAreKeptAsTheHeaderSaysAndNeverAssumed(t *testing.T) {
+	t.Parallel()
+	csv := fakedecoder.CSV(3, func(int) string { return "ANGLE_MODE" })
+	with := parse(t, csv, fakedecoder.Headers(alpha)+"motor_poles,\"12\"\ndshot_bidir,\"1\"\n", "")
+	if got := with.Info["motor_poles"]; got != "12" {
+		t.Fatalf("motor_poles %q", got)
+	}
+	without := parse(t, csv, fakedecoder.Headers(alpha), "")
+	if v, ok := without.Info["motor_poles"]; ok {
+		t.Fatalf("a header with no poles was given %q", v)
+	}
+	odd := parse(t, csv, fakedecoder.Headers(alpha)+"motor_poles,\"14\"\n", "")
+	if odd.Info["motor_poles"] != "14" {
+		t.Fatalf("motor_poles %q", odd.Info["motor_poles"])
+	}
+}
