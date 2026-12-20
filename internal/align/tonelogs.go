@@ -302,6 +302,25 @@ func continuousMultiples(mt [][]float32, h spectrum.Header, logs []*toneLog, sta
 			score[i] = math.Inf(-1)
 		}
 	}
+	// A wider tolerance at a higher multiple lifts its mean level whether or not a
+	// line is there, so the scan is read against its own slow trend: the excess of
+	// each multiple over the median of its neighbours a step of a tenth to a
+	// half either side.
+	excess := make([]float64, len(score))
+	for i := range score {
+		var near []float64
+		for k := max(0, i-30); k <= min(len(score)-1, i+30); k++ {
+			if !math.IsInf(score[k], -1) && (k < i-2 || k > i+2) {
+				near = append(near, score[k])
+			}
+		}
+		excess[i] = math.Inf(-1)
+		if len(near) > 0 && !math.IsInf(score[i], -1) {
+			slices.Sort(near)
+			excess[i] = score[i] - near[len(near)/2]
+		}
+	}
+	score = excess
 	idx := make([]int, 0, len(mults))
 	for i := range mults {
 		if i > 0 && i < len(mults)-1 && score[i] >= score[i-1] && score[i] > score[i+1] {

@@ -66,7 +66,7 @@ const (
 	// poolTol is the Doppler tolerance as a fraction of the line's frequency, and
 	// minTolBins the least tolerance in bins. The coarse and the fine search use
 	// the same, so that a fine score is read against the coarse curve's median.
-	poolTol    = 0.02
+	poolTol    = 0.01
 	minTolBins = 1
 	// audibleDB is how far above the curve's median a frame's mean level must
 	// stand for the predicted tone to count as heard in it.

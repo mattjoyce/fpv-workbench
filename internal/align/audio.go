@@ -22,22 +22,24 @@ const MethodMotorTone = "motor-tone-fit"
 const AudioJob = "audio-align"
 
 // The bars a fit must clear to place a recording, and where they come from. They
-// are provisional, as the clip bars are: set on 12-12's recording and its eight
-// logs, and checked against the hold-out of 12-06 and a negative control (the
-// recording fitted to another session's logs), which the parity test reads
-// again on every run and fails if either nears a bar. Scores are in robust
+// are provisional, as the clip bars are: set on 12-12's recording and its logs,
+// and checked against the hold-out of 12-06 and a negative control (a recording
+// fitted to another session's logs), which the parity test reads again on every
+// run and fails if either nears a bar. The true session fits stand at 14 (12-06,
+// the weakest) to 31 (12-12) with margins of 11 to 28; the best wrong fits seen
+// stand at 3 to 4.3 with margins under 1; the bars sit between. Scores are in robust
 // standard deviations over the median of the lag curve; the session's is on the
 // coarse curve, a log's on the shifts within a minute of the session's fit.
 const (
 	// minSessionZ and minSessionMargin are what the fit of all the logs together
 	// must clear: its own score, and its margin over the best other place.
-	minSessionZ      = 6.0
-	minSessionMargin = 1.5
+	minSessionZ      = 8.0
+	minSessionMargin = 3.0
 	// minLogZ and minLogMargin are the same for one log on its own.
 	minLogZ      = 4.0
 	minLogMargin = 1.5
 	// highSessionMargin is the margin a high-confidence placement needs.
-	highSessionMargin = 3.0
+	highSessionMargin = 6.0
 )
 
 // AudioBars are the bars, reported with every result so that a reader sees what
