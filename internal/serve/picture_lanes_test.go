@@ -48,7 +48,7 @@ func TestRecordingLanesReadOnlyAndPartialCaches(t *testing.T) {
 			tools := Tools{FFmpeg: Tool{Version: "test-ffmpeg, sha256:abcdef"}}
 			for _, kind := range kinds {
 				columns := []traces.Column{{Name: "time_us", Type: traces.I64, Data: []int64{0, 500000, 1000000}}}
-				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev", "rowjit", "hf_exc", "chroma_hf", "band_rowjit", "band_chroma_hf", "chroma_burst"}
+				names := []string{"luma_mean", "luma_sd", "sat", "hf", "diff_prev", "rowjit", "hf_exc", "chroma_hf", "band_rowjit", "band_chroma_hf", "chroma_burst", "row_shift"}
 				if kind == traces.KindVideo {
 					names = []string{"quality"}
 				}

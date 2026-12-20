@@ -233,6 +233,7 @@ func TestQualityReportDeterminismAndParams(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]float64{
+		"row_shift_min": 1, "row_shift_mad_multiplier": 6, "row_shift_min_frames": 1,
 		"colour_ratio": 0.1, "mad_multiplier": 6, "tearing_mad_multiplier": 3,
 		"chroma_mad_multiplier": 3, "regional_match_max": 0.3, "regional_mad_multiplier": 6, "regional_radius_s": 1, "match_max": 0.1, "frozen_max": 0.1,
 		"black_max": 16, "no_picture_sd_max": 5, "fallback_fail_share": 0.5,
@@ -535,5 +536,66 @@ func TestRegionalStateBarParam(t *testing.T) {
 		if seconds[i].State != want {
 			t.Fatalf("bin %d got %s want %s", i, seconds[i].State, want)
 		}
+	}
+}
+
+// A one-frame displacement is damage even when the intact picture has a high
+// camera match. Equality, absent measures and sustained scenery cannot flag.
+func TestRowShiftPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value *float64
+		count int
+		want  string
+	}{
+		{"high match single tear", number(2), 1, "breakup"},
+		{"floor equality", number(1), 1, "clean"},
+		{"missing", nil, 1, "clean"},
+		{"sustained geometry", number(2), 180, "clean"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := madeClip("shift", 180)
+			for i := range c.Frames {
+				c.Frames[i].RowShift = number(0)
+				c.Frames[i].Match = number(.9)
+			}
+			for i := 60; i < min(180, 60+tc.count); i++ {
+				c.Frames[i].RowShift = tc.value
+			}
+			s := analyzeOne(t, c).Seconds[1]
+			if s.State != tc.want {
+				t.Fatal(s)
+			}
+			if tc.want == "breakup" && (s.Tearing != 1.0/60 || s.RowShift != 1.0/60 || s.RowShiftMeasuredFrames != 60) {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
+func TestRowShiftReferenceEqualityAndCoverage(t *testing.T) {
+	t.Parallel()
+	p := DefaultParams()
+	f := madeClip("c", 1).Frames[0]
+	f.Match = nil
+	b := &Baseline{RowShift: Spread{Median: 2, MAD: 1}}
+	f.RowShift = number(8)
+	if signatures(f, b, p).rowShift {
+		t.Fatal("six MAD equality flagged")
+	}
+	f.RowShift = number(math.Nextafter(8, 9))
+	if !signatures(f, b, p).rowShift {
+		t.Fatal("displacement still requires camera match")
+	}
+	c := madeClip("c", 60)
+	for i := range c.Frames {
+		c.Frames[i].RowShift = number(0)
+	}
+	c.Frames[0].RowShift = nil
+	s := analyzeOne(t, c).Seconds[0]
+	if s.RowShiftMeasuredFrames != 59 || s.RowShift != 0 {
+		t.Fatal(s)
 	}
 }

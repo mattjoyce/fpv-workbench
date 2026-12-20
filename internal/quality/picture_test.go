@@ -46,7 +46,8 @@ func TestPictureClipRejectsAbsentRegionalEvidence(t *testing.T) {
 		p := picturestats.NewLog(720, 480, 60, 1)
 		picturestats.Append(&p, 0, picturestats.Stats{LumaMean: 100, LumaSD: 30})
 		if missing {
-			p.Columns[len(p.Columns)-2].Data[0] = traces.Missing
+			col, _ := p.Column("band_chroma_hf")
+			col.Data[0] = traces.Missing
 		} else {
 			p.Columns = p.Columns[:len(p.Columns)-1]
 		}

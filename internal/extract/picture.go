@@ -53,6 +53,11 @@ func pictureLog(ctx context.Context, tools video.Tools, name string) (traces.Log
 			measureErr = err
 			return
 		}
+		s.RowShift, err = picture.RowShift(f, previous)
+		if err != nil {
+			measureErr = err
+			return
+		}
 		picture.Append(&l, int64(l.Rows)*1_000_000*int64(info.FPSDen)/int64(info.FPSNum), s)
 		if previous == nil {
 			previous = make([]byte, ysize)
