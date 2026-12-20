@@ -20,6 +20,7 @@ func extractCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.SetOutput(stderr)
 	path := fs.String("config", configPath(), "machine config file")
 	noVideo := fs.Bool("no-video", false, "extract logs without measuring video")
+	noAudio := fs.Bool("no-audio", false, "extract logs without measuring recordings")
 	retry := fs.Bool("retry", false, "run again the jobs whose failure is cached")
 	// The flags may follow the session, as in `extract <session> --retry`.
 	var session string
@@ -37,7 +38,7 @@ func extractCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		session, rest = fs.Arg(0), fs.Args()[1:]
 	}
 	if session == "" {
-		return errors.New("usage: workbench extract <session> [--retry] [--no-video] [--config file]")
+		return errors.New("usage: workbench extract <session> [--retry] [--no-video] [--no-audio] [--config file]")
 	}
 	cfg, err := config.Load(*path, nil)
 	if err != nil {
@@ -50,6 +51,7 @@ func extractCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	report := extract.Run(ctx, cfg, session, extract.Options{
 		Retry:        *retry,
 		WithoutVideo: *noVideo,
+		WithoutAudio: *noAudio,
 		Version:      resolveVersion(),
 		Log:          slog.New(slog.NewTextHandler(stderr, nil)),
 	})

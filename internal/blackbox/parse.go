@@ -133,6 +133,10 @@ func parseHeaders(r io.Reader) (headerInfo, error) {
 			}
 		case "Craft name":
 			h.info["craft_name"] = value
+		case "motor_poles":
+			// The motor's magnet poles, which turn eRPM into rotation (rung 7.1).
+			// It is kept as the log wrote it, and nothing downstream assumes one.
+			h.info["motor_poles"] = value
 		case "acc_1G":
 			h.info["acc_1g"] = value
 		case "vbatref":

@@ -192,6 +192,8 @@ type Options struct {
 	Deadline time.Duration
 	// WithoutVideo leaves the clips out, for a caller that wants the logs only.
 	WithoutVideo bool
+	// WithoutAudio leaves the recordings out.
+	WithoutAudio bool
 }
 
 // Run aligns the blackbox logs of a session, reading the traces through the
@@ -249,7 +251,7 @@ func run(ctx context.Context, cfg config.Config, name string, opt Options, open 
 	var files []loaded
 	for _, ev := range folder.Evidence() {
 		kind, ok := extract.Kind(ev)
-		if !ok || (kind == traces.KindVideo && opt.WithoutVideo) {
+		if !ok || (kind == traces.KindVideo && opt.WithoutVideo) || kind == extract.KindAudio {
 			continue
 		}
 		if ctx.Err() != nil {

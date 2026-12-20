@@ -218,6 +218,29 @@ func IsTransient(err error) bool {
 	return errors.As(err, &t)
 }
 
+type refusedError struct{ error }
+
+func (r refusedError) Unwrap() error { return r.error }
+
+// Refuse marks an error as a refusal: the job read its input and found it is
+// not the input it was asked to derive from, such as a file whose bytes are not
+// the digest the manifest declares for it. The queue stores nothing for a
+// refused job, neither an output nor a failed result, and returns the error to
+// the caller, who reports it. The next request reads the input again, so a file
+// put right is derived from, and a file left wrong is refused each time.
+func Refuse(err error) error {
+	if err == nil {
+		return nil
+	}
+	return refusedError{err}
+}
+
+// IsRefused says whether an error, or one it wraps, was marked by Refuse.
+func IsRefused(err error) bool {
+	var r refusedError
+	return errors.As(err, &r)
+}
+
 // retryable says whether a failure belongs to the environment: a job that ran out
 // of time or disk, one that marked its error Transient, or a tool killed from
 // outside. The workbench stops a tool only when the job times out or the caller
@@ -429,6 +452,14 @@ func (s *Store) execute(ctx context.Context, j Job, retry bool) (manifest Manife
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return Manifest{}, errors.Join(runErr, ctx.Err())
+	}
+	// A refusal is the caller's to hear and nobody's to remember: nothing is
+	// published, and the temp file is removed on the way out.
+	if IsRefused(runErr) {
+		// The entry directory made for the run goes too, when nothing else is in it.
+		_ = s.root.Remove(tmp)
+		_ = s.root.Remove(path)
+		return Manifest{}, runErr
 	}
 	return s.settle(j, path, tmp, runErr)
 }
