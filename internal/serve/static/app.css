@@ -49,7 +49,7 @@ body { padding-bottom: 124px; }
 /* The side panel scrolls on its own, apart from the page: it fits between its top and the fixed timeline
    (--aside-h, which app.js measures). The events come straight under the readout and take the room the
    readout and the map leave, so they show as soon as a session loads; the map is below them. */
-aside { min-width: 0; display: flex; flex-direction: column; max-height: var(--aside-h, calc(100dvh - 200px)); overflow-y: auto; overscroll-behavior: contain; }
+aside { min-width: 0; display: flex; flex-direction: column; height: var(--aside-h, calc(100dvh - 200px)); overflow-y: auto; overscroll-behavior: contain; }
 aside > * { flex-shrink: 0; }
 aside > .events { flex: 1 1 0; }
 .readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -61,7 +61,7 @@ aside > .events { flex: 1 1 0; }
 .filters { display: flex; gap: 4px; flex-wrap: wrap; }
 .filters label { font-size: 11px; display: flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; user-select: none; }
 .filters input { margin: 0; }
-.events { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 200px; border: 1px solid var(--line); border-radius: 6px; }
+.events { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 200px; position: relative; border: 1px solid var(--line); border-radius: 6px; }
 .events li { display: grid; grid-template-columns: 74px 10px 1fr auto; gap: 6px; align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .events li:hover { background: #222a31; }
 .events li.current { background: #2a3440; }
@@ -82,7 +82,7 @@ aside > .events { flex: 1 1 0; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--accent); padding: 6px 12px; border-radius: 6px; }
 @media (max-width: 900px) {
   main { grid-template-columns: 1fr; grid-template-areas: "stage" "aside" "charts" "notes"; padding: 8px 16px; }
-  aside { position: static; max-height: none; overflow: visible; }
+  aside { position: static; height: auto; overflow: visible; }
   aside > .events { flex: none; max-height: 60vh; }
   .readout { grid-template-columns: repeat(3, 1fr); }
 }

@@ -625,7 +625,12 @@ function markCurrentEvent() {
   for (const li of $("events").children) { if (li._e.t <= T + 0.05) best = li; else break; }
   if (best !== curLi) {
     curLi?.classList.remove("current"); best?.classList.add("current"); curLi = best;
-    if (best && !video.paused) best.scrollIntoView({ block: "nearest" });
+    // Scroll the list alone: scrollIntoView would also move the side panel and the page.
+    if (best && !video.paused) {
+      const ol = $("events");
+      if (best.offsetTop < ol.scrollTop) ol.scrollTop = best.offsetTop;
+      else if (best.offsetTop + best.offsetHeight > ol.scrollTop + ol.clientHeight) ol.scrollTop = best.offsetTop + best.offsetHeight - ol.clientHeight;
+    }
   }
 }
 
@@ -1000,6 +1005,7 @@ const setChrome = () => {
     const h = Math.max(240, Math.floor(window.innerHeight - top - (foot ? foot.offsetHeight : 0) - CHROME_SLACK));
     aside.style.setProperty("--aside-h", `${h}px`);
   }
+  map?.invalidateSize(); // the panel's scrollbar can come or go with its height, changing the map's width
   updateGrip();
 };
 {
