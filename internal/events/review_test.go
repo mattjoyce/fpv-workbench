@@ -128,7 +128,13 @@ func TestAWidthOfZeroIsInTheReportAndNotLeftOut(t *testing.T) {
 	}
 	b := builder{checked: mustChecked(t), params: DefaultParams()}
 	evs := b.armEvents(Source{Type: "blackbox", File: boxFile, Log: 1}, arm, place{})
-	raw, err := json.Marshal(evs[0].Values)
+	var jolt Event
+	for _, e := range evs {
+		if e.Class == Knock {
+			jolt = e
+		}
+	}
+	raw, err := json.Marshal(jolt.Values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +202,9 @@ func TestTheTitlesAreTheOnesAnamHolds(t *testing.T) {
 		}
 		var out []string
 		for _, e := range b.armEvents(Source{Type: "blackbox", File: boxFile, Log: 1}, arm, place{}) {
+			if e.Class == Armed || e.Class == Disarmed {
+				continue // the arm's own bookends, tested in arm_test.go
+			}
 			out = append(out, e.Title)
 		}
 		return out

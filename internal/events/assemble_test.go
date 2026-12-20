@@ -214,7 +214,9 @@ func TestALogWithNoPlacementHasEventsWithAnOffsetAndNoInstant(t *testing.T) {
 	if e.Placed || e.At != "" || e.AtMs != 0 || e.Clip != nil || e.OffsetS != 10 || e.Source.Log != 3 {
 		t.Errorf("%+v", e)
 	}
-	if r.Summary.Unplaced != 1 || r.Events[len(r.Events)-1].Class != Knock {
+	// The unplaced log's arm and disarm have an offset and no instant too, and the
+	// disarm is last, at the log's end.
+	if r.Summary.Unplaced != 3 || r.Events[len(r.Events)-1].Class != Disarmed {
 		t.Errorf("unplaced %d, last %s", r.Summary.Unplaced, r.Events[len(r.Events)-1].Class)
 	}
 	var arm *ArmReport
@@ -223,7 +225,7 @@ func TestALogWithNoPlacementHasEventsWithAnOffsetAndNoInstant(t *testing.T) {
 			arm = &r.Arms[i]
 		}
 	}
-	if arm == nil || arm.Placed || arm.Events != 1 {
+	if arm == nil || arm.Placed || arm.Events != 3 {
 		t.Errorf("%+v", arm)
 	}
 }

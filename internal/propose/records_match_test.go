@@ -104,3 +104,24 @@ func TestPacksAreMatchedToFlightsByTheArmsTheyShare(t *testing.T) {
 		t.Errorf("%v, want %v", got, want)
 	}
 }
+
+// A disarm is at the end of the arm and a landing a few seconds before it, and an
+// arm is where a turtle is. An arm, a disarm or a turtle flip is matched to its own
+// kind and no other, in either direction, so no new class takes an id that an event
+// of an old class holds, and none of the old ones takes one of theirs.
+func TestAnArmADisarmAndATurtleFlipAreMatchedToTheirOwnKindOnly(t *testing.T) {
+	t.Parallel()
+	for _, own := range []string{"arm", "disarm", "turtle-flip"} {
+		for _, other := range []string{"crash", "landing", "turtle", "manoeuvre"} {
+			if got := matchEvents([]detectedAt{det("bblog:a/1", own, 30)}, []liveAt{held("x", "bblog:a/1", other, 30.2)}, MatchToleranceS); len(got) != 0 {
+				t.Errorf("a detected %s took a live %s", own, other)
+			}
+			if got := matchEvents([]detectedAt{det("bblog:a/1", other, 30)}, []liveAt{held("x", "bblog:a/1", own, 30.2)}, MatchToleranceS); len(got) != 0 {
+				t.Errorf("a detected %s took a live %s", other, own)
+			}
+		}
+		if got := matchEvents([]detectedAt{det("bblog:a/1", own, 30)}, []liveAt{held("x", "bblog:a/1", own, 30.2)}, MatchToleranceS); len(got) != 1 || !got[0].sameKind {
+			t.Errorf("a detected %s did not take its own: %+v", own, got)
+		}
+	}
+}

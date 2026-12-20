@@ -34,21 +34,30 @@ var (
 	crashID    = "event:2026-12-12-" + boxHex + "-57000"
 	turtleID   = "event:2026-12-12-" + boxHex + "-2-0"
 	blockedID  = "event:2026-12-12-" + blockedHex + "-0"
+	// Each arm gives an arm and a disarm, named for their log and offset like the rest
+	// and for their kind after it, since the arm is at the turtle's millisecond.
+	arm1ID    = "event:2026-12-12-" + boxHex + "-0-arm"
+	disarm1ID = "event:2026-12-12-" + boxHex + "-60000-disarm"
+	arm2ID    = "event:2026-12-12-" + boxHex + "-2-0-arm"
+	disarm2ID = "event:2026-12-12-" + boxHex + "-2-10000-disarm"
+	// The ids the events of the first four classes had before arms and disarms were events.
+	earlierIDs = []string{knockID, crashID, turtleID, blockedID}
 )
 
 func TestAFirstProposalNamesNewEventsForTheirLogAndOffsetAndMarksThemInferred(t *testing.T) {
 	t.Parallel()
 	b, rep := newRecRig(t).must()
 	got := payloads(t, b)
-	for _, id := range []string{flightID, knockID, crashID, turtleID, blockedID} {
+	for _, id := range append([]string{flightID, arm1ID, disarm1ID, arm2ID, disarm2ID}, earlierIDs...) {
 		if got[id] == nil {
 			t.Fatalf("no %s among %v", id, keysOf(got))
 		}
 	}
-	if len(got) != 5 {
+	// The turtle flip is detected and waits: the test definition does not name its kind.
+	if len(got) != 9 {
 		t.Fatalf("%d facts: %v", len(got), keysOf(got))
 	}
-	if c := rep.Summary[TypeEvent]; c != (Counts{New: 4}) {
+	if c := rep.Summary[TypeEvent]; c != (Counts{New: 8}) {
 		t.Errorf("events %+v", c)
 	}
 	if c := rep.Summary[TypeFlight]; c != (Counts{New: 1}) {
@@ -128,7 +137,7 @@ func TestTheFileHasTheAnalysisFilesHeaderAndIsTheRecordsSource(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
 	}
-	if b.rel != "2026-12-12/workbench-"+sessionName+"-fpv-records.jsonl" || len(rep.Files) != 1 || rep.Files[0].Source != SourceRecords || rep.Files[0].Lines != 5 {
+	if b.rel != "2026-12-12/workbench-"+sessionName+"-fpv-records.jsonl" || len(rep.Files) != 1 || rep.Files[0].Source != SourceRecords || rep.Files[0].Lines != 9 {
 		t.Errorf("%s %+v", b.rel, rep.Files)
 	}
 	if err := writer.Allowed(b.rel); err != nil {
@@ -153,13 +162,13 @@ func TestARerunAgainstItsOwnSubmissionChangesNothing(t *testing.T) {
 	if withoutHeld(first.bytes) != withoutHeld(again.bytes) {
 		t.Fatal("a rerun is not the same bytes")
 	}
-	for typ, want := range map[string]Counts{TypeFlight: {Unchanged: 1}, TypeEvent: {Unchanged: 4}} {
+	for typ, want := range map[string]Counts{TypeFlight: {Unchanged: 1}, TypeEvent: {Unchanged: 8}} {
 		if c := rep.Summary[typ]; c != want {
 			t.Errorf("%s %+v, want %+v", typ, c, want)
 		}
 	}
 	// Every id was found again by where it is, and none is new.
-	if rep.Records.Events.Matched != 4 || rep.Records.Events.Minted != 0 || rep.Records.Flights.Matched != 1 {
+	if rep.Records.Events.Matched != 8 || rep.Records.Events.Minted != 0 || rep.Records.Flights.Matched != 1 {
 		t.Errorf("%+v %+v", rep.Records.Events, rep.Records.Flights)
 	}
 }
@@ -212,8 +221,8 @@ func TestTheHandEditedEventKeepsItsIdAndItsJudgedFieldsAndIsNotASecondFact(t *te
 	if got[knockID] != nil {
 		t.Fatalf("a second fact for one jolt: %v", keysOf(got))
 	}
-	if n := rep.Summary[TypeEvent].New; n != 3 {
-		t.Errorf("%d new events, want the other three", n)
+	if n := rep.Summary[TypeEvent].New; n != 7 {
+		t.Errorf("%d new events, want the other seven", n)
 	}
 	e := got[legacy]
 	if e == nil {
@@ -242,7 +251,7 @@ func TestTheHandEditedEventKeepsItsIdAndItsJudgedFieldsAndIsNotASecondFact(t *te
 	if i < 0 || m[i].Basis != basisOffset || m[i].DistanceS == nil || *m[i].DistanceS != 0.1 {
 		t.Errorf("%+v", m)
 	}
-	if rep.Records.Events.Matched != 1 || rep.Records.Events.Minted != 3 {
+	if rep.Records.Events.Matched != 1 || rep.Records.Events.Minted != 7 {
 		t.Errorf("%+v", rep.Records.Events)
 	}
 }
@@ -463,11 +472,11 @@ func TestTwoTurtlesAtTheStartOfTwoLogsOfOneFileAreTwoFacts(t *testing.T) {
 	src := func(log int) events.Source {
 		return events.Source{Type: "blackbox", File: boxPath, SHA256: boxSHA, Log: log}
 	}
-	if a, b := mintEventID("2026-12-12", src(1), 0), mintEventID("2026-12-12", src(2), 0); a == b ||
+	if a, b := mintEventID("2026-12-12", src(1), "turtle", 0), mintEventID("2026-12-12", src(2), "turtle", 0); a == b ||
 		a != "event:2026-12-12-"+boxHex+"-0" || b != "event:2026-12-12-"+boxHex+"-2-0" {
 		t.Errorf("%s %s", a, b)
 	}
-	for _, id := range []string{mintEventID("2026-12-12", src(1), 104312), mintEventID("2026-12-12", src(9), 5), "event:2026-12-12-pack-2-crash-054651"} {
+	for _, id := range []string{mintEventID("2026-12-12", src(1), "turtle", 104312), mintEventID("2026-12-12", src(9), "turtle", 5), "event:2026-12-12-pack-2-crash-054651"} {
 		if !regexpEventID.MatchString(id) {
 			t.Errorf("%s is not an id Anam admits", id)
 		}
@@ -878,5 +887,101 @@ func TestAReadArmWhosePlacementIsHeldIsNotCarriedIntoItsOldFlight(t *testing.T) 
 	arms, _ := f["arms"].([]any)
 	if len(arms) != 1 || f["armed_s"] != 60.0 || f["armed_s_complete"] != false || f["ended_at"] != stamp(recStart+60_000, "+11:00") {
 		t.Errorf("flight with a read but held arm %v", f)
+	}
+}
+
+// withoutKinds is the definition of the event type with some kinds taken out of its
+// enumeration, as it stood before Anam named them.
+func withoutKinds(t *testing.T, kinds ...string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "definitions", TypeEvent+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	kind := d["schema"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)
+	var keep []any
+	for _, k := range kind["enum"].([]any) {
+		if !slices.Contains(kinds, k.(string)) {
+			keep = append(keep, k)
+		}
+	}
+	kind["enum"] = keep
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// The ids come from the log and the offset, and from the kind only for an arm, a
+// disarm and a turtle flip. So events proposed while the definition lacked those
+// kinds keep their ids when it names them, and the rerun adds only the new ones.
+func TestARerunOnceTheDefinitionNamesArmAndDisarmAddsOnlyThoseEvents(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	full := r.record.defs[TypeEvent]
+	r.record.defs[TypeEvent] = withoutKinds(t, "arm", "disarm", "turtle-flip")
+	before, rep := r.must()
+	if got := payloads(t, before); len(got) != 5 || got[arm1ID] != nil || got[disarm1ID] != nil {
+		t.Fatalf("the events of a definition without the kinds: %v", keysOf(got))
+	}
+	if rep.Records.Events.Detected != 9 || rep.Records.Events.Proposable != 4 || rep.Records.Events.Proposed != 4 {
+		t.Errorf("%+v", rep.Records.Events)
+	}
+	r.holdsRecords(before)
+
+	r.record.defs[TypeEvent] = full
+	after, rep := r.must()
+	got := payloads(t, after)
+	for _, id := range append([]string{arm1ID, disarm1ID, arm2ID, disarm2ID}, earlierIDs...) {
+		if got[id] == nil {
+			t.Fatalf("no %s among %v", id, keysOf(got))
+		}
+	}
+	if c := rep.Summary[TypeEvent]; c != (Counts{New: 4, Unchanged: 4}) {
+		t.Errorf("events %+v", c)
+	}
+	for _, id := range earlierIDs {
+		if o := factOf(rep, id).Outcome; o != OutcomeUnchanged {
+			t.Errorf("%s is %s", id, o)
+		}
+	}
+	for _, id := range []string{arm1ID, disarm1ID, arm2ID, disarm2ID} {
+		if o := factOf(rep, id).Outcome; o != OutcomeNew {
+			t.Errorf("%s is %s", id, o)
+		}
+	}
+	if rep.Records.Events.Matched != 4 || rep.Records.Events.Minted != 4 {
+		t.Errorf("%+v", rep.Records.Events)
+	}
+}
+
+func TestAnArmAndADisarmAreNamedForTheirKindAndTheRestAreNamedAsBefore(t *testing.T) {
+	t.Parallel()
+	src := events.Source{Type: "blackbox", File: boxPath, SHA256: boxSHA, Log: 1}
+	for _, c := range []struct {
+		kind   string
+		offset int64
+		want   string
+	}{
+		{"turtle", 0, "event:2026-12-12-" + boxHex + "-0"},
+		{"arm", 0, "event:2026-12-12-" + boxHex + "-0-arm"},
+		{"disarm", 60000, "event:2026-12-12-" + boxHex + "-60000-disarm"},
+		{"turtle-flip", 4500, "event:2026-12-12-" + boxHex + "-4500-turtle-flip"},
+		{"crash", 57000, "event:2026-12-12-" + boxHex + "-57000"},
+		{"landing", 57000, "event:2026-12-12-" + boxHex + "-57000"},
+		{"manoeuvre", 12000, "event:2026-12-12-" + boxHex + "-12000"},
+	} {
+		got := mintEventID("2026-12-12", src, c.kind, c.offset)
+		if got != c.want || !regexpEventID.MatchString(got) {
+			t.Errorf("%s at %d is %s, want %s", c.kind, c.offset, got, c.want)
+		}
+	}
+	if a, b := mintEventID("2026-12-12", src, "arm", 0), mintEventID("2026-12-12", src, "turtle", 0); a == b {
+		t.Errorf("an arm and a turtle at the start of a log are one id: %s", a)
 	}
 }

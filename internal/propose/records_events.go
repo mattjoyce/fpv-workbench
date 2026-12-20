@@ -186,7 +186,7 @@ func (b *recBuild) nameEvents(cands []*evCand) {
 			d := math.Round(p.distance*1000) / 1000
 			fact.Match = &Match{Type: TypeEvent, ID: fact.ID, Basis: p.basis, DistanceS: &d, Detected: string(e.Class)}
 		} else {
-			fact.ID = mintEventID(b.in.Session[:10], e.Source, int64(math.Round(e.OffsetS*1000)))
+			fact.ID = mintEventID(b.in.Session[:10], e.Source, e.Kind, int64(math.Round(e.OffsetS*1000)))
 			if _, onAnam := b.live[TypeEvent+"\x00"+fact.ID]; onAnam || used[fact.ID] {
 				b.hold(TypeEvent, fact.ID, ReasonIDClash, "another event has this id already: either Anam holds it for something the detector did not match, or two detected events are at the same millisecond of one log", &e)
 				continue
@@ -263,11 +263,19 @@ func (b *recBuild) holdLive(liveEvs []liveAt, taken map[int]bool) {
 // Matt, 2026-12-13): event:<date>-<12 hex of the log>-<offset in ms>. A log after
 // the first of its file carries its number too, since the twelve digits are the
 // file's and two turtles at the start of two logs of one file would be one id.
-func mintEventID(date string, src events.Source, offsetMs int64) string {
+// An arm, a disarm and a turtle flip carry their kind after the offset, since an
+// arm is at the same millisecond as the turtle that started on its back. The id of
+// every other kind is what it was, so events already on Anam keep theirs when a
+// class is added, and no id depends on what else was found or in what order.
+func mintEventID(date string, src events.Source, kind string, offsetMs int64) string {
+	id := fmt.Sprintf("event:%s-%s-%d", date, idPrefix(src.SHA256), offsetMs)
 	if src.Type == "blackbox" && src.Log > 1 {
-		return fmt.Sprintf("event:%s-%s-%d-%d", date, idPrefix(src.SHA256), src.Log, offsetMs)
+		id = fmt.Sprintf("event:%s-%s-%d-%d", date, idPrefix(src.SHA256), src.Log, offsetMs)
 	}
-	return fmt.Sprintf("event:%s-%s-%d", date, idPrefix(src.SHA256), offsetMs)
+	if events.SeparateKind(kind) {
+		id += "-" + kind
+	}
+	return id
 }
 
 // eventValues are the numbers of an event as Anam spells them: a pull's strength
@@ -313,8 +321,9 @@ func (b *recBuild) measureEvent(id, flightID, log string, e events.Event) Flight
 	}
 	// What the workbench found in the accelerometer is read into the evidence, and
 	// not seen in it (review Q4: it goes to Anam marked inferred, for Matt to correct
-	// by supersession). A radio log that logged the arm refused is the record's own.
-	if e.Class != events.Blocked {
+	// by supersession). A radio log that logged the arm refused is the record's own,
+	// and an arm or a disarm is the first or last frame of a log, read and not classed.
+	if e.Class != events.Blocked && e.Class != events.Armed && e.Class != events.Disarmed {
 		yes := true
 		ev.Inferred, ev.Note = &yes, inferredNote()
 	}
