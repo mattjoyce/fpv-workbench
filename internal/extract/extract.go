@@ -45,6 +45,12 @@ const (
 	MotionJob = "camera-motion"
 	// PictureJob measures raw picture values at the full frame rate.
 	PictureJob = "picture-stats"
+	// AudioJob measures a Zoom recording's spectrum, once, as a value the fit of
+	// align reads (rung 7.1). Its output is a spectrum file, not traces.
+	AudioJob = "audio-spectrum"
+	// KindAudio is the kind of a WAV under an audio folder. It is extract's own:
+	// its output is `workbench.spectrum/1`, not a trace file.
+	KindAudio = "audio"
 )
 
 // cacheKey names the cache entry of a file's traces. Both extract and the
@@ -74,7 +80,21 @@ func TraceKey(kind, digest, toolVersion string) resolver.Key {
 	return cacheKey(kind, digest, toolVersion)
 }
 
-func decodeVersion() string { return fmt.Sprintf("4-m%d", blackbox.ModeTableRevision) }
+// decodeVersion is the decode job's version. 5 keeps the log header's
+// motor_poles in each log's info (rung 7.1), so the caches made before it are
+// derived again.
+func decodeVersion() string { return fmt.Sprintf("5-m%d", blackbox.ModeTableRevision) }
+
+// audioVersion is the audio job's version. It changes with the transform's shape
+// (the spectrum package's constants) or with how a recording is read.
+const audioVersion = "1"
+
+// AudioKey is the cache key of a recording's spectrum: the sha256 of its bytes,
+// the job and its version. No tool is named, since the workbench reads the file
+// itself, so a reader of the cache starts no tool to find it.
+func AudioKey(digest string) resolver.Key {
+	return resolver.Key{Source: digest, Job: AudioJob, Version: audioVersion}
+}
 
 // Statuses of one result.
 const (
@@ -123,7 +143,9 @@ type Result struct {
 	RetryMayHelp bool         `json:"retry_may_help,omitempty"`
 	Entry        string       `json:"cache_entry,omitempty"`
 	Logs         []LogSummary `json:"logs,omitempty"`
-	Warnings     []string     `json:"warnings,omitempty"`
+	// Audio is a recording's spectrum, as its header describes it.
+	Audio    *AudioSummary `json:"audio,omitempty"`
+	Warnings []string      `json:"warnings,omitempty"`
 }
 
 // LogSummary describes one log in a result. A blackbox log has frames and a
@@ -154,6 +176,8 @@ type Options struct {
 	Deadline time.Duration
 	// WithoutVideo leaves the clips out, for a caller that wants the logs only.
 	WithoutVideo bool
+	// WithoutAudio leaves the recordings out.
+	WithoutAudio bool
 }
 
 type target struct {
@@ -163,27 +187,32 @@ type target struct {
 
 // plan picks the files extract reads, in path order. A log is a .bbl or .bfl
 // anywhere under evidence, a radio log is a .csv under a RadioLogs folder, and a
-// clip is a .mov, .mp4 or .mkv under a video folder.
-func plan(folder session.Folder, withoutVideo bool) []target {
+// clip is a .mov, .mp4 or .mkv under a video folder, and a recording is a .wav
+// under an audio folder.
+func plan(folder session.Folder, opt Options) []target {
 	var out []target
 	for _, ev := range folder.Evidence() {
-		if kind, ok := Kind(ev); ok && (!withoutVideo || kind != traces.KindVideo) {
-			out = append(out, target{ev, kind})
+		kind, ok := Kind(ev)
+		if !ok || (opt.WithoutVideo && kind == traces.KindVideo) || (opt.WithoutAudio && kind == KindAudio) {
+			continue
 		}
+		out = append(out, target{ev, kind})
 	}
 	return out
 }
 
 // Kind says what extract makes of an evidence file: traces.KindBlackbox for a
 // .bbl or .bfl, traces.KindRadio for a .csv under a RadioLogs folder,
-// traces.KindVideo for a .mov, .mp4 or .mkv under a video folder, and false for
-// anything else.
+// traces.KindVideo for a .mov, .mp4 or .mkv under a video folder, KindAudio for
+// a .wav under an audio folder, and false for anything else.
 func Kind(ev session.Evidence) (string, bool) {
 	switch JobFor(ev.Path) {
 	case DecodeJob:
 		return traces.KindBlackbox, true
 	case RadioJob:
 		return traces.KindRadio, true
+	case AudioJob:
+		return KindAudio, true
 	}
 	if ext := strings.ToLower(path.Ext(ev.Path)); (ext == ".mov" || ext == ".mp4" || ext == ".mkv") && inFolder(ev.Path, "video") {
 		return traces.KindVideo, true
@@ -193,13 +222,16 @@ func Kind(ev session.Evidence) (string, bool) {
 
 // JobFor names the job extract runs on an evidence path, or "" for a file it
 // leaves alone. A blackbox log is a .bbl or .bfl anywhere under evidence, and a
-// radio log is a .csv under a RadioLogs folder.
+// radio log is a .csv under a RadioLogs folder, and a recording is a .wav under
+// an audio folder.
 func JobFor(evidencePath string) string {
 	switch ext := strings.ToLower(path.Ext(evidencePath)); {
 	case ext == ".bbl" || ext == ".bfl":
 		return DecodeJob
 	case ext == ".csv" && inFolder(evidencePath, "RadioLogs"):
 		return RadioJob
+	case ext == ".wav" && inFolder(evidencePath, "audio"):
+		return AudioJob
 	}
 	return ""
 }
@@ -209,8 +241,11 @@ func JobFor(evidencePath string) string {
 // blackbox.Version gives it. A reader of the cache, such as status, finds a
 // result with it and starts nothing.
 func KeyFor(job, digest, decoderVersion string) resolver.Key {
-	if job == RadioJob {
+	switch job {
+	case RadioJob:
 		return resolver.Key{Source: digest, Job: RadioJob, Version: radioVer}
+	case AudioJob:
+		return AudioKey(digest)
 	}
 	return resolver.Key{Source: digest, Job: DecodeJob, Version: decodeVersion(), Tools: map[string]string{"blackbox_decode": decoderVersion}}
 }
@@ -258,7 +293,7 @@ func Run(ctx context.Context, cfg config.Config, name string, opt Options) Repor
 	}
 	defer q.Close()
 	e := &extractor{cfg: cfg, store: store, queue: q, opt: opt, log: opt.Log}
-	targets := plan(folder, opt.WithoutVideo)
+	targets := plan(folder, opt)
 	e.prepareTools(ctx, targets, &r)
 	for _, t := range targets {
 		if ctx.Err() != nil {
@@ -390,6 +425,9 @@ func (r *Report) addTool(name, version string) {
 }
 
 func (e *extractor) one(ctx context.Context, t target) []Result {
+	if t.kind == KindAudio {
+		return []Result{e.oneAudio(ctx, t)}
+	}
 	res := Result{File: t.ev.Path, Declared: t.ev.SHA256 != "", Job: RadioJob}
 	switch t.kind {
 	case traces.KindBlackbox:

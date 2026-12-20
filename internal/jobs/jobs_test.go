@@ -1126,3 +1126,40 @@ func TestDoRunsNothingForACancelledContext(t *testing.T) {
 		t.Fatalf("%d of 200 jobs released their input", n)
 	}
 }
+
+func TestARefusedJobStoresNothingAndIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	s, q := fixture(t, policy())
+	j := job()
+	var runs atomic.Int32
+	j.Run = func(_ context.Context, f *os.File) error {
+		runs.Add(1)
+		_, _ = f.WriteString("partial")
+		return Refuse(errors.New("not the file that was named"))
+	}
+	for range 2 {
+		_, err := q.Do(t.Context(), j, false)
+		if err == nil || !IsRefused(err) || !strings.Contains(err.Error(), "not the file") {
+			t.Fatalf("err %v", err)
+		}
+	}
+	// Nothing is remembered, so the second request ran the job again.
+	if runs.Load() != 2 {
+		t.Fatalf("ran %d times", runs.Load())
+	}
+	path, err := j.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Stat(s.root.FS(), path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the entry directory is left behind: %v", err)
+	}
+	if _, err := s.Lookup(j.Key); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("lookup: %v", err)
+	}
+	// A job that is put right is derived from.
+	j.Run = job().Run
+	if m := mustRun(t, q, j, false); m.Result != "ok" {
+		t.Fatal(m)
+	}
+}

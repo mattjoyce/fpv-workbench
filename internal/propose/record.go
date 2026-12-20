@@ -35,6 +35,10 @@ type definition struct {
 	Schema   *jsonschema.Schema
 	Template string // meta.identity_template, empty when the type has none
 	Zone     string // meta.time_semantics.fact_time.zone
+	// Kinds are the values the schema's kind property admits, when it lists them.
+	// A recording's kind says what recorded it, and which of them is a sound file
+	// is the live definition's to say (rung 7.1).
+	Kinds []string
 }
 
 // compile reads a live manifest into a validator. The check is a preflight that
@@ -68,7 +72,15 @@ func compile(d anam.Definition) (*definition, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: the schema does not compile: %w", d.Type, err)
 	}
-	return &definition{Type: d.Type, Version: d.Version, Schema: sch, Template: m.Meta.Template, Zone: m.Meta.TimeSemantics.FactTime.Zone}, nil
+	var props struct {
+		Properties struct {
+			Kind struct {
+				Enum []string `json:"enum"`
+			} `json:"kind"`
+		} `json:"properties"`
+	}
+	_ = json.Unmarshal(d.Schema, &props) // a schema with no such property lists none
+	return &definition{Type: d.Type, Version: d.Version, Schema: sch, Template: m.Meta.Template, Zone: m.Meta.TimeSemantics.FactTime.Zone, Kinds: props.Properties.Kind.Enum}, nil
 }
 
 // check validates one payload and, for a type with an identity template, that

@@ -359,7 +359,8 @@ func readLocal(dataRoot, name string) (localView, error) {
 	v := localView{id: folder.ID(), hashErrs: map[string]error{}}
 	for _, ev := range folder.Evidence() {
 		lf := localFile{path: ev.Path, kind: kindOf(ev.Path), sha256: ev.SHA256, declared: ev.SHA256 != ""}
-		if !lf.declared && extract.JobFor(ev.Path) != "" {
+		// A recording is a gigabyte on the share, and status never reads it.
+		if !lf.declared && extract.JobFor(ev.Path) != "" && lf.kind != KindAudio {
 			lf.sha256, err = hashFile(dataRoot, ev.Path)
 			if err != nil {
 				v.hashErrs[ev.Path] = err
@@ -395,6 +396,8 @@ func kindOf(p string) string {
 		return KindBlackbox
 	case extract.RadioJob:
 		return KindRadio
+	case extract.AudioJob:
+		return KindAudio
 	}
 	switch strings.ToLower(path.Ext(p)) {
 	case ".mov", ".mp4", ".avi", ".mkv", ".ts":
@@ -448,6 +451,13 @@ func readExtracted(ctx context.Context, cfg config.Config, logs []localFile, dec
 	}
 	for _, f := range logs {
 		job := extract.JobFor(f.path)
+		if job == extract.AudioJob && !f.declared {
+			// Its key is the digest of a gigabyte that status will not read, so the
+			// cache cannot be asked. That is an answer, not a dependency that failed:
+			// the manifests are where the digest is to come from.
+			v.marks[f.path] = Mark{State: Unknown, Reason: "no SHA256SUMS entry names the recording's digest, which is its cache key, and status does not read the whole file to find it; extract reads it, and a manifest lets status answer"}
+			continue
+		}
 		if job == extract.DecodeJob && decoderErr != nil {
 			v.marks[f.path] = Mark{State: Unknown, Reason: "the decoder's version is part of the cache key, and blackbox_decode is not available: " + decoderErr.Error()}
 			v.dependency = true
@@ -581,7 +591,7 @@ func notAligned(kind string) Mark {
 	case KindVideo:
 		return Mark{State: NotApplicable, Reason: "align places blackbox logs; video is placed by rung 3.2"}
 	case KindAudio:
-		return Mark{State: NotApplicable, Reason: "align places blackbox logs; audio is not placed yet"}
+		return Mark{State: NotApplicable, Reason: "align places a recording by the tone of its motors (rung 7.1), and status does not run that fit"}
 	}
 	return Mark{State: NotApplicable}
 }

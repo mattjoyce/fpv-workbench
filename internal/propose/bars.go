@@ -48,6 +48,12 @@ var Bars = map[string]Bar{
 	align.MethodThrottle:    {MinCorrelation: 0.95, MaxResidual: 60},
 	align.MethodPackPowerOn: {MaxResidual: 60, MaxUncertaintyMs: 50, RequireUncertainty: true},
 	align.MethodSticks:      {MinCorrelation: 0.98, MaxResidual: 60},
+	// A recording placed by the tone of its motors has no correlation to hold it
+	// to: the comb of a few lines against a whole spectrum correlates at a few
+	// hundredths even where it is right, and the fit's own bars (score and margin,
+	// in align) are what say it is. The ceiling on the chain's uncertainty is
+	// about twice the worst 12-12 placement's. Provisional, as the others are.
+	align.MethodMotorTone: {MaxUncertaintyMs: 300, RequireUncertainty: true, HeldMargin: 0.5, PreferMargin: 0.2},
 	align.MethodGyroMotion: {MinCorrelation: 0.85, MaxResidual: 0.4, MaxUncertaintyMs: 100, RequireUncertainty: true, HeldMargin: 0.2, PreferMargin: 0.2,
 		HeldCorrelation: 0.01, HeldResidualPx: 0.02},
 }

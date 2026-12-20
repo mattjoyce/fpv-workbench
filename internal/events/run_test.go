@@ -85,3 +85,22 @@ func TestAnEmptySessionThatWasNotExtractedIsAMissedStepAndNotAnEmptyReport(t *te
 		t.Errorf("exit %d ok %v error %q", r.ExitCode(), r.OK, r.Error)
 	}
 }
+
+// Events never uses sound, so a recording that extract has not reached, or that
+// has no digest in a manifest, neither stops it nor is read off the share.
+func TestAnUnextractedRecordingDoesNotStopEvents(t *testing.T) {
+	t.Parallel()
+	cfg := emptyData(t, "2026-01-02-site")
+	dir := filepath.Join(cfg.DataRoot, "flights", "2026-01-02-site", "evidence", "audio")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "261212_001.WAV"), []byte("not read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	version, schema, _ := definitionCopy(t)
+	r := Run(t.Context(), cfg, "2026-01-02-site", Options{Version: "test", Record: record{def: anam.Definition{Type: Type, Version: version, Schema: schema}}})
+	if r.ExitCode() != 0 || !r.OK || strings.Contains(r.Error, "recording") || strings.Contains(r.Error, "WAV") {
+		t.Errorf("exit %d ok %v error %q", r.ExitCode(), r.OK, r.Error)
+	}
+}

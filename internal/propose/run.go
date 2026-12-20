@@ -174,11 +174,24 @@ func proposeSession(ctx context.Context, cfg config.Config, name string, rec Rec
 	}
 	defer func() { _ = tr.Close() }()
 	opt.Log.Info("aligning", "session", name)
-	report := align.RunReader(ctx, cfg, name, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline})
+	// A recording is fitted only when the live definition could take it. Until then
+	// it is held from what the folder lists, with no hash of a gigabyte and no fit.
+	report := align.RunReader(ctx, cfg, name, tr, align.Options{Version: opt.Version, Log: opt.Log, Deadline: opt.Deadline, WithoutAudio: !admitsSound(ctx, rec)})
 	in := Input{Session: name, Version: opt.Version, Folder: folder, Align: report, Traces: tr, Record: rec,
 		Probe: FileProber{DataRoot: cfg.DataRoot, FFprobe: cfg.FFprobe, Timeout: cfg.JobTimeout}}
 	p, err := Propose(ctx, in)
 	return WithRecords(ctx, in, p, err)
+}
+
+// admitsSound says whether the live media.recording lists a kind for a sound file.
+// An Anam that does not answer admits none here, and Propose says it did not answer.
+func admitsSound(ctx context.Context, rec Record) bool {
+	d, err := rec.Definition(ctx, TypeRecording)
+	if err != nil {
+		return false
+	}
+	def, err := compile(d)
+	return err == nil && soundKindOf(def) != ""
 }
 
 // liveRecord is Anam as propose reads it: the client's definitions and the

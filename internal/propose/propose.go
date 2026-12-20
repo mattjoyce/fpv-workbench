@@ -256,6 +256,9 @@ func (b *build) run(ctx context.Context) error {
 	if err := b.recordings(ctx); err != nil {
 		return err
 	}
+	if err := b.soundRecordings(); err != nil {
+		return err
+	}
 	if err := b.videoQuality(ctx); err != nil {
 		return err
 	}

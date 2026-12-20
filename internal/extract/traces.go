@@ -13,6 +13,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
@@ -123,8 +124,8 @@ func (t *Traces) Close() error {
 // needs the decoder named in the config, since its version is part of the key.
 func (t *Traces) Read(ctx context.Context, ev session.Evidence) (traces.File, error) {
 	kind, ok := Kind(ev)
-	if !ok {
-		return traces.File{}, fmt.Errorf("%s is not a log extract reads", ev.Path)
+	if !ok || kind == KindAudio {
+		return traces.File{}, fmt.Errorf("%s is not a log extract reads as traces", ev.Path)
 	}
 	return t.readKind(ctx, ev, kind)
 }
@@ -155,29 +156,9 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 			return traces.File{}, err
 		}
 	}
-	key := cacheKey(kind, digest, version)
-	m, err := t.store.Lookup(key)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return traces.File{}, ErrNotExtracted
-	case errors.Is(err, jobs.ErrDamaged):
-		return traces.File{}, fmt.Errorf("%w: %w: %w", ErrCache, ErrUnverified, err)
-	case err != nil:
-		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
-	case m.Result != StatusOK:
-		return traces.File{}, &FailedError{File: ev.Path, Reason: m.Reason, RetryMayHelp: m.Retryable}
-	}
-	// The bytes parsed are the bytes the manifest describes, as extract checks
-	// before it reuses an entry, so a replaced output is not placed and an older
-	// entry with no digest is extracted again.
-	data, err := t.store.ReadVerified(key)
-	switch {
-	case errors.Is(err, jobs.ErrNoOutputDigest):
-		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is older and records no output digest: %w", ErrCache, ErrUnverified, err)
-	case errors.Is(err, jobs.ErrDamaged):
-		return traces.File{}, fmt.Errorf("%w: %w: the cache entry is damaged or its output is not the recorded one: %w", ErrCache, ErrUnverified, err)
-	case err != nil:
-		return traces.File{}, fmt.Errorf("%w: %w", ErrCache, err)
+	data, err := t.entry(ev, cacheKey(kind, digest, version))
+	if err != nil {
+		return traces.File{}, err
 	}
 	file, err := traces.Read(bytes.NewReader(data))
 	if err != nil {
@@ -187,6 +168,62 @@ func (t *Traces) readKind(ctx context.Context, ev session.Evidence, kind string)
 		return traces.File{}, errors.New("cached trace kind differs from cache key")
 	}
 	return file, nil
+}
+
+// entry reads the verified output of a cache entry. A missing entry is
+// ErrNotExtracted, a failed one a *FailedError, and one that cannot be believed
+// or read an ErrCache.
+func (t *Traces) entry(ev session.Evidence, key resolver.Key) ([]byte, error) {
+	m, err := t.store.Lookup(key)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrNotExtracted
+	case errors.Is(err, jobs.ErrDamaged):
+		return nil, fmt.Errorf("%w: %w: %w", ErrCache, ErrUnverified, err)
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrCache, err)
+	case m.Result != StatusOK:
+		return nil, &FailedError{File: ev.Path, Reason: m.Reason, RetryMayHelp: m.Retryable}
+	}
+	// The bytes parsed are the bytes the manifest describes, as extract checks
+	// before it reuses an entry, so a replaced output is not placed and an older
+	// entry with no digest is extracted again.
+	data, err := t.store.ReadVerified(key)
+	switch {
+	case errors.Is(err, jobs.ErrNoOutputDigest):
+		return nil, fmt.Errorf("%w: %w: the cache entry is older and records no output digest: %w", ErrCache, ErrUnverified, err)
+	case errors.Is(err, jobs.ErrDamaged):
+		return nil, fmt.Errorf("%w: %w: the cache entry is damaged or its output is not the recorded one: %w", ErrCache, ErrUnverified, err)
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrCache, err)
+	}
+	return data, nil
+}
+
+// ReadSpectrum reads the cached spectrum of a recording, as Read reads the
+// traces of a log: no job is run and the heavy slot is never taken. A recording
+// whose digest the manifests declare costs no read of the share. One that has
+// none is read whole once, to learn its key, as Digest does.
+func (t *Traces) ReadSpectrum(ctx context.Context, ev session.Evidence) (spectrum.File, error) {
+	if kind, ok := Kind(ev); !ok || kind != KindAudio {
+		return spectrum.File{}, fmt.Errorf("%s is not a recording extract reads", ev.Path)
+	}
+	if t.empty {
+		return spectrum.File{}, ErrNotExtracted
+	}
+	digest, err := t.Digest(ctx, ev)
+	if err != nil {
+		return spectrum.File{}, err
+	}
+	data, err := t.entry(ev, AudioKey(digest))
+	if err != nil {
+		return spectrum.File{}, err
+	}
+	f, err := spectrum.Read(bytes.NewReader(data))
+	if err != nil {
+		return spectrum.File{}, fmt.Errorf("cached spectrum of %s: %w", ev.Path, err)
+	}
+	return f, nil
 }
 
 // Digest is the sha256 the cache key of a file uses: the one its manifest
