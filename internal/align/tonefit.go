@@ -119,11 +119,7 @@ func fitTone(ctx context.Context, p *prepared, logs []*toneLog) (toneResult, err
 		return res, nil
 	}
 	res.S0Ms, res.Shifts = s0, k
-	var all [nHarmonics]bool
-	for i := range all {
-		all[i] = true
-	}
-	cv, err := toneCoarse(ctx, mt, h, logs, s0, k, all)
+	cv, err := toneCoarse(ctx, mt, h, logs, s0, k, allMultiples())
 	if err != nil {
 		return res, err
 	}
@@ -264,6 +260,14 @@ func (fs *fineScan) describe(ctx context.Context, res *toneResult, floorDB float
 		lf.Correlation, lf.Audible, lf.ResidualPct = ld.corr, ld.audible, ld.residual
 	}
 	return nil
+}
+
+// allMultiples is every multiple of the rotation, as the first pass scores them.
+func allMultiples() (all [nHarmonics]bool) {
+	for i := range all {
+		all[i] = true
+	}
+	return all
 }
 
 func zhAt(zh []standard, k int) []float64 {

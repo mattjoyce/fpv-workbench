@@ -350,12 +350,7 @@ func (in input) placeAudioResult(ctx context.Context, res *Result, f loaded, log
 
 // audioOutcome turns the fit into placements and a summary.
 func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File, r toneResult, cb []clipBox, tl []*toneLog, hasHeader bool) {
-	step := int(math.Round(r.StepS * 1000))
-	sum.Search = &AudioSearch{FromMs: r.S0Ms, ToMs: r.S0Ms + int64(step)*int64(max(0, r.Shifts-1)), StepMs: step, Shifts: r.Shifts, MinOverlapS: minOverlapS}
-	sum.Search.SpanS = float64(sum.Search.ToMs-sum.Search.FromMs) / 1000
-	if r.Session != nil {
-		sum.Search.Tried = r.Session.Tried
-	}
+	sum.Search = searchSummary(r)
 	sum.Harmonics, sum.Continuous = r.Harmonics, r.Continuous
 	if r.Session != nil {
 		sum.Session = sessionSummary(r.Session)
@@ -413,6 +408,17 @@ func (in input) audioOutcome(res *Result, sum *AudioSummary, spec spectrum.File,
 		sum.Outcome, sum.Reason = "unplaced", ReasonNoToneFit
 		sum.Detail = note
 	}
+}
+
+// searchSummary says how far, and in what step, the recording was looked for.
+func searchSummary(r toneResult) *AudioSearch {
+	step := int(math.Round(r.StepS * 1000))
+	se := &AudioSearch{FromMs: r.S0Ms, ToMs: r.S0Ms + int64(step)*int64(max(0, r.Shifts-1)), StepMs: step, Shifts: r.Shifts, MinOverlapS: minOverlapS}
+	se.SpanS = float64(se.ToMs-se.FromMs) / 1000
+	if r.Session != nil {
+		se.Tried = r.Session.Tried
+	}
+	return se
 }
 
 // sessionSummary is the fit of all the logs as the report has it.
