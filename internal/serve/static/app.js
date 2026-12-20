@@ -992,6 +992,14 @@ const setChrome = () => {
   const foot = document.querySelector(".timeline");
   const px = Math.ceil(box.top + window.scrollY + (last - box.bottom) + (foot ? foot.offsetHeight : 0) + CHROME_SLACK);
   stageEl.style.setProperty("--chrome", `${px}px`);
+  // The side panel runs from where it starts in the page, level with the stage (it is sticky, so its own
+  // rectangle moves with the scroll; the stage's does not), to the timeline.
+  const aside = document.querySelector("aside");
+  if (aside) {
+    const top = stageEl.getBoundingClientRect().top + window.scrollY;
+    const h = Math.max(240, Math.floor(window.innerHeight - top - (foot ? foot.offsetHeight : 0) - CHROME_SLACK));
+    aside.style.setProperty("--aside-h", `${h}px`);
+  }
   updateGrip();
 };
 {
