@@ -24,6 +24,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
 )
@@ -40,8 +41,13 @@ const ReportSchema = "workbench.align/1"
 // own: the reference, the chain to the radio clock, the correlation's margin,
 // the residual in pixels and the clip's clock rate. A reader of version 2 takes
 // every placement for a blackbox log's, so it must not be handed a clip's. A
-// blackbox placement is unchanged but for the number.
-const PlacementSchema = "workbench.placement/3"
+// blackbox placement is unchanged but for the number. Version 4 added a third
+// kind, a Zoom recording placed on a blackbox log by the tone of its motors
+// (Kind "audio"), whose offset is the recording's first sample less the log's
+// first frame and which carries the sound's travel time in it, as no clip's
+// does. A reader of version 3 would take its offset for a picture's, so the
+// number changed again, and log and clip placements are unchanged but for it.
+const PlacementSchema = "workbench.placement/4"
 
 // The job names of the results.
 const (
@@ -148,6 +154,11 @@ type Summary struct {
 	ClipsPlaced    int `json:"clips_placed"`
 	ClipsUnplaced  int `json:"clips_unplaced"`
 	ClipPlacements int `json:"clip_placements"`
+	// AudioPlaced and AudioUnplaced count the recordings, and AudioPlacements
+	// their placements on blackbox logs.
+	AudioPlaced     int `json:"audio_placed"`
+	AudioUnplaced   int `json:"audio_unplaced"`
+	AudioPlacements int `json:"audio_placements"`
 }
 
 // Result is the outcome of the job on one file. A blackbox file's result lists
@@ -167,6 +178,10 @@ type Result struct {
 	// placement of it on a blackbox log, and what became of it.
 	ClipPlacements []ClipPlacement `json:"clip_placements,omitempty"`
 	Clip           *ClipSummary    `json:"clip,omitempty"`
+	// AudioPlacements and Audio are a recording's result (job audio-align): every
+	// placement of it on a blackbox log, and what became of it.
+	AudioPlacements []AudioPlacement `json:"audio_placements,omitempty"`
+	Audio           *AudioSummary    `json:"audio,omitempty"`
 	// Warnings say what a reader of the result must know, such as that a file
 	// repeats logs of other files.
 	Warnings []string `json:"warnings,omitempty"`
@@ -251,7 +266,7 @@ func run(ctx context.Context, cfg config.Config, name string, opt Options, open 
 	var files []loaded
 	for _, ev := range folder.Evidence() {
 		kind, ok := extract.Kind(ev)
-		if !ok || (kind == traces.KindVideo && opt.WithoutVideo) || kind == extract.KindAudio {
+		if !ok || (kind == traces.KindVideo && opt.WithoutVideo) || (kind == extract.KindAudio && opt.WithoutAudio) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -266,7 +281,7 @@ func run(ctx context.Context, cfg config.Config, name string, opt Options, open 
 		r.Error, r.code = "interrupted before the last file was read", 3
 	}
 	if r.code == 0 {
-		r.assemble(in, files)
+		r.assemble(ctx, in, files)
 	}
 	r.finish()
 	return r
@@ -279,6 +294,8 @@ type loaded struct {
 	radio  *radio
 	boxes  []*box
 	series *video.Series
+	// spec is a recording's spectrum.
+	spec   *spectrum.File
 	status string // empty when the traces were read
 	reason string
 	retry  bool
@@ -300,6 +317,13 @@ const (
 type TraceReader interface {
 	Read(ctx context.Context, ev session.Evidence) (traces.File, error)
 	Digest(ctx context.Context, ev session.Evidence) (string, error)
+}
+
+// SpectrumReader is what align reads a recording's spectrum through, when the
+// trace reader it was given can: *extract.Traces can. A reader that cannot
+// leaves the recordings unread, with that said.
+type SpectrumReader interface {
+	ReadSpectrum(ctx context.Context, ev session.Evidence) (spectrum.File, error)
 }
 
 type loader struct {
@@ -332,7 +356,19 @@ func (l *loader) notAnswering(err error) {
 
 func (l *loader) read(out loaded) loaded {
 	ev, kind := out.ev, out.kind
-	f, err := l.tr.Read(l.ctx, ev)
+	var f traces.File
+	var sf spectrum.File
+	var err error
+	if kind == extract.KindAudio {
+		sr, ok := l.tr.(SpectrumReader)
+		if !ok {
+			out.status, out.reason, out.retry, out.code = StatusSkipped, "this trace reader cannot read a recording's spectrum", false, exitDependency
+			return out
+		}
+		sf, err = sr.ReadSpectrum(l.ctx, ev)
+	} else {
+		f, err = l.tr.Read(l.ctx, ev)
+	}
 	var failed *extract.FailedError
 	switch {
 	case err == nil:
@@ -364,6 +400,8 @@ func (l *loader) read(out loaded) loaded {
 		return out
 	}
 	switch kind {
+	case extract.KindAudio:
+		out.spec = &sf
 	case traces.KindRadio:
 		if out.radio, err = readRadio(ev.Path, out.ev.SHA256, f); err != nil {
 			out.status, out.reason = StatusFailed, err.Error()
@@ -402,8 +440,11 @@ func readRadio(file, sha string, f traces.File) (*radio, error) {
 
 // slim keeps the columns the fit reads, so the rest can be freed.
 func slim(l traces.Log) traces.Log {
-	keep := []string{"time_us", "rc_roll", "rc_pitch", "rc_yaw", "rc_throttle"}
+	keep := []string{"time_us", "rc_roll", "rc_pitch", "rc_yaw", "rc_throttle", "erpm_0", "erpm_1", "erpm_2", "erpm_3"}
 	out := traces.Log{Index: l.Index, Rows: l.Rows, DurationUs: l.DurationUs}
+	if p, ok := l.Info["motor_poles"]; ok {
+		out.Info = map[string]string{"motor_poles": p}
+	}
 	for _, name := range keep {
 		if c, ok := l.Column(name); ok {
 			out.Columns = append(out.Columns, c)
@@ -458,7 +499,7 @@ func (in *input) collect(files []loaded) (blocked string, blockedCode int) {
 	return blocked, blockedCode
 }
 
-func (r *Report) assemble(in input, files []loaded) {
+func (r *Report) assemble(ctx context.Context, in input, files []loaded) {
 	blocked, blockedCode := in.collect(files)
 	var out outcome
 	if blocked == "" {
@@ -474,6 +515,8 @@ func (r *Report) assemble(in input, files []loaded) {
 			res.Job = RadioJob
 		case traces.KindVideo:
 			res.Job = VideoJob
+		case extract.KindAudio:
+			res.Job = AudioJob
 		}
 		switch {
 		case f.status != "":
@@ -483,6 +526,8 @@ func (r *Report) assemble(in input, files []loaded) {
 			res.Status = StatusOK
 		case f.kind == traces.KindVideo:
 			in.placeClipResult(&res, f, logs, fits[f.ev.Path], shared[f.ev.Path])
+		case f.kind == extract.KindAudio:
+			in.placeAudioResult(ctx, &res, f, logs)
 		default:
 			res.Status = StatusOK
 			for _, b := range f.boxes {
@@ -520,6 +565,14 @@ func (r *Report) finish() {
 		r.Summary.Placed += len(res.Placements)
 		r.Summary.Duplicates += len(res.Duplicates)
 		r.Summary.ClipPlacements += len(res.ClipPlacements)
+		r.Summary.AudioPlacements += len(res.AudioPlacements)
+		if res.Audio != nil {
+			if res.Audio.Outcome == "placed" {
+				r.Summary.AudioPlaced++
+			} else {
+				r.Summary.AudioUnplaced++
+			}
+		}
 		if res.Clip != nil {
 			if res.Clip.Outcome == "placed" {
 				r.Summary.ClipsPlaced++

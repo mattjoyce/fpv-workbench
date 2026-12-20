@@ -29,7 +29,7 @@ func TestAClipIsPlacedOnTheLogItFitsAndChainedToTheRadioClock(t *testing.T) {
 		t.Fatalf("%+v", sum)
 	}
 	p := made[0]
-	if p.Schema != "workbench.placement/3" || p.Kind != "clip" || p.Method != MethodGyroMotion || p.File != "video/VID1.mov" || p.ReferenceFile != "a.bbl" || p.ReferenceLog != 1 || p.RadioFile != "radio.csv" {
+	if p.Schema != "workbench.placement/4" || p.Kind != "clip" || p.Method != MethodGyroMotion || p.File != "video/VID1.mov" || p.ReferenceFile != "a.bbl" || p.ReferenceLog != 1 || p.RadioFile != "radio.csv" {
 		t.Errorf("%+v", p)
 	}
 	if math.Abs(float64(p.OffsetMs)+25200) > 3 {
