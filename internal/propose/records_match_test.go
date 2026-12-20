@@ -106,13 +106,13 @@ func TestPacksAreMatchedToFlightsByTheArmsTheyShare(t *testing.T) {
 }
 
 // A disarm is at the end of the arm and a landing a few seconds before it, and an
-// arm is where a turtle is. An arm, a disarm or a turtle flip is matched to its own
-// kind and no other, in either direction, so no new class takes an id that an event
-// of an old class holds, and none of the old ones takes one of theirs.
-func TestAnArmADisarmAndATurtleFlipAreMatchedToTheirOwnKindOnly(t *testing.T) {
+// arm is where a turtle is. An arm or a disarm is matched to its own kind and no
+// other, in either direction, so no new class takes an id that an event of an old
+// class holds, and none of the old ones takes one of theirs.
+func TestAnArmAndADisarmAreMatchedToTheirOwnKindOnly(t *testing.T) {
 	t.Parallel()
-	for _, own := range []string{"arm", "disarm", "turtle-flip"} {
-		for _, other := range []string{"crash", "landing", "turtle", "manoeuvre"} {
+	for _, own := range []string{"arm", "disarm"} {
+		for _, other := range []string{"crash", "landing", "turtle", "turtle-flip", "manoeuvre"} {
 			if got := matchEvents([]detectedAt{det("bblog:a/1", own, 30)}, []liveAt{held("x", "bblog:a/1", other, 30.2)}, MatchToleranceS); len(got) != 0 {
 				t.Errorf("a detected %s took a live %s", own, other)
 			}
@@ -123,5 +123,23 @@ func TestAnArmADisarmAndATurtleFlipAreMatchedToTheirOwnKindOnly(t *testing.T) {
 		if got := matchEvents([]detectedAt{det("bblog:a/1", own, 30)}, []liveAt{held("x", "bblog:a/1", own, 30.2)}, MatchToleranceS); len(got) != 1 || !got[0].sameKind {
 			t.Errorf("a detected %s did not take its own: %+v", own, got)
 		}
+	}
+}
+
+// A turtle flip is the jolt itself. Where Anam holds a crash or a knock at that
+// jolt, the flip pairs with it as a kind difference (held for a person), and does
+// not mint a second fact for the one jolt. It never pairs with the arm's turtle.
+func TestATurtleFlipPairsWithACrashAtItsJoltButNotWithTheTurtle(t *testing.T) {
+	t.Parallel()
+	for _, other := range []string{"crash", "landing", "manoeuvre"} {
+		if got := matchEvents([]detectedAt{det("bblog:a/1", "turtle-flip", 30)}, []liveAt{held("x", "bblog:a/1", other, 30.2)}, MatchToleranceS); len(got) != 1 || got[0].sameKind {
+			t.Errorf("a detected turtle-flip against a live %s: %+v, want one pair of different kinds", other, got)
+		}
+	}
+	if got := matchEvents([]detectedAt{det("bblog:a/1", "turtle-flip", 0.2)}, []liveAt{held("x", "bblog:a/1", "turtle", 0)}, MatchToleranceS); len(got) != 0 {
+		t.Errorf("a detected turtle-flip took the live turtle: %+v", got)
+	}
+	if got := matchEvents([]detectedAt{det("bblog:a/1", "turtle", 0)}, []liveAt{held("x", "bblog:a/1", "turtle-flip", 0.2)}, MatchToleranceS); len(got) != 0 {
+		t.Errorf("a detected turtle took a live turtle-flip: %+v", got)
 	}
 }

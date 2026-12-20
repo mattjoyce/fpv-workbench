@@ -321,9 +321,10 @@ func (b *recBuild) measureEvent(id, flightID, log string, e events.Event) Flight
 	}
 	// What the workbench found in the accelerometer is read into the evidence, and
 	// not seen in it (review Q4: it goes to Anam marked inferred, for Matt to correct
-	// by supersession). A radio log that logged the arm refused is the record's own,
-	// and an arm or a disarm is the first or last frame of a log, read and not classed.
-	if e.Class != events.Blocked && e.Class != events.Armed && e.Class != events.Disarmed {
+	// by supersession). An arm or a disarm is too, since its detail gives the craft's
+	// attitude from the accelerometer. A radio log that logged the arm refused is the
+	// record's own.
+	if e.Class != events.Blocked {
 		yes := true
 		ev.Inferred, ev.Note = &yes, inferredNote()
 	}

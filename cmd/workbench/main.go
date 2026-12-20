@@ -85,8 +85,8 @@ const usage = `usage: workbench <command>
                            --no-video extracts logs only)
   align <session>          place blackbox logs on the radio clock by throttle fit and find
                            the packs (JSON report on stdout; reads the cache extract filled)
-  events <session>         find the session's crashes, knocks, pulls, turtles, blocked arms
-                           and mode changes in the cache, with each one's clip and clip time
+  events <session>         find the session's arms, disarms, crashes, knocks, pulls, turtles,
+                           turtle flips, blocked arms and mode changes in the cache, with each one's clip and clip time
                            (needs Anam for the definition the kinds are checked against;
                            posts nothing; JSON report on stdout)
   propose <session> [--out folder] [--dry-run]

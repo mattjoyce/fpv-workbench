@@ -12,7 +12,7 @@ const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v
 const evColor = (e) => css(e.kind === "crash" && e.severity !== "major" ? "--knock" : (KIND_COLOR[e.kind] || "--info"));
 const evLabel = (e) => (e.kind === "crash" && e.severity !== "major" ? "knock" : e.kind === "rearm-attempt" ? "blocked" : e.kind === "manoeuvre" ? "pull" : e.kind);
 
-// Arm and disarm are not Anam facts. The page derives them from the blackbox logs: one log is one arm, at
+// Arm and disarm are Anam kinds, but most sessions hold none yet. The page derives them from the blackbox logs: one log is one arm, at
 // `start` (the same instant as the log's `at`) and ending `duration_s` later. Each carries `derived: true`
 // and a synthetic id (`arm:<log id>`, `disarm:<log id>`) so nothing mistakes it for an Anam event id.
 // A log with no usable duration gets an arm and no disarm. Where Anam holds an arm or a disarm for a log, that one
