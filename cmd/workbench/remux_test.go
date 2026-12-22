@@ -128,7 +128,7 @@ func TestRemuxOneClipByID(t *testing.T) {
 		}
 	}
 	_, _, err := r.run("2026-01-02-site", "--clip", "rec:cccccccccccc")
-	if code := exitCode(err); code != 2 || !strings.Contains(err.Error(), "not a recording") {
+	if code := exitCode(err); code != 2 || !strings.Contains(err.Error(), "not a video recording") {
 		t.Fatalf("an unknown clip exited %d: %v", code, err)
 	}
 	if _, _, err := r.run("2026-01-02-site", "--clip", "banana"); exitCode(err) != 2 {
