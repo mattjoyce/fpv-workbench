@@ -46,6 +46,7 @@ type fields struct {
 	SiteID    string  `json:"site_id"`
 	Context   *string `json:"context"`
 	Path      string  `json:"path"`
+	Kind      string  `json:"kind"`
 	SHA256    string  `json:"sha256"`
 	File      struct {
 		Path   string `json:"path"`

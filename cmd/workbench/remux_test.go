@@ -201,6 +201,7 @@ func TestRecordingsReadsTheFactsOfASnapshot(t *testing.T) {
 		{Type: typeRecording, Payload: `{"id":"rec:aaaaaaaaaaaa","path":"flights/x/evidence/video/a.mov","sha256":"` + strings.Repeat("a", 64) + `"}`},
 		{Type: typeRecording, Payload: `{"id":"rec:bbbbbbbbbbbb"}`},
 		{Type: typeRecording, Payload: `[]`},
+		{Type: typeRecording, Payload: `{"id":"rec:cccccccccccc","kind":"sound","path":"flights/x/evidence/audio/a.WAV"}`},
 	})
 	got := recordings(snap)
 	if len(got) != 3 || got[0].ID != "rec:aaaaaaaaaaaa" || got[0].Path != "flights/x/evidence/video/a.mov" || got[0].SHA256 != strings.Repeat("a", 64) || got[1].Path != "" || got[2] != (clip.Clip{}) {

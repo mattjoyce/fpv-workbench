@@ -13,6 +13,9 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
+// kindSound is the media.recording kind of a sound recording, which has no video.
+const kindSound = "sound"
+
 var recordingHex = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // remuxKey is the key the remux command makes entries under, so a clip it made
@@ -31,7 +34,7 @@ func (s *server) video(w http.ResponseWriter, r *http.Request) error {
 		return problem(400, "bad id")
 	}
 	f, ok := v.Snap.find(typeRecording, "rec:"+hex)
-	if !ok || s.store == nil {
+	if !ok || f.Kind == kindSound || s.store == nil {
 		return problem(404, "no video")
 	}
 	key, err := remuxKey(f, v.Tools)

@@ -1,0 +1,33 @@
+package serve
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"testing"
+)
+
+// A sound recording starts before the clips of its session, so a page that
+// took it for a clip waited on a remux that could never be made.
+func TestSoundRecordingIsNoClip(t *testing.T) {
+	t.Parallel()
+	sound := fact{raw: json.RawMessage(`{}`), fields: fields{ID: "rec:eeeeeeeeeeee", At: "2026-01-02T10:00:00Z", Kind: kindSound}}
+	clip := fact{raw: json.RawMessage(`{}`), fields: fields{ID: "rec:ffffffffffff", At: "2026-01-02T10:01:00Z", Kind: "dvr"}}
+	got := timedObjects([]fact{sound, clip}, "recording")
+	if _, ok := got[0]["url"]; ok || got[1]["url"] != "/video/ffffffffffff" {
+		t.Fatalf("%v", got)
+	}
+
+	store, _ := testStore(t)
+	snap := fixture(t)
+	snap.facts[typeRecording] = append(snap.facts[typeRecording], sound)
+	h := newHolder()
+	h.value.Store(&View{Snap: snap})
+	srv := server{views: h, store: store, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := httptest.NewRecorder()
+	srv.handler().ServeHTTP(w, httptest.NewRequest("GET", "/video/eeeeeeeeeeee", nil))
+	if w.Code != 404 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}

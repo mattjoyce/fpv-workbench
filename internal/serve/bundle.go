@@ -112,6 +112,9 @@ func timedObjects(facts []fact, kind string) []map[string]any {
 		case "flight":
 			out[i]["end"] = instant(f.end())
 		case "recording":
+			if f.Kind == kindSound {
+				continue
+			}
 			_, hex, _ := strings.Cut(f.ID, ":")
 			out[i]["url"] = "/video/" + hex
 		}
