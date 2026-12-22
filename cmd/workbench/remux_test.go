@@ -128,7 +128,7 @@ func TestRemuxOneClipByID(t *testing.T) {
 		}
 	}
 	_, _, err := r.run("2026-01-02-site", "--clip", "rec:cccccccccccc")
-	if code := exitCode(err); code != 2 || !strings.Contains(err.Error(), "not a recording") {
+	if code := exitCode(err); code != 2 || !strings.Contains(err.Error(), "not a video recording") {
 		t.Fatalf("an unknown clip exited %d: %v", code, err)
 	}
 	if _, _, err := r.run("2026-01-02-site", "--clip", "banana"); exitCode(err) != 2 {
@@ -201,6 +201,7 @@ func TestRecordingsReadsTheFactsOfASnapshot(t *testing.T) {
 		{Type: typeRecording, Payload: `{"id":"rec:aaaaaaaaaaaa","path":"flights/x/evidence/video/a.mov","sha256":"` + strings.Repeat("a", 64) + `"}`},
 		{Type: typeRecording, Payload: `{"id":"rec:bbbbbbbbbbbb"}`},
 		{Type: typeRecording, Payload: `[]`},
+		{Type: typeRecording, Payload: `{"id":"rec:cccccccccccc","kind":"sound","path":"flights/x/evidence/audio/a.WAV"}`},
 	})
 	got := recordings(snap)
 	if len(got) != 3 || got[0].ID != "rec:aaaaaaaaaaaa" || got[0].Path != "flights/x/evidence/video/a.mov" || got[0].SHA256 != strings.Repeat("a", 64) || got[1].Path != "" || got[2] != (clip.Clip{}) {

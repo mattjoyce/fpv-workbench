@@ -34,8 +34,9 @@ import (
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":       "fd424843549001e30338dc8c03ded5b66b041b668c11bf214eb9a8f552d4ddaa",
-		"app.js":        "0df74768127e76800a6b43709a1edb7a216c752f9385e78df61338d7f84c8f53",
+		"app.css": "fd424843549001e30338dc8c03ded5b66b041b668c11bf214eb9a8f552d4ddaa",
+		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
+		"app.js":        "9d177dca4466eee40cf97de0f8aca180e7e9e7abb0de306a90d2fbb81b5c4fc7",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"motorsound.js": "d6d7ae544fadd7c15bb9f9f4b53855f008dd17929be4feef3d3e2cda85214a86",
 		"index.html":    "ce68293088a83923c0e4c95f2783e523163446547eb165170ba97a68711db690"} {

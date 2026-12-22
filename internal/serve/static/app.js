@@ -74,7 +74,7 @@ function lowerBound(a, v) { let lo = 0, hi = a.length; while (lo < hi) { const m
 
 // ------------------------------------------------------------------ references
 function refAt(t) {
-  const r = B.recordings.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
+  const r = B.clips.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
   const b = B.blackbox.find((b) => t >= b.start - 0.05 && t <= b.start + b.duration_s + 0.05);
   const f = B.flights.find((f) => t >= f.start - 20 && t <= f.end + 20);
   return { t, clock: fmt(t), clip: r ? r.path.split("/").pop() : null, clipT: r ? t - r.start : null,
@@ -156,6 +156,8 @@ async function init() {
 async function openSession(sid, tParam) {
   B = await getJSON(`/api/session?id=${encodeURIComponent(sid)}`);
   B.recordings.sort((a, b) => a.start - b.start);
+  // A sound recording is a media.recording too, and it is no video: only clips go on screen.
+  B.clips = B.recordings.filter((r) => r.kind !== "sound");
   B.events.push(...armEvents(B));
   B.events.sort((a, b) => a.t - b.t); // stable: an Anam event and a derived one at the same instant keep their order
   B.events.forEach((e) => (e.label = evLabel(e)));
@@ -166,12 +168,12 @@ async function openSession(sid, tParam) {
   $("loading").hidden = true;
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   window.workbenchLanes.load(B, scrubber);
-  const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.recordings[0]?.start ?? Date.parse(B.session.at) / 1000));
+  const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.clips[0]?.start ?? Date.parse(B.session.at) / 1000));
   await seek(t ?? B.flights[0]?.start, false);
 }
 
 // ------------------------------------------------------------------ time and video
-const recAt = (t) => B.recordings.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
+const recAt = (t) => B.clips.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
 const flightAt = (t) => B.flights.find((f) => t >= f.start - 20 && t <= f.end + 20)
   || B.flights.reduce((best, f) => (!best || Math.abs(f.start - t) < Math.abs(best.start - t) ? f : best), null);
 
@@ -227,8 +229,8 @@ function tick() {
   requestAnimationFrame(tick);
 }
 video.addEventListener("ended", () => {
-  const i = B.recordings.indexOf(rec);
-  const next = B.recordings[i + 1];
+  const i = B.clips.indexOf(rec);
+  const next = B.clips[i + 1];
   if (next && next.start - (rec.start + (rec.duration_s || 0)) < 120) seek(next.start, true);
 });
 video.addEventListener("error", () => {
@@ -660,13 +662,13 @@ function jumpEvent(dir) {
 let stripScale = null;
 function drawStrip() {
   const el = $("strip");
-  const t0 = Math.min(...B.flights.map((f) => f.start), ...B.recordings.map((r) => r.start)) - 20;
-  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.recordings.map((r) => r.start + (r.duration_s || 0))) + 20;
+  const t0 = Math.min(...B.flights.map((f) => f.start), ...B.clips.map((r) => r.start)) - 20;
+  const t1 = Math.max(...B.flights.map((f) => f.end), ...B.clips.map((r) => r.start + (r.duration_s || 0))) + 20;
   if (!(t1 > t0)) { el.innerHTML = ""; stripScale = null; return; } // no flight and no clip: nothing to draw
   const W = 1000, H = 56, X = (t) => ((t - t0) / (t1 - t0)) * W;
   stripScale = { t0, t1, X };
   let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-  for (const r of B.recordings) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + (r.duration_s || 0)) - X(r.start)}" height="8" fill="#3a4550"/>`;
+  for (const r of B.clips) s += `<rect x="${X(r.start)}" y="2" width="${X(r.start + (r.duration_s || 0)) - X(r.start)}" height="8" fill="#3a4550"/>`;
   for (const f of B.flights) s += `<text x="${X(f.start) + 2}" y="54" fill="#8b96a1" font-size="9">pack ${esc(f.pack)}</text>`;
   for (const b of B.blackbox) {
     const turtle = B.events.some((e) => e.log_id === b.id && e.kind === "turtle");
@@ -783,7 +785,7 @@ function drawMap() {
 function drawNotes() {
   const s = B.session, site = B.site;
   $("summary").innerHTML = `<p><b>${esc(s.title)}</b>, ${esc(site?.name ?? s.site_id)}. ${fmt(Date.parse(s.at) / 1000, 0)} to ${s.ended_at ? fmt(Date.parse(s.ended_at) / 1000, 0) : "?"}.
-    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.recordings.length} clips.</p><p>${esc(s.summary)}</p><p class="muted">${esc(s.conditions)}</p>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}`;
+    ${B.flights.length} packs, ${B.blackbox.length} arms, ${B.clips.length} clips.</p><p>${esc(s.summary)}</p><p class="muted">${esc(s.conditions)}</p>${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}`;
   $("findings").innerHTML = B.findings.map((f) => `<li><b>${esc(f.title)}</b><br><span class="muted">${esc(f.statement)}</span></li>`).join("") || "<li class=muted>None</li>";
 }
 

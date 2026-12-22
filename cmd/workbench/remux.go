@@ -120,14 +120,14 @@ func sessionClips(ctx context.Context, cfg config.Config, name, want string, rea
 			return []clip.Clip{c}, nil
 		}
 	}
-	return nil, fmt.Errorf("%s is not a recording of session %s", want, name)
+	return nil, fmt.Errorf("%s is not a video recording of session %s", want, name)
 }
 
 // typeRecording is the Anam type of a recording fact.
 const typeRecording = "media.recording"
 
-// recordings lists the recording facts of a session snapshot in the order Anam
-// served them. A fact that cannot be read is kept with what it has, so the run
+// recordings lists the video recording facts of a session snapshot in the order
+// Anam served them. A sound recording has no video to remux and is left out. A fact that cannot be read is kept with what it has, so the run
 // can say which one failed.
 func recordings(s session.Snapshot) []clip.Clip {
 	var out []clip.Clip
@@ -139,8 +139,12 @@ func recordings(s session.Snapshot) []clip.Clip {
 			ID     string `json:"id"`
 			Path   string `json:"path"`
 			SHA256 string `json:"sha256"`
+			Kind   string `json:"kind"`
 		}
 		_ = json.Unmarshal([]byte(f.Payload), &p) // A bad payload leaves the fields empty, and the run reports the clip.
+		if p.Kind == "sound" {
+			continue
+		}
 		out = append(out, clip.Clip{ID: p.ID, Path: p.Path, SHA256: p.SHA256})
 	}
 	return out
