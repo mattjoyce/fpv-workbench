@@ -28,13 +28,17 @@ import (
 // scrub releases the scrubber.
 // Rung 4.4 (app.js only): an Anam disarm for a log replaces the page's derived one as an Anam arm does, and
 // turtle-flip has the turtle colour.
+// Rung 7.3 adds the motor sound: motorsound.js (the trainer's four-motor engine and its controller, a new pinned file), a
+// toggle, volume and note beside the sticks toggle in index.html, a rule in app.css, and in app.js the wiring (the pack
+// keeps the motor commands, eRPM and poles; every update hands the session time to the controller).
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css":    "807a5aa926f2f51b9fae88b23c85316f68151b8706ade40216c7e3741f05c935",
-		"app.js":     "c33211de5a098da1e9dd5951301a43b3eb2c7c24b1e1e2dfa3061d43459d1b56",
-		"lanes.js":   "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"index.html": "625b741bee38342fd8ffca9bc633d0e8890c14cf861ef38a83aaec7578e4087c"} {
+		"app.css":       "fd424843549001e30338dc8c03ded5b66b041b668c11bf214eb9a8f552d4ddaa",
+		"app.js":        "d6cad51c889a0f82acf65522ddda3b6f7191460c1a6cbd7100bfb77e61cad045",
+		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
+		"motorsound.js": "a895b2d84142d2982b55d8b87b18623310d3ffef339047b3307a38b67756935a",
+		"index.html":    "ce68293088a83923c0e4c95f2783e523163446547eb165170ba97a68711db690"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -47,7 +51,7 @@ func TestPageIsPinned(t *testing.T) {
 func TestStaticRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHandler(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/../embed.go": 404, "/missing": 404} {
+	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/motorsound.js": 200, "/static/../embed.go": 404, "/missing": 404} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code {
