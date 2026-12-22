@@ -69,20 +69,23 @@
     return out;
   }
 
-  /* The four motors at session time t: rpmT, the rotation as a fraction of full, from the motor command (the engine's rpmT is the
-     square root of a command, so loudness, brightness and whine move as tuned), and hz, each shaft rate from eRPM or null where there is
-     no usable reading (the voice then takes the engine's own rate for that command). Null when t is not inside an arm or the
-     command is missing: silence. */
+  /* The four motors at session time t. hz is each shaft rate from the eRPM, or null where there is no usable reading. rpmT is the
+     rotation as a fraction of full, which is what the engine's loudness, brightness and whine are tuned on: with a reading it is
+     the shaft rate over BASELINE.fsMax (720 Hz, close to the top of the quad's own logs, 650 to 750 Hz); without one it is the
+     engine's own, the square root of the motor command, and the voice takes the engine's rate for it. Null when t is not inside an
+     arm, or the motor command is missing: silence. */
   function motorFrame(bb, t) {
     const i = binAt(bb?.t, t);
     if (i < 0) return null;
+    const useERPM = motorSource(bb) === "erpm";
     const rpmT = [];
     const hz = [];
     for (let k = 0; k < 4; k++) {
       const m = bb[`m${k}`]?.[i];
       if (!Number.isFinite(m)) return null;
-      rpmT.push(Math.sqrt(clamp01(m / MOTOR_TOP)));
-      hz.push(motorSource(bb) === "erpm" ? shaftHz(bb[`e${k}`]?.[i], bb.poles) : null);
+      const h = useERPM ? shaftHz(bb[`e${k}`]?.[i], bb.poles) : null;
+      hz.push(h);
+      rpmT.push(h === null ? Math.sqrt(clamp01(m / MOTOR_TOP)) : clamp01(h / BASELINE.fsMax));
     }
     return { rpmT, hz };
   }
@@ -297,22 +300,35 @@
     let live = false;
     let lastFrame = 0;
     let watchdog = 0;
+    let failed = false;
 
     function silence() {
       if (voice && live) voice.drive(null);
       live = false;
       lastT = null;
     }
+    // The sound is a guest on the page: if it cannot start or breaks, it stops and says so once, and the page's clock goes on.
+    function fail(err) {
+      console.error("motor sound stopped", err);
+      failed = true;
+      release();
+    }
     function ensure() {
-      if (ctx || !enabled) return !!ctx;
+      if (ctx || !enabled || failed) return !!ctx;
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC || !navigator.userActivation?.hasBeenActive) return false;
-      ctx = new AC();
-      voice = createVoice(ctx, ctx.destination, { ...BASELINE });
-      voice.setVolume(volume);
-      if (ctx.state === "suspended") ctx.resume().catch(() => {});
-      // If the page stops calling frame() (a hidden tab stops animation frames), the last sound must not hang on.
-      watchdog = setInterval(() => { if (live && performance.now() - lastFrame > 300) silence(); }, 150);
+      if (!AC) { fail(new Error("no Web Audio in this browser")); return false; }
+      if (!navigator.userActivation?.hasBeenActive) return false;
+      try {
+        ctx = new AC();
+        voice = createVoice(ctx, ctx.destination, { ...BASELINE });
+        voice.setVolume(volume);
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        // If the page stops calling frame() (a hidden tab stops animation frames), the last sound must not hang on.
+        watchdog = setInterval(() => { if (live && performance.now() - lastFrame > 300) silence(); }, 150);
+      } catch (err) {
+        fail(err);
+        return false;
+      }
       return true;
     }
     function release() {
@@ -332,6 +348,7 @@
       /* Call from the toggle's own handler (a gesture). */
       setEnabled(on) {
         enabled = !!on;
+        failed = false;
         if (enabled) ensure();
         else release();
       },
@@ -340,21 +357,27 @@
         if (voice) voice.setVolume(v);
       },
       /* True when the sound is switched on but the browser has not yet let it start. */
-      waiting() { return enabled && !ctx; },
+      waiting() { return enabled && !ctx && !failed; },
+      /* True when the sound could not start or broke, and has stopped. */
+      failed() { return failed; },
       /* t: the page's session time. playing: the video is playing a clip. bb: the pack's flat blackbox series. */
       frame(bb, t, playing) {
         if (!enabled || !ensure()) return;
         lastFrame = performance.now();
-        const f = playing ? motorFrame(bb, t) : null;
-        if (!f) {
-          silence();
-          return;
+        try {
+          const f = playing ? motorFrame(bb, t) : null;
+          if (!f) {
+            silence();
+            return;
+          }
+          // A seek, a loop, or the first frame after silence lands without a glide.
+          const jump = !live || lastT === null || t < lastT || t - lastT > GAP;
+          lastT = t;
+          live = true;
+          voice.drive(f, jump);
+        } catch (err) {
+          fail(err);
         }
-        // A seek, a loop, or the first frame after silence lands without a glide.
-        const jump = !live || lastT === null || t < lastT || t - lastT > GAP;
-        lastT = t;
-        live = true;
-        voice.drive(f, jump);
       },
     };
   }

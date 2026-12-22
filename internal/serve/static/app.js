@@ -856,10 +856,10 @@ const MOTOR_NOTES = {
 let motorNoteKey = null;
 function soundNote() {
   const on = $("motor-sound").checked;
-  const key = !on ? "off" : motor.waiting() ? "waiting" : window.workbenchMotor.motorSource(tele.flat?.bb);
+  const key = !on ? "off" : motor.failed() ? "failed" : motor.waiting() ? "waiting" : window.workbenchMotor.motorSource(tele.flat?.bb);
   if (key === motorNoteKey) return;
   motorNoteKey = key;
-  $("motor-note").textContent = key === "off" ? "" : key === "waiting" ? "Click or press a key to let the browser start the sound." : MOTOR_NOTES[key];
+  $("motor-note").textContent = key === "off" ? "" : key === "waiting" ? "Click or press a key to let the browser start the sound." : key === "failed" ? "The sound could not start in this browser." : MOTOR_NOTES[key];
 }
 // Silent unless the video is playing a clip and T is inside an arm; a seek lands without a glide.
 function soundFrame() {
