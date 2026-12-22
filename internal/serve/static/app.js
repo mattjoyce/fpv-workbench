@@ -845,7 +845,7 @@ $("sticks").onchange = (e) => {
   if (saved === "0") setSticks(false);
 }
 // ------------------------------------------------------------------ motor sound (rung 7.3)
-// A simulation from the blackbox, never a recording: motorsound.js plays the trainer's four-motor voice with each motor's
+// A simulation from the blackbox, never a recording: motorsound.js plays the chosen four-motor voice with each motor's
 // shaft rate from the eRPM (or, with none in the log, from the motor command) at the page's session time T. This page
 // only passes T and the pack's blackbox series in on every update, and says where the sound comes from.
 const motor = window.workbenchMotor.createController(() => soundNote());
@@ -887,6 +887,12 @@ $("motor-sound").onchange = (e) => {
   soundFrame();
   e.target.blur(); // so the keys work again
 };
+$("motor-tone").onchange = (e) => {
+  motor.setTone(e.target.value); // inside the gesture, so the new voice may start
+  keepMotor("wb.motorTone", e.target.value);
+  soundNote();
+  e.target.blur(); // so the keys work again
+};
 $("motor-vol").oninput = (e) => {
   motor.setVolume(+e.target.value);
   keepMotor("wb.motorVol", e.target.value);
@@ -897,11 +903,14 @@ $("motor-vol").oninput = (e) => {
   try {
     on = localStorage.getItem("wb.motorSound");
     vol = localStorage.getItem("wb.motorVol");
+    const tone = localStorage.getItem("wb.motorTone");
+    if (tone && [...$("motor-tone").options].some((o) => o.value === tone)) $("motor-tone").value = tone;
   } catch {
     // storage may be off
   }
   if (vol !== null && vol !== "" && Number.isFinite(+vol) && +vol >= 0 && +vol <= 1) $("motor-vol").value = vol;
   motor.setVolume(+$("motor-vol").value);
+  motor.setTone($("motor-tone").value);
   // Off by default. A page that remembers "on" waits for the first click or key, which the browser requires.
   if (on === "1") { $("motor-sound").checked = true; motor.setEnabled(true); }
   for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => setTimeout(soundNote, 0), true);

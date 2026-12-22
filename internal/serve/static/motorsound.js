@@ -8,6 +8,7 @@
 // thrust and body accelerations (mixMotors, washFrom, the acceleration estimator), because the blackbox has the motors themselves, and
 // the trainer's Size, Character and Motor split settings and saved sounds (paramsFor, baseFrom), which this page does not offer.
 //
+// The page's default voice is now the matched one below, measured from a recording; the trainer's stays as a choice.
 // What is new here is drive(): the page hands in each motor's real shaft rate and level for the moment on the clock, and the voice
 // plays them. The rest of the file is the pure lookup from a session time to a blackbox sample, and the controller that holds the
 // AudioContext. The page's one clock is the only clock; nothing here keeps time of its own.
@@ -325,6 +326,197 @@
     return { drive, setParams, setVolume, stop };
   }
 
+  // ---------------------------------------------------------------- the matched voice
+  /* A voice tuned to a measurement, not by ear: the 12 Dec 2026 Zoom recording of this quad, read against its own eRPM
+     (card 7.3). What stands out of the recorder's background is mostly hiss. Tones show only at 1, 2, 3, 4 and 6 times the shaft
+     rate, a few percent of the power, stronger as the motors speed up, and the hiss hardly pulses with the blades.
+     hiss: [Hz, dB] in third octaves. toneHz and tones: at each of three shaft rates, each multiple's share of the power in dB.
+     "matched" corrects the first take, "matched1", whose 3 to 6 kHz came largely from birds. */
+  const TONES = Object.freeze({"1": [-25.7, -25.2, -23.7], "2": [-31.4, -27.7, -24.0], "3": [-27.2, -19.8, -17.2], "4": [-25.3, -24.9, -25.9], "6": [-27.1, -25.6, -20.6]});
+  const TONE_HZ = Object.freeze([264, 352, 467]);
+  const HISS = Object.freeze({
+    matched: [[250, -32], [315, -24.5], [397, -25.5], [500, -27], [630, -20], [794, -22], [1000, -19], [1260, -16], [1587, -15], [2000, -11], [2520, -11], [3175, -11.5], [4000, -11.5], [5040, -11.5], [6350, -11.5], [8000, -12], [10079, -11], [12699, -14], [16000, -22]],
+    matched1: [[250, -38.9], [315, -31.5], [397, -32.5], [500, -34.0], [630, -30.0], [794, -33.7], [1000, -26.3], [1260, -23.2], [1587, -21.4], [2000, -17.6], [2520, -11.8], [3175, -7.2], [4000, -5.0], [5040, -5.7], [6350, -10.2], [8000, -19.0], [10079, -19.9], [12699, -24.6], [16000, -33.8]],
+  });
+  const MATCH_GAIN = 0.05; // about as loud at hover as the trainer's voice
+  const HISS_SHARE = 0.98;
+
+  /* The amplitude of one motor's tone at multiple h and shaft rate hz, where one motor's whole power is a quarter of 1. */
+  function toneAmp(h, hz) {
+    const at = TONE_HZ;
+    let i = 0;
+    while (i < at.length - 2 && hz > at[i + 1]) i++;
+    const u = clamp01((hz - at[i]) / (at[i + 1] - at[i]));
+    const db = TONES[h][i] * (1 - u) + TONES[h][i + 1] * u;
+    return Math.sqrt((2 * 10 ** (db / 10)) / 4);
+  }
+
+  /* An in-place inverse FFT without the 1/n: n is a power of two. */
+  function ifft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j |= bit;
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const wr = Math.cos((2 * Math.PI) / len);
+      const wi = Math.sin((2 * Math.PI) / len);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1;
+        let ci = 0;
+        for (let k = i; k < i + len / 2; k++) {
+          const m = k + len / 2;
+          const xr = re[m] * cr - im[m] * ci;
+          const xi = re[m] * ci + im[m] * cr;
+          re[m] = re[k] - xr;
+          im[m] = im[k] - xi;
+          re[k] += xr;
+          im[k] += xi;
+          [cr, ci] = [cr * wr - ci * wi, cr * wi + ci * wr];
+        }
+      }
+    }
+  }
+
+  /* Noise with the given third-octave shape and an rms of 1: a spectrum of that shape with random phases, turned back into
+     samples, so it loops with no seam. */
+  function shapedNoise(shape, sr, n, rand) {
+    const points = shape.map(([f, db]) => [Math.log(f), db - 10 * Math.log10(f)]); // a band's level per Hz
+    const re = new Float64Array(n);
+    const im = new Float64Array(n);
+    let j = 0;
+    for (let k = 1; k < n / 2; k++) {
+      const f = (k * sr) / n;
+      if (f < 150) continue;
+      const x = Math.log(f);
+      while (j < points.length - 2 && x > points[j + 1][0]) j++;
+      const [[x0, y0], [x1, y1]] = [points[j], points[j + 1]];
+      const u = clamp01((x - x0) / (x1 - x0));
+      const a = 10 ** ((y0 * (1 - u) + y1 * u) / 20) * Math.min(1, (18000 / f) ** 6);
+      const ph = rand() * 2 * Math.PI;
+      re[k] = a * Math.cos(ph);
+      im[k] = a * Math.sin(ph);
+      re[n - k] = re[k];
+      im[n - k] = -im[k];
+    }
+    ifft(re, im);
+    let ss = 0;
+    for (let i = 0; i < n; i++) ss += re[i] * re[i];
+    const r = Math.sqrt(ss / n) || 1;
+    return Float32Array.from(re, (v) => v / r);
+  }
+
+  /* Making the noise takes some tens of milliseconds, so each shape is made once for a sample rate. */
+  const noiseCache = new Map();
+  function cachedNoise(shape, sr, n, rand) {
+    const key = `${sr} ${n} ${JSON.stringify(shape)}`;
+    if (!noiseCache.has(key)) noiseCache.set(key, shapedNoise(shape, sr, n, rand));
+    return noiseCache.get(key);
+  }
+
+  /* The same drive, setVolume and stop as createVoice. */
+  function createMatchedVoice(ac, out, shape, rand = Math.random) {
+    let gain = 1;
+    const sources = [];
+    const n = 1 << 18;
+    const noise = ac.createBuffer(1, n, ac.sampleRate);
+    noise.getChannelData(0).set(cachedNoise(shape, ac.sampleRate, n, rand));
+    // a slow wander of each motor's pitch, about 10 cents
+    const wander = ac.createBuffer(1, Math.floor(ac.sampleRate * 8), ac.sampleRate);
+    const w = wander.getChannelData(0);
+    const points = Array.from({ length: 241 }, () => rand() * 2 - 1);
+    points[240] = points[0];
+    for (let i = 0; i < w.length; i++) {
+      const q = (i / w.length) * 240;
+      const j = Math.floor(q);
+      w[i] = points[j] + (points[j + 1] - points[j]) * (q - j);
+    }
+    const node = (make, set = () => {}) => {
+      const x = make.call(ac);
+      set(x);
+      return x;
+    };
+    const gainOf = (v) => node(ac.createGain, (g) => { g.gain.value = v; });
+    const loop = (buf, rate = 1) => node(ac.createBufferSource, (s) => {
+      s.buffer = buf;
+      s.loop = true;
+      s.playbackRate.value = rate;
+      s.start(0, rand() * buf.duration);
+      sources.push(s);
+    });
+    const master = gainOf(0);
+    const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -10;
+    comp.ratio.value = 4;
+    master.connect(comp);
+    comp.connect(out);
+    const motors = LAYOUT.map((m) => {
+      const level = gainOf(0);
+      const pan = node(ac.createStereoPanner, (p) => { p.pan.value = m.x * BASELINE.width; });
+      level.connect(pan);
+      pan.connect(master);
+      const cents = gainOf(10);
+      loop(wander, 0.8 + 0.4 * rand()).connect(cents);
+      const osc = () => node(ac.createOscillator, (o) => {
+        o.frequency.value = 300;
+        cents.connect(o.detune);
+        o.start(ac.currentTime + rand() * 0.01);
+        sources.push(o);
+      });
+      // the hiss, pulsed a little once a turn
+      const hiss = gainOf(Math.sqrt(HISS_SHARE / 4));
+      const am = gainOf(1);
+      loop(noise).connect(hiss);
+      hiss.connect(am);
+      am.connect(level);
+      const turn = osc();
+      const depth = gainOf(0.07);
+      turn.connect(depth);
+      depth.connect(am.gain);
+      const tones = Object.keys(TONES).map(Number).map((h) => {
+        const o = osc();
+        const g = gainOf(0);
+        o.connect(g);
+        g.connect(level);
+        return { h, o, g };
+      });
+      return { level, turn, tones };
+    });
+
+    function setVolume(v) { gain = typeof v === "number" && Number.isFinite(v) && v > 0 ? v / 0.5 : 0; }
+    function drive(f, jump = false) {
+      const t = ac.currentTime;
+      if (!f || gain <= 0) {
+        master.gain.setTargetAtTime(0, t, 0.05);
+        return;
+      }
+      const aim = (param, v) => param.setTargetAtTime(v, t, jump ? 0.003 : BASELINE.lag);
+      const pitch = (param, v) => {
+        if (jump) {
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(v, t);
+        } else param.setTargetAtTime(v, t, BASELINE.lag);
+      };
+      motors.forEach((M, i) => {
+        const hz = Math.max(1, f.hz?.[i] ?? BASELINE.fsMax * f.rpmT[i]);
+        aim(M.level.gain, clamp01(hz / BASELINE.fsMax) ** 1.1);
+        pitch(M.turn.frequency, hz);
+        for (const { h, o, g } of M.tones) {
+          pitch(o.frequency, Math.min(20000, h * hz));
+          aim(g.gain, toneAmp(h, hz));
+        }
+      });
+      master.gain.setTargetAtTime(MATCH_GAIN * gain, t, jump ? 0.01 : 0.05);
+    }
+    function stop() {
+      for (const s of sources) s.stop();
+      comp.disconnect();
+    }
+    return { drive, setVolume, stop };
+  }
+
   // ---------------------------------------------------------------- the controller
   /* Holds the AudioContext and the voice for the page. The page calls frame() on every update with the session time it already
      keeps; nothing here has a clock. A browser lets a context run only after a gesture, so it is made when the toggle is
@@ -334,6 +526,7 @@
     let voice = null;
     let enabled = false;
     let volume = 0.5;
+    let tone = "matched";
     let lastT = null;
     let live = false;
     let lastFrame = 0;
@@ -360,7 +553,7 @@
       try {
         ctx = new AC();
         ctx.onstatechange = () => onState();
-        voice = createVoice(ctx, ctx.destination, { ...BASELINE });
+        voice = HISS[tone] ? createMatchedVoice(ctx, ctx.destination, HISS[tone]) : createVoice(ctx, ctx.destination, { ...BASELINE });
         voice.setVolume(volume);
         if (ctx.state === "suspended") ctx.resume().catch(() => {});
         // If the page stops calling frame() (a hidden tab stops animation frames), the last sound must not hang on.
@@ -406,6 +599,15 @@
         if (enabled) ensure();
         else release();
       },
+      /* "matched", "matched1" or "trainer". A voice already playing is replaced. Call from a gesture. */
+      setTone(name) {
+        const next = Object.hasOwn(HISS, name) || name === "trainer" ? name : "matched";
+        if (next === tone) return;
+        tone = next;
+        if (!ctx) return;
+        release();
+        ensure();
+      },
       setVolume(v) {
         volume = v;
         if (voice) voice.setVolume(v);
@@ -436,7 +638,7 @@
     };
   }
 
-  const api = { BASELINE, LAYOUT, MOTOR_TOP, MAX_HZ, BIN, shaftHz, binAt, motorSource, motorFrame, createVoice, createController };
+  const api = { BASELINE, LAYOUT, MOTOR_TOP, MAX_HZ, BIN, shaftHz, binAt, motorSource, motorFrame, createVoice, createMatchedVoice, shapedNoise, toneAmp, HISS, createController };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else window.workbenchMotor = api;
 })();
