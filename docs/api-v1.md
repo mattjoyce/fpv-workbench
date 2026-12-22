@@ -124,6 +124,10 @@ entry per 40 ms bin that holds a frame (135, 174).
 | `z` | float, 2 decimals | mean Z acceleration, in g (155) |
 | `gr`, `gp`, `gy` | integer | mean raw gyro |
 | `mot` | integer | mean of the four motors' mean (158) |
+| `m0`, `m1`, `m2`, `m3` | integer | mean command of motor 0 to 3, raw as the log has it (0 to 2047 for DShot; short logs show up to 2205). Added in rung 7.3 |
+| `e0`, `e1`, `e2`, `e3` | float, 2 decimals, or null | mean eRPM of motor 0 to 3, in hundreds of electrical revolutions per minute (`e_unit`). Only readings above 0 are averaged, so a bin with none is null. Left out entirely when the log has no eRPM columns (no bidirectional DShot). Added in rung 7.3 |
+| `e_unit` | string | `"100 erpm"`, present with `e0` to `e3` (a single value, not per bin) |
+| `poles` | integer | the motor's magnet poles from the log header (`motor_poles`), a single value, not per bin. Left out unless it is an even number of 2 or more. Shaft rate in Hz is `e * 100 / 60 / (poles / 2)`. Added in rung 7.3 |
 
 Rules. The bin of a frame is `int((time_us - first_time_us) / 1e6 / 0.04)`
 (167). One g is 2048 raw (155, 168). Float means use
@@ -135,7 +139,7 @@ row with a cell that is not a number is skipped (161-164). A bin with no frame
 has no entry.
 
 The page reads `t`, `thr`, `mot`, `roll`, `pitch`, `yaw`, `v`, `a`, `g` and `z`
-(`app.js:191`).
+(`app.js:191`), and for the motor sound (rung 7.3) `m0` to `m3`, `e0` to `e3` and `poles`.
 
 ## `GET /api/tx?id=`
 

@@ -212,6 +212,7 @@ async function update(t) {
   $("play").textContent = video.paused ? "Play" : "Pause";
   if (AX.mode === "focus") refocus(); else placePlayheads();
   readout(); drawSticks(); markCurrentEvent(); stripHead(); drawClipRow();
+  soundFrame();
   if (!video.paused) {
     const now = performance.now();
     if (now - lastPaint > 2000) { lastPaint = now; history.replaceState(null, "", `#s=${B.session.id}&t=${fmt(t)}`); }
@@ -249,7 +250,12 @@ async function loadPack(f) {
   // A newer pack may have been chosen while these were loading. Then they are not wanted, and tele stays as it is.
   if (pack !== f) return;
   const arms = bb.filter(Boolean), links = tx.filter(Boolean);
-  const b = concat(arms, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z"]);
+  // Motor sound (rung 7.3): the four motor commands and eRPM readings go in flat too. A log with no eRPM has no e0..e3, so its
+  // arm gets rows of nulls to keep the arms joined in step.
+  const MOTOR_KEYS = ["m0", "m1", "m2", "m3", "e0", "e1", "e2", "e3"];
+  const withE = arms.map((d) => ({ ...d, ...Object.fromEntries(MOTOR_KEYS.map((k) => [k, d[k] ?? d.t.map(() => null)])) }));
+  const b = concat(withE, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z", ...MOTOR_KEYS]);
+  b.poles = arms.find((d) => Number.isInteger(d.poles))?.poles ?? null; // the quad's motor poles, from the first log that has them
   const x = concat(links, ["rq", "rssi"]);
   b.thrPct = b.thr.map((v) => (v == null ? null : (v - 1000) / 10));
   b.motPct = b.mot.map((v) => (v == null ? null : v / 20.47));
@@ -835,6 +841,69 @@ $("sticks").onchange = (e) => {
     // storage may be off
   }
   if (saved === "0") setSticks(false);
+}
+// ------------------------------------------------------------------ motor sound (rung 7.3)
+// A simulation from the blackbox, never a recording: motorsound.js plays the trainer's four-motor voice with each motor's
+// shaft rate from the eRPM (or, with none in the log, from the motor command) at the page's session time T. This page
+// only passes T and the pack's blackbox series in on every update, and says where the sound comes from.
+const motor = window.workbenchMotor.createController(() => soundNote());
+const MOTOR_NOTES = {
+  erpm: "Simulated from the blackbox eRPM. Not a recording.",
+  command: "Simulated from the motor command, not eRPM (this log has none). Not a recording.",
+  nopoles: "Simulated from the motor command, not eRPM (this log does not give its motor poles). Not a recording.",
+  none: "Simulated from the blackbox. Not a recording.",
+  mixed: "Simulated from the blackbox eRPM, and from the motor command in the arms where the eRPM is sparse. Not a recording.",
+  sparse: "Simulated from the motor command, not eRPM (this log's eRPM is too sparse to follow). Not a recording.",
+};
+let motorNoteKey = null;
+function soundNote() {
+  const on = $("motor-sound").checked;
+  const key = !on ? "off" : motor.failed() ? "failed" : motor.waiting() ? "waiting" : window.workbenchMotor.motorSource(tele.flat?.bb);
+  if (key === motorNoteKey) return;
+  motorNoteKey = key;
+  $("motor-note").textContent = key === "off" ? "" : key === "waiting" ? "Click or press a key to let the browser start the sound." : key === "failed" ? "The sound could not start in this browser." : MOTOR_NOTES[key];
+}
+// Silent unless the video is playing a clip, with data to play (not buffering or stalled), and T is inside an arm; a seek lands
+// without a glide. While the video waits for data its currentTime does not move, so the sound would otherwise drone on.
+let videoStalled = false;
+function soundFrame() {
+  motor.frame(tele.flat?.bb, T, !!rec && !video.paused && !videoStalled && video.readyState >= 3);
+  soundNote();
+}
+const keepMotor = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // storage may be off; the choice still holds for this page
+  }
+};
+for (const ev of ["waiting", "stalled"]) video.addEventListener(ev, () => { videoStalled = true; soundFrame(); });
+for (const ev of ["playing", "canplay", "seeked"]) video.addEventListener(ev, () => { videoStalled = false; soundFrame(); });
+$("motor-sound").onchange = (e) => {
+  motor.setEnabled(e.target.checked); // inside the click, so the browser lets the sound start
+  keepMotor("wb.motorSound", e.target.checked ? "1" : "0");
+  soundFrame();
+  e.target.blur(); // so the keys work again
+};
+$("motor-vol").oninput = (e) => {
+  motor.setVolume(+e.target.value);
+  keepMotor("wb.motorVol", e.target.value);
+};
+{
+  let on = null;
+  let vol = null;
+  try {
+    on = localStorage.getItem("wb.motorSound");
+    vol = localStorage.getItem("wb.motorVol");
+  } catch {
+    // storage may be off
+  }
+  if (vol !== null && vol !== "" && Number.isFinite(+vol) && +vol >= 0 && +vol <= 1) $("motor-vol").value = vol;
+  motor.setVolume(+$("motor-vol").value);
+  // Off by default. A page that remembers "on" waits for the first click or key, which the browser requires.
+  if (on === "1") { $("motor-sound").checked = true; motor.setEnabled(true); }
+  for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => setTimeout(soundNote, 0), true);
+  soundNote();
 }
 // The pair's place is kept like the choice above, as "fx,fy" under wb.sticksPos (fractions of the picture,
 // four places). Nothing stored, or a bad value, means the default place.
