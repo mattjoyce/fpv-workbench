@@ -39,8 +39,8 @@ func TestPageIsPinned(t *testing.T) {
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
 		"app.js":        "7877ab78965d18bc098ac22721a3dc12c04b60f48075c0292475f3cef370c96e",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
-		"motorsound.js": "49e93d63cc9abbf584471c93005474c02ec14cd6a428af3509ea12e4018253fe",
-		"index.html":    "ac8ce6784b03e1f7921b00220531549493b7584102ff57b663fef73da66215c2"} {
+		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
+		"index.html":    "b1dc1a50a29d5ac0461a30b3cf85932ad0bc8a8544a297aff6d34760b2630a93"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

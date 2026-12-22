@@ -8,7 +8,7 @@
 // thrust and body accelerations (mixMotors, washFrom, the acceleration estimator), because the blackbox has the motors themselves, and
 // the trainer's Size, Character and Motor split settings and saved sounds (paramsFor, baseFrom), which this page does not offer.
 //
-// The page's default voice is now the matched one below, measured from a recording; the trainer's stays as a choice.
+// The trainer's voice is the page's default, as Matt prefers it by ear; the matched ones below, measured from a recording, are choices.
 // What is new here is drive(): the page hands in each motor's real shaft rate and level for the moment on the clock, and the voice
 // plays them. The rest of the file is the pure lookup from a session time to a blackbox sample, and the controller that holds the
 // AudioContext. The page's one clock is the only clock; nothing here keeps time of its own.
@@ -526,7 +526,7 @@
     let voice = null;
     let enabled = false;
     let volume = 0.5;
-    let tone = "matched";
+    let tone = "trainer";
     let lastT = null;
     let live = false;
     let lastFrame = 0;
@@ -601,7 +601,7 @@
       },
       /* "matched", "matched1" or "trainer". A voice already playing is replaced. Call from a gesture. */
       setTone(name) {
-        const next = Object.hasOwn(HISS, name) || name === "trainer" ? name : "matched";
+        const next = Object.hasOwn(HISS, name) ? name : "trainer";
         if (next === tone) return;
         tone = next;
         if (!ctx) return;
