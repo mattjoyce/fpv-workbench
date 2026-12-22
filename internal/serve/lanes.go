@@ -194,7 +194,7 @@ func recordingPeers(snap *Snapshot, f fact) []fact {
 	}
 	flights := selectFacts(snap.facts[typeFlight], func(f fact) bool { return f.SessionID == sessionID })
 	_, ids, _ := bundleLinks(flights)
-	return selectFacts(snap.facts[typeRecording], func(f fact) bool { return f.SessionID == sessionID || ids[f.ID] })
+	return selectFacts(snap.facts[typeRecording], func(f fact) bool { return f.Kind != kindSound && (f.SessionID == sessionID || ids[f.ID]) })
 }
 
 func (s *server) recordingLogs(f fact, tools Tools) (map[string]*traces.Log, error) {

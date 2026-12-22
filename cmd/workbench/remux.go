@@ -120,7 +120,7 @@ func sessionClips(ctx context.Context, cfg config.Config, name, want string, rea
 			return []clip.Clip{c}, nil
 		}
 	}
-	return nil, fmt.Errorf("%s is not a recording of session %s", want, name)
+	return nil, fmt.Errorf("%s is not a video recording of session %s", want, name)
 }
 
 // typeRecording is the Anam type of a recording fact.
