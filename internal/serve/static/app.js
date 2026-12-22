@@ -846,12 +846,14 @@ $("sticks").onchange = (e) => {
 // A simulation from the blackbox, never a recording: motorsound.js plays the trainer's four-motor voice with each motor's
 // shaft rate from the eRPM (or, with none in the log, from the motor command) at the page's session time T. This page
 // only passes T and the pack's blackbox series in on every update, and says where the sound comes from.
-const motor = window.workbenchMotor.createController();
+const motor = window.workbenchMotor.createController(() => soundNote());
 const MOTOR_NOTES = {
   erpm: "Simulated from the blackbox eRPM. Not a recording.",
   command: "Simulated from the motor command, not eRPM (this log has none). Not a recording.",
   nopoles: "Simulated from the motor command, not eRPM (this log does not give its motor poles). Not a recording.",
   none: "Simulated from the blackbox. Not a recording.",
+  mixed: "Simulated from the blackbox eRPM, and from the motor command in the arms where the eRPM is sparse. Not a recording.",
+  sparse: "Simulated from the motor command, not eRPM (this log's eRPM is too sparse to follow). Not a recording.",
 };
 let motorNoteKey = null;
 function soundNote() {
@@ -861,9 +863,11 @@ function soundNote() {
   motorNoteKey = key;
   $("motor-note").textContent = key === "off" ? "" : key === "waiting" ? "Click or press a key to let the browser start the sound." : key === "failed" ? "The sound could not start in this browser." : MOTOR_NOTES[key];
 }
-// Silent unless the video is playing a clip and T is inside an arm; a seek lands without a glide.
+// Silent unless the video is playing a clip, with data to play (not buffering or stalled), and T is inside an arm; a seek lands
+// without a glide. While the video waits for data its currentTime does not move, so the sound would otherwise drone on.
+let videoStalled = false;
 function soundFrame() {
-  motor.frame(tele.flat?.bb, T, !!rec && !video.paused);
+  motor.frame(tele.flat?.bb, T, !!rec && !video.paused && !videoStalled && video.readyState >= 3);
   soundNote();
 }
 const keepMotor = (key, value) => {
@@ -873,6 +877,8 @@ const keepMotor = (key, value) => {
     // storage may be off; the choice still holds for this page
   }
 };
+for (const ev of ["waiting", "stalled"]) video.addEventListener(ev, () => { videoStalled = true; soundFrame(); });
+for (const ev of ["playing", "canplay", "seeked"]) video.addEventListener(ev, () => { videoStalled = false; soundFrame(); });
 $("motor-sound").onchange = (e) => {
   motor.setEnabled(e.target.checked); // inside the click, so the browser lets the sound start
   keepMotor("wb.motorSound", e.target.checked ? "1" : "0");

@@ -30,6 +30,7 @@
   const MOTOR_TOP = 2047;  // the motor command at full, as the page's motor chart reads it
   const MAX_HZ = 1500;     // the engine's own top for a shaft rate (RANGES.fsMax); a reading above it is a telemetry glitch
   const BIN = 0.04;        // /api/bb gives one value per 40 ms bin, stamped at the bin's start
+  const HOLD = 0.5;        // a motor with no eRPM reading keeps its last one for up to this long
   const GAP = 0.25;        // a step of more than this in the session clock is a seek, not playing on
 
   /* A shaft rate in Hz from a reading in hundreds of eRPM and the motor's pole count: eRPM counts electrical turns, and a motor of
@@ -57,33 +58,66 @@
     return i < 0 || t - ts[i] >= BIN ? -1 : i;
   }
 
-  /* What the pack's data can give: "erpm" when some eRPM reading plays (and the pole count is known), "nopoles" when there are
-     readings and no usable pole count, "command" when the log has no eRPM at all, "none" when there is no blackbox. */
-  const sourceCache = new WeakMap();
-  function motorSource(bb) {
-    if (!bb?.t?.length || !bb.m0) return "none";
-    if (sourceCache.has(bb)) return sourceCache.get(bb);
-    const has = [bb.e0, bb.e1, bb.e2, bb.e3].some((e) => e?.some((v) => Number.isFinite(v) && v > 0));
-    const out = !has ? "command" : shaftHz(1, bb.poles) === null ? "nopoles" : "erpm";
-    sourceCache.set(bb, out);
+  /* Which source plays each arm. An arm (a run of bins with a motor command, set off from the next by a null row) plays from eRPM
+     when at least half its bins have a usable reading for all four motors, and from the motor command for the whole arm otherwise,
+     so a sparse log does not flip between two models that disagree by up to 60 percent. The pack's source, for the note, is
+     "erpm" (every arm from eRPM), "mixed" (some), "sparse" (readings, but too few in every arm), "nopoles" (readings and no usable
+     pole count), "command" (no eRPM in the log at all) or "none" (no blackbox). */
+  const planCache = new WeakMap();
+  function plan(bb) {
+    if (!bb?.t?.length || !bb.m0) return null;
+    if (planCache.has(bb)) return planCache.get(bb);
+    const n = bb.t.length;
+    const ok = new Uint8Array(n);
+    const reading = (k, i) => Number.isFinite(bb[`e${k}`]?.[i]) && bb[`e${k}`][i] > 0;
+    let readings = false;
+    let arms = 0;
+    let good = 0;
+    let first = -1;
+    for (let i = 0; i <= n; i++) {
+      const inArm = i < n && Number.isFinite(bb.m0[i]);
+      if (inArm && first < 0) first = i;
+      if (!inArm && first >= 0) {
+        let all = 0;
+        for (let j = first; j < i; j++) if ([0, 1, 2, 3].every((k) => shaftHz(bb[`e${k}`]?.[j], bb.poles) !== null)) all++;
+        arms++;
+        if (all * 2 >= i - first) { good++; ok.fill(1, first, i); }
+        first = -1;
+      }
+      if (i < n && !readings) readings = [0, 1, 2, 3].some((k) => reading(k, i));
+    }
+    const source = !readings ? "command" : shaftHz(1, bb.poles) === null ? "nopoles" : good === arms ? "erpm" : good ? "mixed" : "sparse";
+    const out = { ok, source };
+    planCache.set(bb, out);
     return out;
   }
+  const motorSource = (bb) => plan(bb)?.source ?? "none";
 
-  /* The four motors at session time t. hz is each shaft rate from the eRPM, or null where there is no usable reading. rpmT is the
-     rotation as a fraction of full, which is what the engine's loudness, brightness and whine are tuned on: with a reading it is
+  /* The shaft rate of motor k at bin i: its reading, or the last one in the 0.5 s before it inside the same arm. */
+  function holdHz(bb, k, i) {
+    for (let j = i; j >= 0 && bb.t[i] - bb.t[j] <= HOLD && Number.isFinite(bb.m0[j]); j--) {
+      const h = shaftHz(bb[`e${k}`]?.[j], bb.poles);
+      if (h !== null) return h;
+    }
+    return null;
+  }
+
+  /* The four motors at session time t. hz is each shaft rate from the eRPM, or null where there is none to use. rpmT is the
+     rotation as a fraction of full, which is what the engine's loudness, brightness and whine are tuned on: with a rate it is
      the shaft rate over BASELINE.fsMax (720 Hz, close to the top of the quad's own logs, 650 to 750 Hz); without one it is the
-     engine's own, the square root of the motor command, and the voice takes the engine's rate for it. Null when t is not inside an
-     arm, or the motor command is missing: silence. */
+     engine's own, the square root of the motor command, and the voice takes the engine's rate for it. A motor's last reading is
+     held for up to 0.5 s, and an arm with sparse eRPM plays from the command throughout. Null when t is not inside an arm, or
+     the motor command is missing: silence. */
   function motorFrame(bb, t) {
     const i = binAt(bb?.t, t);
     if (i < 0) return null;
-    const useERPM = motorSource(bb) === "erpm";
+    const useERPM = plan(bb).ok[i] === 1;
     const rpmT = [];
     const hz = [];
     for (let k = 0; k < 4; k++) {
       const m = bb[`m${k}`]?.[i];
       if (!Number.isFinite(m)) return null;
-      const h = useERPM ? shaftHz(bb[`e${k}`]?.[i], bb.poles) : null;
+      const h = useERPM ? holdHz(bb, k, i) : null;
       hz.push(h);
       rpmT.push(h === null ? Math.sqrt(clamp01(m / MOTOR_TOP)) : clamp01(h / BASELINE.fsMax));
     }
@@ -235,8 +269,9 @@
     function setVolume(v) { gain = typeof v === "number" && Number.isFinite(v) && v > 0 ? v / 0.5 : 0; }
 
     /* One frame of the motors. f is null for silence, or {rpmT: four fractions of full rotation, hz: four shaft rates or null}. A null
-       rate is the engine's own, fsMax times rpmT. jump makes every value land at once (a seek), where otherwise each moves
-       toward its target over the motor lag, as the engine does. Prop wash is off: it was a guess from the flight model and
+       rate is the engine's own, fsMax times rpmT. On a jump (a seek) the two oscillator pitches land at once, which makes no
+       click because the level is not at once, and every gain and filter moves over 3 ms; otherwise each moves toward its
+       target over the motor lag, as the engine does. No oscillator is driven below 1 Hz. Prop wash is off: it was a guess from the flight model and
        the blackbox does not carry one. */
     function drive(f, jump = false) {
       const t = ac.currentTime;
@@ -244,7 +279,8 @@
         master.gain.setTargetAtTime(0, t, 0.05);
         return;
       }
-      const aim = (param, v, tau) => {
+      const aim = (param, v, tau) => param.setTargetAtTime(v, t, jump ? Math.min(tau, 0.003) : tau);
+      const pitch = (param, v, tau) => {
         if (jump) {
           param.cancelScheduledValues(t);
           param.setValueAtTime(v, t);
@@ -255,29 +291,31 @@
       motors.forEach((M, i) => {
         const v = nodes[i];
         const rpmT = f.rpmT[i];
-        const hz = f.hz?.[i] ?? p.fsMax * rpmT;
+        const hz = Math.max(1, f.hz?.[i] ?? p.fsMax * rpmT);
         const fs = hz * (1 + (M.det * p.detune) / 100);
         const bpf = p.blades * fs;
         sum += rpmT;
         hzSum += hz;
-        aim(v.osc.frequency, fs, p.lag);
-        aim(v.lp.frequency, Math.min(18000, bpf * (2 + 6 * rpmT) * p.bright), p.lag);
+        pitch(v.osc.frequency, fs, p.lag);
+        aim(v.lp.frequency, Math.max(20, Math.min(18000, bpf * (2 + 6 * rpmT) * p.bright)), p.lag);
         aim(v.g.gain, dB(p.motorVol) * 0.25 * rpmT ** p.loud, p.lag);
         const wf = p.cog * fs;
-        aim(v.wh.frequency, Math.min(wf, 20000), p.lag);
-        aim(v.whg.gain, wf > 17000 ? 0 : dB(p.whine) * (1 - rpmT) ** 2, p.lag);
+        pitch(v.wh.frequency, Math.min(wf, 20000), p.lag);
+        // The idle whine is a tone far above hearing at speed (the cogging order times the shaft rate). At low rpm it would fall
+        // into the audible range as a squeal that is no part of the motor, so it is played only above 8 kHz.
+        aim(v.whg.gain, wf < 8000 || wf > 17000 ? 0 : dB(p.whine) * (1 - rpmT) ** 2, p.lag);
         aim(v.fg.gain, p.jitter, 0.03);
         aim(v.sg.gain, p.drift, 0.1);
         aim(v.pan.pan, M.x * p.width, 0.05);
       });
       const mr = sum / 4;
       const mbpf = p.blades * (hzSum / 4);
-      aim(bp.frequency, Math.min(16000, mbpf * p.bbCenter), 0.03);
-      aim(amOsc.frequency, mbpf, 0.03);
+      aim(bp.frequency, Math.max(20, Math.min(16000, mbpf * p.bbCenter)), 0.03);
+      pitch(amOsc.frequency, Math.max(1, mbpf), 0.03);
       aim(amG.gain, 1 - p.am, 0.05);
       aim(amD.gain, p.am, 0.05);
       aim(bbG.gain, dB(p.bb) * mr ** 2.5, 0.03);
-      // The level comes up quickly after a seek, not instantly, so a jump does not click.
+      // The master level is never set at once, so a jump does not click.
       master.gain.setTargetAtTime(dB(p.vol) * gain, t, jump ? 0.01 : 0.05);
     }
     function stop() {
@@ -291,7 +329,7 @@
   /* Holds the AudioContext and the voice for the page. The page calls frame() on every update with the session time it already
      keeps; nothing here has a clock. A browser lets a context run only after a gesture, so it is made when the toggle is
      switched on (a click), or at the first click or key after a page that remembered "on". */
-  function createController() {
+  function createController(onState = () => {}) {
     let ctx = null;
     let voice = null;
     let enabled = false;
@@ -317,9 +355,11 @@
       if (ctx || !enabled || failed) return !!ctx;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) { fail(new Error("no Web Audio in this browser")); return false; }
-      if (!navigator.userActivation?.hasBeenActive) return false;
+      // A browser without navigator.userActivation (Safari before 16.4) is tried anyway, and wake() resumes it at the next gesture.
+      if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return false;
       try {
         ctx = new AC();
+        ctx.onstatechange = () => onState();
         voice = createVoice(ctx, ctx.destination, { ...BASELINE });
         voice.setVolume(volume);
         if (ctx.state === "suspended") ctx.resume().catch(() => {});
@@ -333,14 +373,28 @@
     }
     function release() {
       clearInterval(watchdog);
-      if (voice) voice.stop();
-      if (ctx) ctx.close().catch(() => {});
+      // Fade out first, so switching off in the middle of the sound does not cut it off with a click.
+      const v = voice;
+      const c = ctx;
+      try {
+        if (v) v.drive(null);
+      } catch {
+        // a voice that failed to build has nothing to fade
+      }
+      setTimeout(() => {
+        if (v) v.stop();
+        if (c) c.close().catch(() => {});
+      }, 250);
       ctx = null;
       voice = null;
       live = false;
       lastT = null;
     }
-    const wake = () => { if (enabled && !ctx) ensure(); };
+    const wake = () => {
+      if (!enabled) return;
+      if (!ctx) ensure();
+      else if (ctx.state !== "running") ctx.resume().catch(() => {});
+    };
     addEventListener("pointerdown", wake, true);
     addEventListener("keydown", wake, true);
 
@@ -357,7 +411,7 @@
         if (voice) voice.setVolume(v);
       },
       /* True when the sound is switched on but the browser has not yet let it start. */
-      waiting() { return enabled && !ctx && !failed; },
+      waiting() { return enabled && !failed && (!ctx || ctx.state !== "running"); },
       /* True when the sound could not start or broke, and has stopped. */
       failed() { return failed; },
       /* t: the page's session time. playing: the video is playing a clip. bb: the pack's flat blackbox series. */
