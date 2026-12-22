@@ -891,6 +891,7 @@ $("motor-tone").onchange = (e) => {
   motor.setTone(e.target.value); // inside the gesture, so the new voice may start
   keepMotor("wb.motorTone", e.target.value);
   soundNote();
+  e.target.blur(); // so the keys work again
 };
 $("motor-vol").oninput = (e) => {
   motor.setVolume(+e.target.value);

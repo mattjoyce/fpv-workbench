@@ -335,7 +335,7 @@
   const TONES = Object.freeze({"1": [-25.7, -25.2, -23.7], "2": [-31.4, -27.7, -24.0], "3": [-27.2, -19.8, -17.2], "4": [-25.3, -24.9, -25.9], "6": [-27.1, -25.6, -20.6]});
   const TONE_HZ = Object.freeze([264, 352, 467]);
   const HISS = Object.freeze({
-    matched: [[630, -20], [794, -22], [1000, -19], [1260, -16], [1587, -15], [2000, -11], [2520, -11], [3175, -11.5], [4000, -11.5], [5040, -11.5], [6350, -11.5], [8000, -12], [10079, -11], [12699, -14], [16000, -22]],
+    matched: [[250, -32], [315, -24.5], [397, -25.5], [500, -27], [630, -20], [794, -22], [1000, -19], [1260, -16], [1587, -15], [2000, -11], [2520, -11], [3175, -11.5], [4000, -11.5], [5040, -11.5], [6350, -11.5], [8000, -12], [10079, -11], [12699, -14], [16000, -22]],
     matched1: [[250, -38.9], [315, -31.5], [397, -32.5], [500, -34.0], [630, -30.0], [794, -33.7], [1000, -26.3], [1260, -23.2], [1587, -21.4], [2000, -17.6], [2520, -11.8], [3175, -7.2], [4000, -5.0], [5040, -5.7], [6350, -10.2], [8000, -19.0], [10079, -19.9], [12699, -24.6], [16000, -33.8]],
   });
   const MATCH_GAIN = 0.05; // about as loud at hover as the trainer's voice
@@ -408,13 +408,21 @@
     return Float32Array.from(re, (v) => v / r);
   }
 
+  /* Making the noise takes some tens of milliseconds, so each shape is made once for a sample rate. */
+  const noiseCache = new Map();
+  function cachedNoise(shape, sr, n, rand) {
+    const key = `${sr} ${n} ${JSON.stringify(shape)}`;
+    if (!noiseCache.has(key)) noiseCache.set(key, shapedNoise(shape, sr, n, rand));
+    return noiseCache.get(key);
+  }
+
   /* The same drive, setVolume and stop as createVoice. */
   function createMatchedVoice(ac, out, shape, rand = Math.random) {
     let gain = 1;
     const sources = [];
     const n = 1 << 18;
     const noise = ac.createBuffer(1, n, ac.sampleRate);
-    noise.getChannelData(0).set(shapedNoise(shape, ac.sampleRate, n, rand));
+    noise.getChannelData(0).set(cachedNoise(shape, ac.sampleRate, n, rand));
     // a slow wander of each motor's pitch, about 10 cents
     const wander = ac.createBuffer(1, Math.floor(ac.sampleRate * 8), ac.sampleRate);
     const w = wander.getChannelData(0);
