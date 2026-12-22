@@ -168,8 +168,13 @@ async function openSession(sid, tParam) {
   $("loading").hidden = true;
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   window.workbenchLanes.load(B, scrubber);
-  const t = tParam ? parseT(tParam) : (B.flights[0]?.start ?? (B.clips[0]?.start ?? Date.parse(B.session.at) / 1000));
-  await seek(t ?? B.flights[0]?.start, false);
+  // With no moment in the link, open on the first pack that has video: an early pack may have none.
+  const first = B.flights.find((f) => B.clips.some((r) => r.start < f.end && r.start + (r.duration_s || 0) > f.start));
+  const opening = first?.start ?? B.clips[0]?.start ?? B.flights[0]?.start ?? Date.parse(B.session.at) / 1000;
+  const t = tParam ? parseT(tParam) : opening;
+  // A clip can start after its pack does, and the page opens on a picture.
+  const clip = !tParam && first && B.clips.find((r) => r.start < first.end && r.start + (r.duration_s || 0) > first.start);
+  await seek(clip ? Math.max(t, clip.start) : (t ?? opening), false);
 }
 
 // ------------------------------------------------------------------ time and video
