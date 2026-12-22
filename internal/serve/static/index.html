@@ -23,7 +23,7 @@
   <b>Keys.</b> Space play or pause. Left and right 2 s, with Shift 10 s. Comma and full stop one frame.
   [ and ] previous and next event. Click or drag either row of the bottom timeline to scrub (top: whole session, bottom: the clip on screen); Shift-drag selects a span. I and O set the span's start and end, Esc clears it, C copies the span (or the moment) with its video and blackbox times and a link. Click any chart to jump. F switches the charts' time axis to focus on now. Drag on a chart to zoom, double-click to reset.
   G shows or hides the stick gimbals over the video (Mode 2: throttle and yaw on the left, pitch and roll on the right).
-  Motor sound (simulated) plays the trainer's four-motor sound from the blackbox in step with the video and the charts: each motor's pitch follows its eRPM (or the motor command where the log has no eRPM), only while the video plays and only inside an arm, and a seek jumps straight to the new moment. It is a simulation, not a recording, and is off until you switch it on (the choice and volume are remembered).
+  Motor sound (simulated) plays four motors from the blackbox (tuned to the 12 Dec recording, or the trainer's sound) in step with the video and the charts: each motor's pitch follows its eRPM (or the motor command where the log has no eRPM), only while the video plays and only inside an arm, and a seek jumps straight to the new moment. It is a simulation, not a recording, and is off until you switch it on (the choice and volume are remembered).
   Drag the stick gimbals to put them anywhere over the picture; double-click them to put them back at the bottom centre. The place is remembered.
   The video fits the window by default. Drag the grip on its bottom edge to resize it (Up and Down when it has focus); double-click the grip, or press Home on it, to fit again. The size is remembered.
   Each event's link icon copies a link that opens at that moment. Arm and disarm are not Anam events: the page marks them from each blackbox log's start and end (the grey rows, which the filters can hide).
@@ -48,7 +48,12 @@
         <select id="rate"><option>0.25</option><option>0.5</option><option>0.75</option><option selected>1</option><option>2</option></select>
       </label>
       <label class="small" title="Show the stick gimbals over the video (G)"><input type="checkbox" id="sticks" autocomplete="off" checked> Sticks</label>
-      <label class="small" title="A simulation: the trainer's four-motor sound, played from the blackbox at the moment on screen. Not a recording."><input type="checkbox" id="motor-sound" autocomplete="off"> Motor sound (simulated)</label>
+      <label class="small" title="A simulation of the four motors, played from the blackbox at the moment on screen. Not a recording."><input type="checkbox" id="motor-sound" autocomplete="off"> Motor sound (simulated)</label>
+      <select id="motor-tone" class="small" aria-label="Motor sound tone" title="Matched is tuned to the 12 Dec recording; Trainer is the earlier synth">
+        <option value="matched">Matched</option>
+        <option value="matched1">Matched, first take</option>
+        <option value="trainer">Trainer</option>
+      </select>
       <input type="range" id="motor-vol" class="motor-vol" min="0" max="1" step="0.05" value="0.5" aria-label="Motor sound volume" title="Motor sound volume">
       <span id="motor-note" class="muted small" role="status"></span>
       <span id="clipinfo" class="muted small"></span>
