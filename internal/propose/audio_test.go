@@ -45,8 +45,8 @@ func (r *rig) withWAV() *rig {
 func (r *rig) admitsSound() *rig {
 	r.t.Helper()
 	r.v2()
-	r.record.defs[TypeRecording] = strings.Replace(r.record.defs[TypeRecording], `"dvr"`, `"dvr", "field"`, 1)
-	if !strings.Contains(r.record.defs[TypeRecording], `"field"`) {
+	r.record.defs[TypeRecording] = strings.Replace(r.record.defs[TypeRecording], `"dvr"`, `"dvr", "sound"`, 1)
+	if !strings.Contains(r.record.defs[TypeRecording], `"sound"`) {
 		r.t.Fatal("the definition was not changed")
 	}
 	return r
@@ -107,7 +107,7 @@ func TestASoundRecordingIsWrittenWhenTheDefinitionAdmitsOne(t *testing.T) {
 	if rec == nil {
 		t.Fatalf("no recording: %+v", p.Report.Held)
 	}
-	if rec["kind"] != "field" || rec["container"] != "wav" || rec["duration_s"] != 1819.16 || rec["device_timestamp"] != "2026-12-12T05:35:00.000+11:00" {
+	if rec["kind"] != "sound" || rec["container"] != "wav" || rec["duration_s"] != 1819.16 || rec["device_timestamp"] != "2026-12-12T05:35:00.000+11:00" {
 		t.Errorf("%+v", rec)
 	}
 	audio := rec["audio"].(map[string]any)

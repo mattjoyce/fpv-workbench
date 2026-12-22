@@ -16,14 +16,15 @@ import (
 // ReasonAwaitingDefinition holds a sound recording, and its placements, while the
 // live media.recording admits no sound file: its kind is one of a few that name
 // a camera or a screen, and its description says one video file. The measurement
-// stands in the align report. What it needs is a definition, which is fpv's to
-// change, through Matt (card 7.1, open question 1).
+// stands in the align report. fpv's media.recording version 2 (21 Dec) admits a
+// sound file as kind sound.
 const ReasonAwaitingDefinition = "awaiting-definition"
 
 // soundKinds are the values of a recording's kind that this producer will write
-// for a sound file, in the order it prefers them. It writes one only when the
-// live definition lists it.
-var soundKinds = []string{"field", "audio"}
+// for a sound file. It writes one only when the live definition lists it:
+// media.recording version 2 names sound, "a sound recorder at the field, such as
+// the Zoom H3-VR".
+var soundKinds = []string{"sound"}
 
 // soundKind is the kind the live media.recording admits for a sound file, or "".
 func (b *build) soundKind() string { return soundKindOf(b.defs[TypeRecording]) }
