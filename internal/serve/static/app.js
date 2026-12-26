@@ -562,8 +562,9 @@ function buildReadout() {
 function cellValue(c) {
   if (c.key === "pack") return pack ? pack.pack : null;
   if (c.key === "fm") { const d = tele.tx.find((d) => T >= d.t[0] && T <= d.t.at(-1)); return d ? at(d.fm, d.t, T) : null; }
-  if (!tele.flat) return null;
-  const s = tele.flat[c.src];
+  const s = tele.flat?.[c.src];
+  // no row of this log at T (disarmed, between arms): at() alone would give the next arm's first row
+  if (!s || !window.workbenchTiles.covered(s.t, s[c.key], T, c.src === "bb" ? 0.5 : 2)) return null;
   const v = at(s[c.key], s.t, T);
   return v == null ? null : (+v).toFixed(c.d) + (c.unit || "");
 }
@@ -614,10 +615,6 @@ function spark(cv, c, s, k = 1) {
 // reading: no clip on screen, or for a graph, no row of its log at T (disarmed, no log).
 function tileReading(c) {
   if (!rec) return null;
-  if (c.src) {
-    const s = tele.flat?.[c.src];
-    if (!s || !window.workbenchTiles.covered(s.t, s[c.key], T, c.src === "bb" ? 0.5 : 2)) return null;
-  }
   const v = cellValue(c);
   return v === null || v === "" ? null : String(v);
 }
