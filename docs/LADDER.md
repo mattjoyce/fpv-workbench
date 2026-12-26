@@ -42,6 +42,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 5.4 | `5.4-remux-prefill` | `workbench remux`: the explorer's remuxed clips made ahead into the cache, by a shared per-clip job seam |
 | 5.5 | `5.5-video-size` | The explorer's video box fits the window by default and can be resized by hand, the size remembered |
 | 5.6 | `5.6-arm-events-and-stick-drag` | The explorer shows arm and disarm as events made from the blackbox logs, and the stick pair can be dragged, its place remembered |
+| 5.7 | `5.7-graph-overlay` | Readout graphs dragged onto the video, sized, and placed over OSD elements |
 | 4.4 | `4.4-arm-disarm-flip-events` | `events` gives arm, disarm and turtle flip as their own kinds, proposable once Anam's definition names them |
 | 6 | `6-quality-indices` | Per-second quality lanes |
 | 6.2b | `6.2b-frame-pass-across-cores` | The full-size frame pass uses more than one core |
