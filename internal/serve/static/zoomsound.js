@@ -112,14 +112,14 @@
         }
         if (failed) {
           stop();
-          note("The Zoom sound did not load. Untick and tick it to try again.");
+          note("The Zoom sound did not load. Reload the page to try again; if it still fails, the server log says why.");
           return;
         }
         if (audio.readyState < 1) {
           note("Preparing the Zoom sound. The first play mixes it, which can take a few minutes.");
           return;
         }
-        note(blocked ? "Click or press a key to let the browser start the sound." : `Zoom recording, stereo mix.${bound(r)}`);
+        note(blocked ? "Pause and play again to let the browser start the sound." : `Zoom recording, stereo mix.${bound(r)}`);
         const want = t - r.start;
         // Past the end of the mix, play() would start it again from the top.
         if (!playing || want >= audio.duration - 0.05) {

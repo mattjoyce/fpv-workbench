@@ -42,7 +42,7 @@ func TestPageIsPinned(t *testing.T) {
 		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
 		"app.js":        "e511b956226f6d01d33cc6475b14c549971c1122f2b62b4d86c996b83c99abb2",
-		"zoomsound.js":  "3bf24fa03dfd420788f662b725a4eba3bfcff663854cb511c504c5dc31c82ab4",
+		"zoomsound.js":  "093128fd2790cc8d33c06b04c630a612951e58f7e744ec5525ebb1abb104ba19",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
 		"index.html":    "5000cf737c0fdde9f81159fa0aaa6ed8172423fe4a4114a44a684a09c252b070"} {
