@@ -44,12 +44,12 @@ func TestPageIsPinned(t *testing.T) {
 		"app.css": "471bc15c1892d7b60ae3f7e907bfc687d8a93a623fad022f7d3623da68d9aca8",
 		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
-		"app.js":        "588b56255484a70a2e7853c9dddffab88be753fd609494db464d608888c515a7",
+		"app.js":        "049ad8b67e9507b98eb160203dfd2734d282d65b8c103ffd40629fbc2a8c4a78",
 		"zoomsound.js":  "093128fd2790cc8d33c06b04c630a612951e58f7e744ec5525ebb1abb104ba19",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"tiles.js":      "b2468f3dd65bfd0237a5437ebb34d18411acf0985f1d08f310287942176be0a6",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
-		"index.html":    "c399663d4a116ca934ed44eead74b6f0e67ba94cb92cb0e31970d0080d7dad26"} {
+		"index.html":    "07409a427bc31a775989ac5f6c81063147dbe7c13760931fb624c20f4cc8842a"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

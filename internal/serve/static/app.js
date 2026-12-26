@@ -410,17 +410,36 @@ function stickPositions(s) {
   if (!s || ![s.roll, s.pitch, s.yaw, s.thr].every(Number.isFinite)) return null;
   return { lx: clamp1(-s.yaw / 500), ly: clamp1((s.thr - 1500) / 500), rx: clamp1(s.roll / 500), ry: clamp1(s.pitch / 500) };
 }
+// The sticks at T and for TRAIL_S before it, oldest first, each {lx, ly, rx, ry, age}; null with no sticks at T.
+// The trail stops at a gap, so it never joins one arm to the next.
+const TRAIL_S = 0.6;
 function sticksNow() {
   const b = tele.flat?.bb;
   if (!b?.t?.length) return null;
   // Only the 40 ms bin holding T counts, so a gap between arms (or outside the
-  // log) draws the gimbals dimmed rather than the next arm's first sticks, and
+  // log) draws the dots dimmed rather than the next arm's first sticks, and
   // the sticks do not lead the picture by a bin.
   let i = lowerBound(b.t, T);
   if (i === b.t.length || b.t[i] > T) i -= 1;
   if (i < 0 || T - b.t[i] >= 0.04) return null;
-  return stickPositions({ roll: b.roll[i], pitch: b.pitch[i], yaw: b.yaw[i], thr: b.thr_stick[i] });
+  const out = [];
+  for (let j = i; j >= 0 && T - b.t[j] <= TRAIL_S && (j === i || b.t[j + 1] - b.t[j] < 0.1); j--) {
+    const p = stickPositions({ roll: b.roll[j], pitch: b.pitch[j], yaw: b.yaw[j], thr: b.thr_stick[j] });
+    if (!p) break;
+    out.unshift({ ...p, t: b.t[j], age: T - b.t[j] });
+  }
+  return out.length && out.at(-1).t === b.t[i] ? out : null;
 }
+// How fast one stick (x, y in -1 to 1) is moving at trail[i], 0 to 1, over up to two bins back so one step of
+// the radio's own resolution does not flash. FAST is half-travels per second: full deflection in a quarter second.
+const FAST = 4;
+function intensity(trail, i, x, y) {
+  const a = trail[Math.max(0, i - 2)], b = trail[i];
+  if (!(b.t > a.t)) return 0;
+  return Math.min(1, Math.hypot(b[x] - a[x], b[y] - a[y]) / (b.t - a.t) / FAST);
+}
+// Still is pale blue, moving is yellow, fast is red.
+const heat = (v) => `hsl(${v < 0.5 ? 205 - v * 2 * 155 : 50 - (v - 0.5) * 2 * 50} ${70 + v * 30}% ${82 - v * 24}%)`;
 
 let STICKS_ON = true;
 const stickCv = $("sticks-cv");
@@ -435,67 +454,32 @@ function pictureRect(w, h) {
   const k = Math.min(w / vw, h / vh);
   return { x: (w - vw * k) / 2, y: (h - vh * k) / 2, w: vw * k, h: vh * k };
 }
-function roundedSquare(ctx, x, y, s, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + s, y, x + s, y + s, r);
-  ctx.arcTo(x + s, y + s, x, y + s, r);
-  ctx.arcTo(x, y + s, x, y, r);
-  ctx.arcTo(x, y, x + s, y, r);
-  ctx.closePath();
-}
-// One gimbal, its housing a square of side s at (x, y). nx and ny are the stick, -1 to 1, y up.
-function gimbal(ctx, x, y, s, nx, ny, dim) {
-  const cx = x + s / 2, cy = y + s / 2, half = s * 0.40, hair = Math.max(1, s * 0.008);
+// One stick's square, side s at (x, y): a faint frame, the trail fading with age, and the dot. xk and yk name the
+// stick's axes in the trail's rows, -1 to 1, y up. With no trail the dot sits centred and grey.
+function gimbal(ctx, x, y, s, trail, xk, yk) {
+  const cx = x + s / 2, cy = y + s / 2, half = s * 0.42, dot = s * 0.07;
   ctx.save();
-  ctx.globalAlpha = dim ? 0.4 : 0.88;
-  // housing: black, with a drop shadow and a bevel lit from the top left
-  ctx.shadowColor = "rgba(0,0,0,0.65)"; ctx.shadowBlur = s * 0.07; ctx.shadowOffsetY = s * 0.025;
-  const body = ctx.createLinearGradient(x, y, x + s, y + s);
-  body.addColorStop(0, "#2b2e33"); body.addColorStop(1, "#08090a");
-  roundedSquare(ctx, x, y, s, s * 0.07); ctx.fillStyle = body; ctx.fill();
-  ctx.shadowColor = "transparent";
-  const edge = ctx.createLinearGradient(x, y, x + s, y + s);
-  edge.addColorStop(0, "rgba(255,255,255,0.34)"); edge.addColorStop(0.5, "rgba(255,255,255,0.04)"); edge.addColorStop(1, "rgba(0,0,0,0.8)");
-  roundedSquare(ctx, x + hair / 2, y + hair / 2, s - hair, s * 0.07); ctx.strokeStyle = edge; ctx.lineWidth = hair * 1.5; ctx.stroke();
-  // the well the stick moves in, darker and sunk
-  const well = ctx.createLinearGradient(x, y, x + s, y + s);
-  well.addColorStop(0, "#020203"); well.addColorStop(1, "#15171a");
-  roundedSquare(ctx, x + s * 0.035, y + s * 0.035, s * 0.93, s * 0.04); ctx.fillStyle = well; ctx.fill();
-  // white markings: travel square, its inscribed circle, ticks every quarter, a centre cross
-  ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = hair;
-  ctx.strokeRect(cx - half, cy - half, half * 2, half * 2);
-  ctx.strokeStyle = "rgba(255,255,255,0.4)";
-  ctx.beginPath(); ctx.arc(cx, cy, half, 0, Math.PI * 2); ctx.stroke();
-  ctx.strokeStyle = "rgba(255,255,255,0.8)";
-  ctx.beginPath();
-  for (let j = -3; j <= 3; j++) {
-    const u = (j / 4) * half, len = s * (j === 0 ? 0.07 : 0.04);
-    ctx.moveTo(cx + u, cy - half); ctx.lineTo(cx + u, cy - half + len);
-    ctx.moveTo(cx + u, cy + half); ctx.lineTo(cx + u, cy + half - len);
-    ctx.moveTo(cx - half, cy + u); ctx.lineTo(cx - half + len, cy + u);
-    ctx.moveTo(cx + half, cy + u); ctx.lineTo(cx + half - len, cy + u);
+  ctx.fillStyle = "rgba(0,0,0,0.22)"; ctx.fillRect(x, y, s, s);
+  ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, s - 1, s - 1);
+  if (!trail) {
+    ctx.fillStyle = "rgba(200,200,200,0.45)";
+    ctx.beginPath(); ctx.arc(cx, cy, dot, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    return;
   }
-  ctx.stroke();
-  const arm = s * 0.06;
-  ctx.beginPath(); ctx.moveTo(cx - arm, cy); ctx.lineTo(cx + arm, cy); ctx.moveTo(cx, cy - arm); ctx.lineTo(cx, cy + arm); ctx.stroke();
-  // the stick: a shaft from the pivot, its shadow, then the cap
-  const px = cx + nx * half, py = cy - ny * half, drop = s * 0.025;
+  const px = (p) => cx + p[xk] * half, py = (p) => cy - p[yk] * half;
   ctx.lineCap = "round";
-  ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = s * 0.05;
-  ctx.beginPath(); ctx.moveTo(cx + drop, cy + drop); ctx.lineTo(px + drop, py + drop); ctx.stroke();
-  ctx.strokeStyle = "#7a8088"; ctx.lineWidth = s * 0.032;
-  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(px, py); ctx.stroke();
-  // the cap at full travel stays inside the housing: its centre is 0.40 out, its shadow is offset 0.035 and its radius is 0.065, so 0.50 at the edge; on the diagonal the housing corner radius (0.07) leaves under 0.002 of the side over
-  const cap = s * 0.065;
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.beginPath(); ctx.arc(px + drop * 1.4, py + drop * 1.4, cap, 0, Math.PI * 2); ctx.fill();
-  const top = ctx.createRadialGradient(px - cap * 0.35, py - cap * 0.4, cap * 0.1, px, py, cap);
-  top.addColorStop(0, "#ffffff"); top.addColorStop(0.6, "#d3d6da"); top.addColorStop(1, "#8d9298");
-  ctx.fillStyle = top;
-  ctx.beginPath(); ctx.arc(px, py, cap, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.lineWidth = hair;
-  ctx.beginPath(); ctx.arc(px, py, cap, 0, Math.PI * 2); ctx.stroke();
+  for (let i = 1; i < trail.length; i++) {
+    const fresh = Math.max(0, 1 - trail[i].age / TRAIL_S);
+    ctx.globalAlpha = fresh * 0.85;
+    ctx.strokeStyle = heat(intensity(trail, i, xk, yk)); ctx.lineWidth = dot * (0.4 + fresh);
+    ctx.beginPath(); ctx.moveTo(px(trail[i - 1]), py(trail[i - 1])); ctx.lineTo(px(trail[i]), py(trail[i])); ctx.stroke();
+  }
+  const now = trail.at(-1);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = heat(intensity(trail, trail.length - 1, xk, yk));
+  ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(px(now), py(now), dot, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   ctx.restore();
 }
 // Each gimbal is a square whose side is 10% of the picture's height (at most 20% of its width, so a portrait
@@ -516,9 +500,9 @@ function stickLayout(pic) {
 function drawSticks() {
   const w = stickCv.clientWidth, h = stickCv.clientHeight, dpr = devicePixelRatio || 1;
   const show = STICKS_ON && !!rec && w > 0 && h > 0;
-  const pos = show ? sticksNow() : null;
+  const trail = show ? sticksNow() : null;
   const lay = show ? stickLayout(pictureRect(w, h)) : null;
-  const key = show ? [w, h, dpr, lay.pic.x, lay.pic.y, lay.pic.w, lay.pic.h, lay.cx.toFixed(1), lay.cy.toFixed(1), pos ? Object.values(pos).map((v) => v.toFixed(3)).join() : "none"].join("|") : "off";
+  const key = show ? [w, h, dpr, lay.pic.x, lay.pic.y, lay.pic.w, lay.pic.h, lay.cx.toFixed(1), lay.cy.toFixed(1), trail ? `${T.toFixed(2)},${trail.length},${trail.at(-1).t}` : "none"].join("|") : "off";
   if (key === stickKey) return;
   stickKey = key;
   stickGeom = lay;
@@ -530,8 +514,8 @@ function drawSticks() {
   stickHit.hidden = !show;
   if (!show) return;
   const { side, gap } = lay, left = lay.cx - lay.pw / 2, y = lay.cy - side / 2;
-  gimbal(ctx, left, y, side, pos?.lx ?? 0, pos?.ly ?? 0, !pos);
-  gimbal(ctx, left + side + gap, y, side, pos?.rx ?? 0, pos?.ry ?? 0, !pos);
+  gimbal(ctx, left, y, side, trail, "lx", "ly");
+  gimbal(ctx, left + side + gap, y, side, trail, "rx", "ry");
   Object.assign(stickHit.style, { left: `${left}px`, top: `${y}px`, width: `${lay.pw}px`, height: `${side}px` });
 }
 new ResizeObserver(() => drawSticks()).observe(stickCv);
