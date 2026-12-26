@@ -337,6 +337,7 @@ Flights and events are facts of the source `fpv-records`, so `propose` writes th
 
 - **ThinkPad**: data drop, Anam, the fpv sessions with Claude (ingest and submission), the workbench side's runs of extract to propose, `workbench` built from a release, `serve` on the tailnet.
 - **Mac M1**: development and dev orchestration; push to GitHub. Can test against the NAS and Anam over Tailscale with its own cache.
+- **Unraid** (card 9, step 1): `serve` in a container beside the disks, with the data folder read only and its own cache on a pool ([unraid.md](unraid.md)). The ThinkPad service stays until the cutover.
 - **GitHub** `mattjoyce/fpv-workbench`, public, branch `main`, primary. NAS and ThinkPad clones pull.
 
 ## Decided since the draft (Matt, 2026-12-12, on the Mac)

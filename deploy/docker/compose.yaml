@@ -1,0 +1,50 @@
+# workbench serve on Unraid (docs/unraid.md). Each ${NAME:-default} may be set in
+# the stack's env file. A bind source that is missing stops the start: Docker must
+# not make an empty folder where the data, the config or the token should be.
+services:
+  workbench:
+    image: ${FPV_IMAGE:-ghcr.io/mattjoyce/fpv-workbench:main}
+    container_name: fpv-workbench
+    user: "99:100"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # The explorer has no login: whoever reaches this port sees the sessions.
+      - "${FPV_PORT:-8810}:8810"
+    volumes:
+      # The fpv data folder, at the ThinkPad's path, read only.
+      - type: bind
+        source: ${FPV_DATA:-/mnt/user/Projects/fpv}
+        target: /mnt/Projects/fpv
+        read_only: true
+        bind:
+          create_host_path: false
+      # Derived files. A pool path, never /mnt/user: that is FUSE, and the
+      # workbench refuses a cache on it.
+      - type: bind
+        source: ${FPV_CACHE:-/mnt/cache/appdata/fpv-workbench/cache}
+        target: /cache
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${FPV_CONFIG:-/mnt/cache/appdata/fpv-workbench/config.yaml}
+        target: /config/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      # The Anam reader token. The owner puts it there; it is never in the image,
+      # this file or the env file.
+      - type: bind
+        source: ${FPV_TOKEN_FILE:-/mnt/cache/appdata/fpv-workbench/reader.token}
+        target: /run/secrets/anam_reader.token
+        read_only: true
+        bind:
+          create_host_path: false

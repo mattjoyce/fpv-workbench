@@ -1,0 +1,16 @@
+# The container's config. Copy it to the FPV_CONFIG path on the server and set
+# anam_url. The other paths are inside the container and match compose.yaml.
+data_root: /mnt/Projects/fpv
+
+# Replace <anam-host> with the machine that runs Anam, as the container reaches
+# it. An IP address is surest: a container may not resolve tailnet names.
+anam_url: http://<anam-host>:8807
+
+token_file: /run/secrets/anam_reader.token
+cache_dir: /cache
+
+# All of the container's interfaces. compose.yaml says which host port reaches it.
+listen_address: 0.0.0.0:8810
+
+# The image's decoder is not in a git checkout, so its label is named here.
+blackbox_decode_label: blackbox-tools 49e18ca
