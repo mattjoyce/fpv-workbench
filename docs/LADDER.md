@@ -38,6 +38,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 5.1 | `5.1-serve` | The explorer in Go, today's page and API shapes unchanged, parity with the Python one |
 | 5.2 | `5.2-retire-the-python-explorer` | Python explorer gone |
 | 5.3 | `5.3-stick-overlay` | Two Mode 2 stick gimbals over the video, from the blackbox, with a toggle |
+| 5.3b | `5.3b-stick-through-the-curve` | The stick overlay shows the throttle where the pilot's thumb was, by undoing the curve each log's header states |
 | 5.4 | `5.4-remux-prefill` | `workbench remux`: the explorer's remuxed clips made ahead into the cache, by a shared per-clip job seam |
 | 5.5 | `5.5-video-size` | The explorer's video box fits the window by default and can be resized by hand, the size remembered |
 | 5.6 | `5.6-arm-events-and-stick-drag` | The explorer shows arm and disarm as events made from the blackbox logs, and the stick pair can be dragged, its place remembered |
