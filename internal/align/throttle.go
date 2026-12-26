@@ -42,7 +42,7 @@ func newThrottleCurve(l traces.Log) (throttleCurve, bool) {
 		// Two quadratic Beziers that meet at (mid, hover). Each control point is
 		// halfway along in x, so the Bezier's parameter is linear in x.
 		x0, x2, y0, y2, cy := 0.0, mid, 0.0, hover, float64(hover*0.5*(1+expo))
-		if x > mid || mid == 0 {
+		if x > mid {
 			x0, x2, y0, y2, cy = mid, 1, hover, 1, 1+float64((hover-1)*0.5*(1+expo))
 		}
 		t := 0.0

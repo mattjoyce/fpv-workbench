@@ -48,10 +48,19 @@ func TestAHeaderWithoutACurveLeavesTheStickAlone(t *testing.T) {
 			t.Errorf("%s: made a curve", name)
 		}
 	}
-	for _, mid := range []string{"0", "100"} {
+}
+
+// The ends of thr_mid leave one segment with no width. The firmware then puts
+// zero stick at idle and, at thr_mid 100, full stick at thr_hover.
+func TestTheThrottleCurveAtTheEndsOfThrMid(t *testing.T) {
+	t.Parallel()
+	for mid, full := range map[string]float64{"0": 2000, "100": 1350} {
 		c, ok := newThrottleCurve(header(mid, "35", "35"))
-		if !ok || math.IsNaN(c.command(1500)) || c.command(2000) != 2000 {
-			t.Errorf("thr_mid %s: %v %v", mid, ok, c)
+		if !ok {
+			t.Fatalf("thr_mid %s: no curve", mid)
+		}
+		if low, high := c.command(1050), c.command(2000); low != 1000 || math.Abs(high-full) > 0.01 {
+			t.Errorf("thr_mid %s: %.2f to %.2f, want 1000 to %.0f", mid, low, high, full)
 		}
 	}
 }
