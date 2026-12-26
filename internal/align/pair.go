@@ -3,6 +3,7 @@ package align
 import (
 	"fmt"
 
+	"github.com/mattjoyce/fpv-workbench/internal/throttlecurve"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
 
@@ -79,9 +80,10 @@ func newPair(radio, box traces.Log) (*pair, error) {
 			bb[a][i] += 1500
 		}
 	}
-	if c, ok := newThrottleCurve(box); ok {
+	// A log whose header states no curve has its stick compared as it is.
+	if c, ok := throttlecurve.FromLog(box); ok {
 		for i := range rad[throttle] {
-			rad[throttle][i] = c.command(rad[throttle][i])
+			rad[throttle][i] = c.Command(rad[throttle][i])
 		}
 	}
 	p := &pair{rt: rt, rad: rad, bt: bt, bt0: bt0, bb: bb}

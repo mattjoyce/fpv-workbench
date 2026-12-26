@@ -31,13 +31,15 @@ import (
 // Rung 7.3 adds the motor sound: motorsound.js (the trainer's four-motor engine and its controller, a new pinned file), a
 // toggle, volume and note beside the sticks toggle in index.html, a rule in app.css, and in app.js the wiring (the pack
 // keeps the motor commands, eRPM and poles; every update hands the session time to the controller).
+// Rung 5.3b (app.js only): the throttle gimbal takes thr_stick, the command with the log's throttle curve undone,
+// and thr where a log states no curve.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css": "fd424843549001e30338dc8c03ded5b66b041b668c11bf214eb9a8f552d4ddaa",
 		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
-		"app.js":        "43173546a7025238804a4a534f56a0e2226b7c2d7add115728fccc236f18be16",
+		"app.js":        "cadae3e0d39e7c64ba524b8961ca25f43ab081189748a558b319471ae7298952",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
 		"index.html":    "b1dc1a50a29d5ac0461a30b3cf85932ad0bc8a8544a297aff6d34760b2630a93"} {
