@@ -1,10 +1,6 @@
 package extract
 
-import (
-	"fmt"
-
-	"github.com/mattjoyce/fpv-workbench/internal/jobs"
-)
+import "fmt"
 
 // framesHeld is how many decoded frames a pairPass keeps at once. Up to one
 // fewer are measured at the same time, since the oldest of them is still the
@@ -63,11 +59,11 @@ func (p *pairPass[T]) push(frame []byte) {
 	go func() {
 		var r measured[T]
 		// The queue recovers a panic on the job's goroutine, not on this one,
-		// where it would end the process. It is the program's fault and not
-		// the clip's, so the failure is one the next run tries again.
+		// where it would end the process. As there, the failure stays cached
+		// until a retry is asked for.
 		defer func() {
 			if cause := recover(); cause != nil {
-				r.err = jobs.Transient(fmt.Errorf("measuring a frame panicked: %v", cause))
+				r.err = fmt.Errorf("measuring a frame panicked: %v", cause)
 			}
 			done <- r
 		}()

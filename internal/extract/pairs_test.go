@@ -123,7 +123,7 @@ func TestPairPassReturnsTheFirstFailureInFrameOrder(t *testing.T) {
 	}
 }
 
-func TestPairPassReturnsAMeasurePanicAsARetryableError(t *testing.T) {
+func TestPairPassReturnsAMeasurePanicAsALastingError(t *testing.T) {
 	t.Parallel()
 	var kept bytes.Buffer
 	var running atomic.Int64
@@ -139,7 +139,7 @@ func TestPairPassReturnsAMeasurePanicAsARetryableError(t *testing.T) {
 		p.push(number(i))
 	}
 	err := p.close()
-	if err == nil || !jobs.IsTransient(err) || !strings.Contains(err.Error(), "frame three") {
+	if err == nil || jobs.IsTransient(err) || !strings.Contains(err.Error(), "frame three") {
 		t.Fatal(err)
 	}
 	if kept.String() != "012" || running.Load() != 0 {
