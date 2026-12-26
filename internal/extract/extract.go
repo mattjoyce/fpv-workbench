@@ -80,10 +80,10 @@ func TraceKey(kind, digest, toolVersion string) resolver.Key {
 	return cacheKey(kind, digest, toolVersion)
 }
 
-// decodeVersion is the decode job's version. 5 keeps the log header's
-// motor_poles in each log's info (rung 7.1), so the caches made before it are
-// derived again.
-func decodeVersion() string { return fmt.Sprintf("5-m%d", blackbox.ModeTableRevision) }
+// decodeVersion is the decode job's version. 6 keeps the log header's throttle
+// curve in each log's info (card 3.1b), so the caches made before it are derived
+// again.
+func decodeVersion() string { return fmt.Sprintf("6-m%d", blackbox.ModeTableRevision) }
 
 // audioVersion is the audio job's version. It changes with the transform's shape
 // (the spectrum package's constants) or with how a recording is read.

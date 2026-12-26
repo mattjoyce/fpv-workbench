@@ -28,6 +28,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 2.3 | `2.3-extract-blackbox-and-radio` | `extract`: decoded traces for every log |
 | 2.4 | `2.4-status-and-doctor` | `status` and `doctor` for agents |
 | 3.1 | `3.1-align-blackbox-to-radio` | Blackbox on the radio clock to 10 ms; packs |
+| 3.1b | `3.1b-throttle-fit-through-the-curve` | The throttle fit takes the radio stick through the curve each log's header states |
 | 3.2 | `3.2-align-video-to-blackbox` | Clips placed by gyro and camera motion, OSD as a check |
 | 3.3 | `3.3-propose-placements` | `propose`: the second submission, as fpv facts files |
 | 3.4 | `3.4-submit-12-12` | 12-12 sent to Anam after Matt's clip check; clip placements as `analysis.placement` v2 |
@@ -42,6 +43,8 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 5.6 | `5.6-arm-events-and-stick-drag` | The explorer shows arm and disarm as events made from the blackbox logs, and the stick pair can be dragged, its place remembered |
 | 4.4 | `4.4-arm-disarm-flip-events` | `events` gives arm, disarm and turtle flip as their own kinds, proposable once Anam's definition names them |
 | 6 | `6-quality-indices` | Per-second quality lanes |
+| 6.2b | `6.2b-frame-pass-across-cores` | The full-size frame pass uses more than one core |
+| 6.6 | `6.6-stick-use-histograms` | Stick use per pack |
 | 6.5a | `6.5a-cleaner-in` | The cleaner and grader under `internal/clean` and `internal/grade`, with `workbench clean` |
 | 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |
 | 7 | `7-audio-align-play-sim` | Zoom audio aligned and playing; motor sound sim |

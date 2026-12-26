@@ -449,8 +449,13 @@ func readRadio(file, sha string, f traces.File) (*radio, error) {
 func slim(l traces.Log) traces.Log {
 	keep := []string{"time_us", "rc_roll", "rc_pitch", "rc_yaw", "rc_throttle", "erpm_0", "erpm_1", "erpm_2", "erpm_3"}
 	out := traces.Log{Index: l.Index, Rows: l.Rows, DurationUs: l.DurationUs}
-	if p, ok := l.Info["motor_poles"]; ok {
-		out.Info = map[string]string{"motor_poles": p}
+	for _, key := range []string{"motor_poles", "thr_mid", "thr_expo", "thr_hover"} {
+		if v, ok := l.Info[key]; ok {
+			if out.Info == nil {
+				out.Info = map[string]string{}
+			}
+			out.Info[key] = v
+		}
 	}
 	for _, name := range keep {
 		if c, ok := l.Column(name); ok {

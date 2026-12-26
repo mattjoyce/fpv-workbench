@@ -137,6 +137,9 @@ func parseHeaders(r io.Reader) (headerInfo, error) {
 			// The motor's magnet poles, which turn eRPM into rotation (rung 7.1).
 			// It is kept as the log wrote it, and nothing downstream assumes one.
 			h.info["motor_poles"] = value
+		case "thr_mid", "thr_expo", "thr_hover":
+			// The throttle curve, which align puts the radio's stick through (3.1b).
+			h.info[name] = value
 		case "acc_1G":
 			h.info["acc_1g"] = value
 		case "vbatref":
