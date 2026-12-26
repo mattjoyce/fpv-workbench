@@ -54,7 +54,8 @@ func sticks(l traces.Log, clock string, names [axes]string, scale float64) (t []
 // two rows a placement is reported from, even when the first rows of either log
 // have a stick with no reading and are left out of the fit. The blackbox
 // rcCommand is centred on zero and its yaw has the opposite sign of the stick,
-// as the legacy matcher found; throttle is already 1000 to 2000.
+// as the legacy matcher found. Its throttle has been through the craft's
+// throttle curve, so the radio's is taken through the same one.
 func newPair(radio, box traces.Log) (*pair, error) {
 	rt, rad, first, err := sticks(radio, "time_ms", radioSticks, 1000)
 	if err != nil {
@@ -76,6 +77,11 @@ func newPair(radio, box traces.Log) (*pair, error) {
 	for _, a := range []int{roll, pitch, yaw} {
 		for i := range bb[a] {
 			bb[a][i] += 1500
+		}
+	}
+	if c, ok := newThrottleCurve(box); ok {
+		for i := range rad[throttle] {
+			rad[throttle][i] = c.command(rad[throttle][i])
 		}
 	}
 	p := &pair{rt: rt, rad: rad, bt: bt, bt0: bt0, bb: bb}

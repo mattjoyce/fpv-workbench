@@ -285,3 +285,13 @@ func TestMotorPolesAreKeptAsTheHeaderSaysAndNeverAssumed(t *testing.T) {
 		t.Fatalf("motor_poles %q", odd.Info["motor_poles"])
 	}
 }
+
+func TestParseKeepsTheThrottleCurve(t *testing.T) {
+	t.Parallel()
+	l := parse(t, fakedecoder.CSV(3, func(int) string { return "ANGLE_MODE" }), "\"thr_mid\", 44\n\"thr_expo\", 35\n\"thr_hover\", 35\n", "")
+	for key, want := range map[string]string{"thr_mid": "44", "thr_expo": "35", "thr_hover": "35"} {
+		if l.Info[key] != want {
+			t.Errorf("%s = %q, want %q", key, l.Info[key], want)
+		}
+	}
+}

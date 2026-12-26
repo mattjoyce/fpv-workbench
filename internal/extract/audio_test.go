@@ -237,7 +237,7 @@ func TestACancelledRecordingJobStoresNothing(t *testing.T) {
 // motor_poles in its info, and the audio job's key names no tool.
 func TestTheDecodeVersionKeepsMotorPolesAndAnAudioKeyNamesNoTool(t *testing.T) {
 	t.Parallel()
-	if got := KeyFor(DecodeJob, strings.Repeat("a", 64), "tool 1").Version; !strings.HasPrefix(got, "5-m") {
+	if got := KeyFor(DecodeJob, strings.Repeat("a", 64), "tool 1").Version; !strings.HasPrefix(got, "6-m") {
 		t.Fatalf("decode version %q", got)
 	}
 	k := AudioKey(strings.Repeat("b", 64))
