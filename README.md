@@ -146,6 +146,16 @@ or the data root is unavailable. Confirm the paths and systemd support on the
 machine before installation. Shutdown gives HTTP five seconds, then stops the
 queue and its tool process group, then closes the cache.
 
+### Run on Unraid
+
+`deploy/docker/` holds a Dockerfile (Debian, `ffmpeg`, `blackbox_decode` at a
+pinned commit and the workbench), a compose file and an example config for the
+explorer in a container. The data folder is mounted read only and the cache is a
+volume. The steps are in [docs/unraid.md](docs/unraid.md). The CI job that
+builds and tests the image and publishes it to `ghcr.io/mattjoyce/fpv-workbench`
+is in `deploy/docker/image.workflow.yml`, and is not active until it is moved to
+`.github/workflows/`.
+
 ### Parity
 
 The Python explorer is gone (rung 5.2). Its API is the version 1 contract in

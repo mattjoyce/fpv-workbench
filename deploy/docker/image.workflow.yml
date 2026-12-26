@@ -1,0 +1,69 @@
+# Not active here. To turn it on, move this file to .github/workflows/image.yml.
+# Pushing that needs a token with the workflow scope.
+name: Image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the image
+        run: docker build -f deploy/docker/Dockerfile --build-arg VERSION="sha-${GITHUB_SHA::12}" -t fpv-workbench:ci .
+      # A blackbox cache key holds a digest of the decoder, so a rebuild of the
+      # same commit must give the same bytes.
+      - name: Check the decoder builds to the same bytes twice
+        run: |
+          docker build --no-cache -f deploy/docker/Dockerfile --target decoder -t decoder:again .
+          first=$(docker run --rm --entrypoint sha256sum fpv-workbench:ci /usr/local/bin/blackbox_decode | cut -d' ' -f1)
+          second=$(docker run --rm decoder:again sha256sum /out/blackbox_decode | cut -d' ' -f1)
+          echo "first  $first"
+          echo "second $second"
+          test -n "$first" && test "$first" = "$second"
+      - name: Smoke test the image with the shipped compose file
+        run: FPV_SMOKE_IMAGE=fpv-workbench:ci go test -count=1 -v ./deploy/docker
+      - name: Keep the tested image for publishing
+        if: github.event_name == 'push'
+        run: docker save fpv-workbench:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 1
+
+  # Only a push to main publishes, and only the image that passed above. It uses
+  # the workflow's own token, so there is no secret to set.
+  publish:
+    name: publish image
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+      - name: Push to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load < image.tar.gz
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in main "sha-${GITHUB_SHA::12}"; do
+            docker tag fpv-workbench:ci "ghcr.io/${GITHUB_REPOSITORY}:$tag"
+            docker push "ghcr.io/${GITHUB_REPOSITORY}:$tag"
+          done
