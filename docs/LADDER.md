@@ -51,5 +51,6 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 7.1 | `7.1-sound-align` | Each Zoom WAV placed on the radio clock by the motor tone predicted from eRPM, the recorder's own clock reported against it |
 | 7.3 | `7.3-motor-sound-sim` | The trainer's four-motor sound engine folded into the explorer, driven by the blackbox eRPM and playing in step with the video and timeline, labelled as a simulation |
 | 8 | `8-battery-sag` | Sag and internal resistance per battery |
+| 9 | `9-run-on-unraid` | The workbench in Docker on Unraid, next to the disks, with the viewer and an HTTP command channel |
 
 Rungs 6 to 8 are one card each until reached, then split. Stage 1 (ingest) stays in fpv as a skill: fpv card `fpv-ingest-skill`.
