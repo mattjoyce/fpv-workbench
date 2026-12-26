@@ -35,17 +35,21 @@ import (
 // and thr where a log states no curve.
 // Rung 7.2 adds the Zoom sound: zoomsound.js (a new pinned file) plays the recording's stereo mix in step with the
 // video and mutes the goggle track, with a checkbox, volume and note in index.html and the wiring in app.js.
+// Rung 5.7 adds the graph tiles: tiles.js (a new pinned file) lets a readout cell be dragged onto the video as a
+// one-line tile (name, chart, value), moved, sized, faded and removed, kept as wb.tiles; app.js hands it the
+// readings and draws its charts, app.css styles it and index.html's help says how.
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css": "fd424843549001e30338dc8c03ded5b66b041b668c11bf214eb9a8f552d4ddaa",
+		"app.css": "471bc15c1892d7b60ae3f7e907bfc687d8a93a623fad022f7d3623da68d9aca8",
 		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
-		"app.js":        "e511b956226f6d01d33cc6475b14c549971c1122f2b62b4d86c996b83c99abb2",
+		"app.js":        "781a7c8efb8d40b81847291905d242b411ce0c603f7a86bc56508a41a0dfe056",
 		"zoomsound.js":  "093128fd2790cc8d33c06b04c630a612951e58f7e744ec5525ebb1abb104ba19",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
+		"tiles.js":      "b2468f3dd65bfd0237a5437ebb34d18411acf0985f1d08f310287942176be0a6",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
-		"index.html":    "5000cf737c0fdde9f81159fa0aaa6ed8172423fe4a4114a44a684a09c252b070"} {
+		"index.html":    "c399663d4a116ca934ed44eead74b6f0e67ba94cb92cb0e31970d0080d7dad26"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -58,7 +62,7 @@ func TestPageIsPinned(t *testing.T) {
 func TestStaticRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHandler(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/motorsound.js": 200, "/static/zoomsound.js": 200, "/static/../embed.go": 404, "/missing": 404} {
+	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/motorsound.js": 200, "/static/zoomsound.js": 200, "/static/tiles.js": 200, "/static/../embed.go": 404, "/missing": 404} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code {

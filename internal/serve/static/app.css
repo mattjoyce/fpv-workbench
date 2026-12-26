@@ -29,6 +29,35 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template
 .vsize:hover, .vsize:focus-visible, .vsize.drag { opacity: 1; background: linear-gradient(#0000, #0006); outline: none; }
 .vsize:focus-visible::after, .vsize.drag::after { background: var(--accent); }
 .motor-vol { width: 80px; }
+/* Graph tiles (card 5.7, tiles.js): one line, name, chart, value. The text scales with the font size tiles.js sets on
+   the tile, and --a is the background's opacity. They sit above the sticks and the size grip, so a tile can lie over
+   the OSD at the very bottom of the picture. */
+.tile { position: absolute; z-index: 3; display: flex; align-items: center; gap: .4em; padding: 0 .4em; line-height: 1; white-space: nowrap; border-radius: 4px; background: rgb(26 31 36 / var(--a, 1)); cursor: grab; touch-action: none; user-select: none; }
+.tile:hover { outline: 1px dashed #fff8; }
+.tile.drag { cursor: grabbing; outline: 1px dashed #fffa; }
+.tile:hover, .tile.drag { z-index: 4; } /* so a tile stacked next to it cannot cover its slider */
+.tile.removing { outline: 2px dashed var(--crash); opacity: .5; }
+.tile-name { font-size: .72em; color: var(--muted); min-width: 0; overflow: hidden; }
+.tile-chart { flex: 1 1 0; width: 0; min-width: 0; height: 80%; }
+.tile-value { margin-left: auto; text-align: right; font: 600 1em/1 ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+/* No reading: nothing shows, so the OSD does. With the pointer over the video the outline and name come back. */
+.tile.empty { opacity: 0; background: none; }
+.video-wrap:hover .tile.empty, .tile.empty.drag { opacity: .75; outline: 1px dashed #fff8; }
+.tile.empty.removing { outline: 2px dashed var(--crash); }
+.tile.empty .tile-chart, .tile.empty .tile-value { visibility: hidden; }
+.tile-corner { position: absolute; width: 10px; height: 10px; border: 0 solid #fff; opacity: 0; }
+.tile:hover .tile-corner, .tile.drag .tile-corner { opacity: .9; }
+.tile-corner.nw { left: -2px; top: -2px; border-width: 2px 0 0 2px; cursor: nwse-resize; }
+.tile-corner.ne { right: -2px; top: -2px; border-width: 2px 2px 0 0; cursor: nesw-resize; }
+.tile-corner.sw { left: -2px; bottom: -2px; border-width: 0 0 2px 2px; cursor: nesw-resize; }
+.tile-corner.se { right: -2px; bottom: -2px; border-width: 0 2px 2px 0; cursor: nwse-resize; }
+.tile-opacity { display: none; position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); width: 64px; height: 14px; margin: 0; cursor: pointer; }
+.tile.flip .tile-opacity { bottom: auto; top: 100%; }
+.tile:hover .tile-opacity, .tile-opacity:focus { display: block; }
+.tile.drag .tile-opacity { display: none; }
+.tile-source { cursor: grab; touch-action: pan-y; user-select: none; }
+.tile-ghost { position: fixed; z-index: 1002; transform: translate(-50%, -50%); pointer-events: none; padding: 2px 8px; background: var(--panel); border: 1px dashed var(--muted); border-radius: 4px; font-size: 12px; white-space: nowrap; }
+.tile-ghost.over { border: 1px solid var(--accent); }
 .sticks-cv { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* The canvas lets clicks through to the video; this box, which app.js sizes to the pair, takes the drag. It sits below the size grip (z-index 2), so where the two overlap at small sizes the grip wins and the pair is taken by its upper part. */
 .sticks-hit { position: absolute; z-index: 1; cursor: grab; touch-action: none; border-radius: 6px; }

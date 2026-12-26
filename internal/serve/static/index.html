@@ -26,6 +26,7 @@
   Motor sound (simulated) plays four motors from the blackbox (the trainer's sound, or one matched to the 12 Dec recording) in step with the video and the charts: each motor's pitch follows its eRPM (or the motor command where the log has no eRPM), only while the video plays and only inside an arm, and a seek jumps straight to the new moment. It is a simulation, not a recording, and is off until you switch it on (the choice and volume are remembered).
   Zoom sound mutes the goggle track and plays the field recorder's own sound, a stereo mix of its four capsules, in step with the video. It is silent where no recording covers the moment or no video plays. The first play of a recording mixes it once. It is off until you switch it on (the choice and volume are remembered).
   Drag the stick gimbals to put them anywhere over the picture; double-click them to put them back at the bottom centre. The place is remembered.
+  Drag a readout box from the side onto the video to make a graph tile (name, chart, value), for instance over an OSD line. Drag a tile to move it, drag a corner to size it, and drag it off the picture to remove it. Point at a tile for its opacity slider. A tile with no reading (disarmed, no log, no video) hides; point at the video to see its outline and move it. The layout is one for all flights and is remembered.
   The video fits the window by default. Drag the grip on its bottom edge to resize it (Up and Down when it has focus); double-click the grip, or press Home on it, to fit again. The size is remembered.
   Each event's link icon copies a link that opens at that moment. Arm and disarm are not Anam events: the page marks them from each blackbox log's start and end (the grey rows, which the filters can hide).
 </div>
@@ -112,6 +113,7 @@
 <script src="/static/lanes.js"></script>
 <script src="/static/motorsound.js"></script>
 <script src="/static/zoomsound.js"></script>
+<script src="/static/tiles.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

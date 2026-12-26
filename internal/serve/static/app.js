@@ -219,7 +219,7 @@ async function update(t) {
   $("vtime").textContent = rec ? `${rec.path.split("/").pop().replace(".mov", "")} ${(t - rec.start).toFixed(1)} s` : "";
   $("play").textContent = video.paused ? "Play" : "Pause";
   if (AX.mode === "focus") refocus(); else placePlayheads();
-  readout(); drawSticks(); markCurrentEvent(); stripHead(); drawClipRow();
+  readout(); tiles.frame(); drawSticks(); markCurrentEvent(); stripHead(); drawClipRow();
   soundFrame();
   if (!video.paused) {
     const now = performance.now();
@@ -544,33 +544,42 @@ $("axis").onchange = (e) => { AX.mode = e.target.value; buildCharts(); };
 // progressively (asinh), so the last couple of seconds take most of the width.
 const SPARK_S = 30, SPARK_K = 1.5;
 const CELLS = [
-  { key: "thrPct", src: "bb", label: "throttle", d: 0, unit: "%", color: "--play", lo: 0, hi: 100 },
-  { key: "v", src: "bb", label: "volts", d: 2, color: "--landing" },
-  { key: "a", src: "bb", label: "amps", d: 1, color: "--knock", lo: 0 },
-  { key: "g", src: "bb", label: "peak g", d: 1, color: "--crash", lo: 0 },
-  { key: "z", src: "bb", label: "Z g (+1 upright)", d: 2, color: "--accent", lo: -1.2, hi: 1.2 },
-  { key: "rq", src: "tx", label: "RQly %", d: 0, color: "--turtle", lo: 0, hi: 100 },
-  { key: "rssi", src: "tx", label: "1RSS dBm", d: 0, color: "--info" },
-  { key: "fm", label: "mode (radio)" },
-  { key: "pack", label: "pack" },
+  { key: "thrPct", src: "bb", label: "throttle", d: 0, unit: "%", color: "--play", lo: 0, hi: 100, ch: 4 },
+  { key: "v", src: "bb", label: "volts", d: 2, color: "--landing", ch: 5 },
+  { key: "a", src: "bb", label: "amps", d: 1, color: "--knock", lo: 0, ch: 5 },
+  { key: "g", src: "bb", label: "peak g", d: 1, color: "--crash", lo: 0, ch: 4 },
+  { key: "z", src: "bb", label: "Z g (+1 upright)", tile: "Z g", d: 2, color: "--accent", lo: -1.2, hi: 1.2, ch: 5 },
+  { key: "rq", src: "tx", label: "RQly %", d: 0, color: "--turtle", lo: 0, hi: 100, ch: 3 },
+  { key: "rssi", src: "tx", label: "1RSS dBm", d: 0, color: "--info", ch: 4 },
+  { key: "fm", label: "mode (radio)", tile: "mode", ch: 5 },
+  { key: "pack", label: "pack", ch: 2 },
 ];
 function buildReadout() {
   $("readout").innerHTML = CELLS.map((c, i) => `<div><b id="ro-${i}">-</b><span>${c.label}</span>${c.src ? `<canvas id="sp-${i}" class="spark"></canvas>` : ""}</div>`).join("");
+  CELLS.forEach((c, i) => tiles.source($("readout").children[i], c.key));
+}
+// The value of a cell at T, as the readout prints it, or null.
+function cellValue(c) {
+  if (c.key === "pack") return pack ? pack.pack : null;
+  if (c.key === "fm") { const d = tele.tx.find((d) => T >= d.t[0] && T <= d.t.at(-1)); return d ? at(d.fm, d.t, T) : null; }
+  if (!tele.flat) return null;
+  const s = tele.flat[c.src];
+  const v = at(s[c.key], s.t, T);
+  return v == null ? null : (+v).toFixed(c.d) + (c.unit || "");
 }
 function readout() {
   const f = tele.flat;
   CELLS.forEach((c, i) => {
-    let val = null;
-    if (c.key === "pack") val = pack ? pack.pack : null;
-    else if (c.key === "fm") { const d = tele.tx.find((d) => T >= d.t[0] && T <= d.t.at(-1)); val = d ? at(d.fm, d.t, T) : null; }
-    else if (f) { const s = f[c.src]; const v = at(s[c.key], s.t, T); val = v == null ? null : (+v).toFixed(c.d) + (c.unit || ""); }
+    const val = cellValue(c);
     const el = $(`ro-${i}`); if (el.textContent !== String(val ?? "-")) el.textContent = val ?? "-";
     if (c.src) spark($(`sp-${i}`), c, f && f[c.src]);
   });
 }
-function spark(cv, c, s) {
+// k thickens the line and the dot: 1 in the readout, more on a large tile.
+function spark(cv, c, s, k = 1) {
   const w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio;
-  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
   const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
   if (!s || !s.t.length) return;
   const i0 = lowerBound(s.t, T - SPARK_S), i1 = lowerBound(s.t, T + 0.001);
@@ -584,10 +593,10 @@ function spark(cv, c, s) {
     if (lo == null) lo = mn; if (hi == null) hi = mx;
     if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; }
   }
-  const py = (v) => h - 2 - ((v - lo) / (hi - lo)) * (h - 4);
+  const py = (v) => h - 2 * k - ((v - lo) / (hi - lo)) * (h - 4 * k);
   ctx.strokeStyle = "#2c343c"; ctx.lineWidth = 1;   // guides at 1, 5 and 10 s ago
   for (const g of [1, 5, 10]) { const x = Math.round(px(T - g)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
-  ctx.strokeStyle = css(c.color); ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.strokeStyle = css(c.color); ctx.lineWidth = 1.2 * k; ctx.beginPath();
   let pen = false;
   for (let i = i0; i < i1; i++) {
     const v = s[c.key][i];
@@ -597,8 +606,30 @@ function spark(cv, c, s) {
   }
   ctx.stroke();
   const v = s[c.key][i1 - 1];
-  if (v != null) { ctx.fillStyle = css(c.color); ctx.beginPath(); ctx.arc(w - 2, py(Math.max(lo, Math.min(hi, v))), 2, 0, 7); ctx.fill(); }
+  if (v != null) { ctx.fillStyle = css(c.color); ctx.beginPath(); ctx.arc(w - 2 * k, py(Math.max(lo, Math.min(hi, v))), 2 * k, 0, 7); ctx.fill(); }
 }
+
+// ------------------------------------------------------------------ graph tiles (card 5.7)
+// The readout cells dragged onto the video (tiles.js). A tile shows what its cell shows, and hides where there is no
+// reading: no clip on screen, or for a graph, no row of its log at T (disarmed, no log).
+function tileReading(c) {
+  if (!rec) return null;
+  if (c.src) {
+    const s = tele.flat?.[c.src];
+    if (!s || !window.workbenchTiles.covered(s.t, s[c.key], T, c.src === "bb" ? 0.5 : 2)) return null;
+  }
+  const v = cellValue(c);
+  return v === null || v === "" ? null : String(v);
+}
+const tiles = window.workbenchTiles.createController({
+  host: video.parentElement,
+  cells: CELLS,
+  picture: () => pictureRect(video.clientWidth, video.clientHeight),
+  read: tileReading,
+  draw: (cv, c, k) => spark(cv, c, tele.flat?.[c.src], k),
+});
+new ResizeObserver(() => tiles.frame()).observe(video);
+video.addEventListener("loadedmetadata", () => tiles.frame());
 
 // ------------------------------------------------------------------ events
 const derivedKind = (k) => Number(B.events.some((e) => e.label === k && e.derived));
