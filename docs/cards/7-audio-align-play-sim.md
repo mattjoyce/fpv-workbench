@@ -20,3 +20,4 @@ Carries fpv card 16. Split into rungs when reached:
 - 2026-12-14 [claude] Matt's call: the sound engine being built in `/Volumes/Projects/FPVTrainer-flytest` comes into the workbench and drives the Sim part, fed by the blackbox eRPM, rather than new motor voices written here. Until this rung starts it belongs to the agent building it, and its files are not edited from here.
 - 2026-12-20 [opus] Split on reaching it, Matt choosing sound next. 7.1 is the align (`7.1-sound-align`). Play and sim stay here until reached.
 - 2026-12-22 [sonnet] Matt asked for the Sim part next, "fold in the sound engine, and sync with motor data", so 7.3 (`7.3-motor-sound-sim`) was taken before 7.2 (Play). Play stays here, to become 7.2 when reached.
+- 2026-12-26 [sonnet] Play carded as 7.2 (`7.2-zoom-sound-play`) on reaching it.
