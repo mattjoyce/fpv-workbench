@@ -147,3 +147,22 @@ nonmatching validator returns 200. HEAD has the same headers without a body.
 
 Repeated query parameters use the last value. Errors are `{"error":"text"}`.
 Unexpected failures are logged once at the HTTP boundary.
+
+## `GET /audio/<12 hex digits>`
+
+The stereo mix of the sound recording `rec:<hex>`, as AAC in MP4, with byte
+ranges and an `ETag`. In a session bundle a recording of kind `sound` carries
+this path as `audio_url`, and has no `url`. The first request makes the mix in
+the cache, under the heavy slot, keyed by the recording's sha256, the job
+version and the ffmpeg version. The recording must be an A-format WAV with the
+tracks FLU, FRD, BLD and BRU. Left and right are two cardioids facing the mic's
+sides, exchanged when the header says the mic was upside down. The first sample
+of the mix is the first sample of the recording.
+
+| Status | Meaning |
+|---|---|
+| 200, 206 | The mix, or the range asked for |
+| 400 | Not 12 hex digits |
+| 404 | No such fact, a fact that is not a sound recording, or no file in the data root |
+| 500 | The mix failed: a digest that differs, a layout that is not A-format, or ffmpeg |
+| 503 | The job worker or the heavy slot did not answer in time |

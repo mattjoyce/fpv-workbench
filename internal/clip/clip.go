@@ -3,8 +3,8 @@
 // a Job: the cache key of a clip and the transform that makes its bytes. The
 // Maker copies the clip off the share once, checks its digest, hands the copy to
 // the transform and publishes the output through the supervised queue, one job
-// at a time and under the heavy slot. Remux is the first job. The cleaner is the
-// next, and needs only its own Job.
+// at a time and under the heavy slot. Remux is the first job and Mix, of a sound
+// recording, the second. The cleaner needs only its own Job.
 package clip
 
 import (

@@ -41,14 +41,23 @@ func Remux(ffmpeg, ffmpegVersion string) Job {
 }
 
 func remux(ctx context.Context, ffmpeg string, in Staged, out *os.File) error {
-	output := filepath.Join(in.Work, "out.mp4")
-	cmd := exec.Command(ffmpeg, "-nostdin", "-v", "error", "-y", "-i", in.Input, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4", output) //nolint:gosec,nolintlint // Configured ffmpeg, fixed options and cache scratch paths; input is the digest-verified copy.
+	return runFFmpeg(ctx, ffmpeg, "remux", in, out, "out.mp4",
+		"-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4")
+}
+
+// runFFmpeg turns the staged copy into out. ffmpeg writes a file called name in
+// the scratch directory, since an MP4 is finished by seeking back in it, and the
+// file is then copied to out. what names the job in a failure.
+func runFFmpeg(ctx context.Context, ffmpeg, what string, in Staged, out *os.File, name string, options ...string) error {
+	output := filepath.Join(in.Work, name)
+	args := append([]string{"-nostdin", "-v", "error", "-y", "-i", in.Input}, options...)
+	cmd := exec.Command(ffmpeg, append(args, output)...) //nolint:gosec,nolintlint // Configured ffmpeg, fixed options and cache scratch paths; input is the digest-verified copy.
 	var stderr limitedError
 	cmd.Stderr = &stderr
 	if err := jobs.RunTool(ctx, cmd); err != nil {
-		return fmt.Errorf("remux failed (%s): %w", stderr.String(), err)
+		return fmt.Errorf("%s failed (%s): %w", what, stderr.String(), err)
 	}
-	made, err := os.Open(output) //nolint:gosec,nolintlint // Output is the fixed out.mp4 name in the cache scratch directory.
+	made, err := os.Open(output) //nolint:gosec,nolintlint // Output is a fixed name in the cache scratch directory.
 	if err != nil {
 		return jobs.Transient(err)
 	}

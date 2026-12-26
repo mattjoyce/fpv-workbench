@@ -50,6 +50,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 6.5 | `6.5-clean-and-grade-video` | fpv's video cleaner and colour grader brought in as cached jobs, played by `serve` |
 | 7 | `7-audio-align-play-sim` | Zoom audio aligned and playing; motor sound sim |
 | 7.1 | `7.1-sound-align` | Each Zoom WAV placed on the radio clock by the motor tone predicted from eRPM, the recorder's own clock reported against it |
+| 7.2 | `7.2-zoom-sound-play` | The explorer plays the Zoom recording, as a cached stereo mix, in step with the video |
 | 7.3 | `7.3-motor-sound-sim` | The trainer's four-motor sound engine folded into the explorer, driven by the blackbox eRPM and playing in step with the video and timeline, labelled as a simulation |
 | 8 | `8-battery-sag` | Sag and internal resistance per battery |
 | 9 | `9-run-on-unraid` | The workbench in Docker on Unraid, next to the disks, with the viewer and an HTTP command channel |

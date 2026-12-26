@@ -42,6 +42,11 @@ type Spec struct {
 	// Padding is the size of the PAD chunk between the format and the data, as a
 	// Zoom has, so that the samples begin on a round offset.
 	Padding int
+	// Gains is each capsule's share of Signal, in the order of the tracks, as a
+	// source in one direction gives. Nil is an equal share each.
+	Gains []float64
+	// Mic is the mic position the header states. Empty is "Upright".
+	Mic string
 }
 
 func (s Spec) tracks() []string {
@@ -90,7 +95,11 @@ func (s Spec) Header() []byte {
 	copy(bext[330:338], "00:00:00")
 	binary.LittleEndian.PutUint32(bext[338:342], uint32(s.TimeRef))     //nolint:gosec,nolintlint // low word by design
 	binary.LittleEndian.PutUint32(bext[342:346], uint32(s.TimeRef>>32)) //nolint:gosec,nolintlint // high word by design
-	bext = append(bext, "A=PCM,F=48000,W=24,M=multi ,T=H3-VR;Rec Mode=Ambisonics A;Mic Position=Upright;"...)
+	mic := s.Mic
+	if mic == "" {
+		mic = "Upright"
+	}
+	bext = append(bext, "A=PCM,F=48000,W=24,M=multi ,T=H3-VR;Rec Mode=Ambisonics A;Mic Position="+mic+";"...)
 	var ixml bytes.Buffer
 	ixml.WriteString("<?xml version=\"1.0\"?><BWFXML>")
 	for _, n := range s.tracks() {
@@ -199,7 +208,11 @@ func (r *reader) next() []byte {
 			sig = r.s.Signal(t)
 		}
 		for c := 0; c < r.channels; c++ {
-			v := sig/float64(r.channels) + r.s.Noise*(2*r.rng.Float64()-1)
+			share := sig / float64(r.channels)
+			if c < len(r.s.Gains) {
+				share = sig * r.s.Gains[c]
+			}
+			v := share + r.s.Noise*(2*r.rng.Float64()-1)
 			out = appendSample(out, v, width)
 		}
 	}

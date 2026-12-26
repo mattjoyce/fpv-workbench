@@ -131,6 +131,10 @@ key `clip-remux`, version 1, with the ffmpeg version is built, so a clip the
 command made is a hit for the explorer, and the entries made before the move
 still are. The cleaner (rung 6.5b) adds its own `Job` and reuses the rest.
 
+A sound recording's stereo mix is another such job, `audio-mix` (rung 7.2), made
+on the first `/audio/<hex>` request. The page plays it against the video from
+the recording fact's own time ([api-v2.md](api-v2.md)); serve reads no placement.
+
 The default bind is tailnet:8810 and requires one tailnet IPv4 address. There
 is no fallback. The systemd user unit retries after five seconds, with linger
 required for reboot without a login. Shutdown allows five seconds for HTTP,
