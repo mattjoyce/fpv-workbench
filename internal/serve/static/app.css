@@ -35,6 +35,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template
 .tile { position: absolute; z-index: 3; display: flex; align-items: center; gap: .4em; padding: 0 .4em; line-height: 1; white-space: nowrap; border-radius: 4px; background: rgb(26 31 36 / var(--a, 1)); cursor: grab; touch-action: none; user-select: none; }
 .tile:hover { outline: 1px dashed #fff8; }
 .tile.drag { cursor: grabbing; outline: 1px dashed #fffa; }
+.tile:hover, .tile.drag { z-index: 4; } /* so a tile stacked next to it cannot cover its slider */
 .tile.removing { outline: 2px dashed var(--crash); opacity: .5; }
 .tile-name { font-size: .72em; color: var(--muted); min-width: 0; overflow: hidden; }
 .tile-chart { flex: 1 1 0; width: 0; min-width: 0; height: 80%; }

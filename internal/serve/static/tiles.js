@@ -203,6 +203,7 @@
         save();
         slider.blur(); // so the keys work again
       });
+      slider.addEventListener("pointerup", () => slider.blur()); // a press that changes nothing sends no change
       gesture(el, (down) => {
         if (down.target === slider || !nodes.get(key).rect) return null;
         const corner = down.target.dataset.corner;
