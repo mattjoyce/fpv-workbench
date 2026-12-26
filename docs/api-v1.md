@@ -117,6 +117,7 @@ entry per 40 ms bin that holds a frame (135, 174).
 | `id` | string | the log's id |
 | `t` | float, 3 decimals | the log's `start` plus the bin number times 0.04 (149) |
 | `thr` | integer | mean throttle command, 1000 to 2000 |
+| `thr_stick` | integer | mean throttle stick, 1000 to 2000: each frame's command with the throttle curve of the log header undone (`thr_mid`, `thr_expo`, `thr_hover`, `min_check` 1050). Left out unless the header states all three. A command at the curve's floor is read as 1000. Added in rung 5.3b |
 | `roll`, `pitch`, `yaw` | integer | mean stick commands |
 | `v` | float, 2 decimals | mean volts |
 | `a` | float, 2 decimals | mean amps |

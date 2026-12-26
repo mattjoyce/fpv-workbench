@@ -260,8 +260,9 @@ async function loadPack(f) {
   // Motor sound (rung 7.3): the four motor commands and eRPM readings go in flat too. A log with no eRPM has no e0..e3, so its
   // arm gets rows of nulls to keep the arms joined in step.
   const MOTOR_KEYS = ["m0", "m1", "m2", "m3", "e0", "e1", "e2", "e3"];
-  const withE = arms.map((d) => ({ ...d, ...Object.fromEntries(MOTOR_KEYS.map((k) => [k, d[k] ?? d.t.map(() => null)])) }));
-  const b = concat(withE, ["thr", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z", ...MOTOR_KEYS]);
+  // A log whose header states no throttle curve has no thr_stick, and its stick is drawn from thr as it is.
+  const withE = arms.map((d) => ({ ...d, thr_stick: d.thr_stick ?? d.thr, ...Object.fromEntries(MOTOR_KEYS.map((k) => [k, d[k] ?? d.t.map(() => null)])) }));
+  const b = concat(withE, ["thr", "thr_stick", "mot", "roll", "pitch", "yaw", "v", "a", "g", "z", ...MOTOR_KEYS]);
   b.poles = arms.find((d) => Number.isInteger(d.poles))?.poles ?? null; // the quad's motor poles, from the first log that has them
   const x = concat(links, ["rq", "rssi"]);
   b.thrPct = b.thr.map((v) => (v == null ? null : (v - 1000) / 10));
@@ -398,7 +399,9 @@ function at(arr, ts, t) {
 // throttle (up and down, low at the bottom) and yaw, the right one pitch (forward is up) and roll.
 // Data: the blackbox stick commands from /api/bb, which are rcCommand[0..3]: roll, pitch and yaw run
 // -500 to 500 and thr runs 1000 to 2000. Betaflight's rcCommand yaw is the reverse of the stick
-// (legacy/scripts/radio_bbl_match.py), so a stick pushed right reads as negative yaw.
+// (legacy/scripts/radio_bbl_match.py), so a stick pushed right reads as negative yaw. rcCommand throttle
+// has been through the craft's throttle curve, so the gimbal takes thr_stick, the server's undoing of
+// it. thr stays the commanded throttle, for the chart and the readout.
 // /api/tx carries no sticks, so with no blackbox at T the gimbals sit centred and dimmed.
 const clamp1 = (v) => Math.max(-1, Math.min(1, v));
 // Pure: stick commands to gimbal positions, each -1 to 1 with x to the right and y up. Null when any value is missing.
@@ -415,7 +418,7 @@ function sticksNow() {
   let i = lowerBound(b.t, T);
   if (i === b.t.length || b.t[i] > T) i -= 1;
   if (i < 0 || T - b.t[i] >= 0.04) return null;
-  return stickPositions({ roll: b.roll[i], pitch: b.pitch[i], yaw: b.yaw[i], thr: b.thr[i] });
+  return stickPositions({ roll: b.roll[i], pitch: b.pitch[i], yaw: b.yaw[i], thr: b.thr_stick[i] });
 }
 
 let STICKS_ON = true;

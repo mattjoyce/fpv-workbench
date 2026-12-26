@@ -7,11 +7,16 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mattjoyce/fpv-workbench/internal/throttlecurve"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/wire"
 )
 
 var bbColumns = map[string]string{"roll": "rc_roll", "pitch": "rc_pitch", "yaw": "rc_yaw", "thr": "rc_throttle", "v": "vbat", "a": "current", "ax": "acc_x", "ay": "acc_y", "az": "acc_z", "gr": "gyro_roll", "gp": "gyro_pitch", "gy": "gyro_yaw", "m0": "motor_0", "m1": "motor_1", "m2": "motor_2", "m3": "motor_3"}
+
+// stickSeries is served only for a log whose header states a throttle curve.
+const stickSeries = "thr_stick"
+
 var bbOutput = []string{"t", "thr", "roll", "pitch", "yaw", "v", "a", "g", "z", "gr", "gp", "gy", "mot", "m0", "m1", "m2", "m3"}
 
 // thinBlackbox follows Python's float bins and compensated sums. Times are
@@ -28,7 +33,6 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"id": id}
 	series := map[string][]float64{}
 	for _, key := range bbOutput {
 		series[key] = []float64{}
@@ -37,6 +41,13 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	var eser *[4][]any
 	if erpm != nil {
 		eser = &[4][]any{{}, {}, {}, {}}
+	}
+	// thr is the throttle the craft was told. Where the log states a throttle
+	// curve, thr_stick is also served: the stick that commanded it, undone row by
+	// row before the bin's mean.
+	curve, curved := throttlecurve.FromLog(l)
+	if curved {
+		series[stickSeries] = []float64{}
 	}
 	state := blackboxBin{sums: map[string]floatSum{}}
 	var first int64
@@ -56,12 +67,22 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 			state = blackboxBin{sums: map[string]floatSum{}}
 		}
 		state.bin = bin
+		if curved {
+			values[stickSeries] = curve.Stick(values["thr"])
+		}
 		state.add(values)
 		state.addERPM(erpm, row)
 	}
 	state.flush(series, eser, at)
-	for _, key := range bbOutput {
-		out[key] = series[key]
+	return blackboxAnswer(id, l, series, eser, erpm), nil
+}
+
+// blackboxAnswer is the body of /api/bb: the binned series, and what is served
+// only when the log has it.
+func blackboxAnswer(id string, l traces.Log, series map[string][]float64, eser *[4][]any, erpm []traces.Column) map[string]any {
+	out := map[string]any{"id": id}
+	for key, v := range series {
+		out[key] = v
 	}
 	if eser != nil {
 		for i, e := range eser {
@@ -72,7 +93,7 @@ func thinBlackbox(id, at string, l traces.Log) (map[string]any, error) {
 	if poles := motorPoles(l); poles > 0 {
 		out["poles"] = poles
 	}
-	return out, nil
+	return out
 }
 
 // erpmColumns returns the four eRPM columns, or nil when the log lacks any of
@@ -187,6 +208,9 @@ func (b *blackboxBin) flush(series map[string][]float64, eser *[4][]any, at stri
 	}
 	for _, key := range []string{"v", "a"} {
 		series[key] = append(series[key], wire.Round(b.sums[key].total()/n, 2))
+	}
+	if stick, ok := series[stickSeries]; ok {
+		series[stickSeries] = append(stick, math.RoundToEven(b.sums[stickSeries].total()/n))
 	}
 	series["g"] = append(series["g"], wire.Round(b.peak, 2))
 	series["z"] = append(series["z"], wire.Round(b.sums["az"].total()/n/2048, 2))
