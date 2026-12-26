@@ -1,5 +1,11 @@
 package extract
 
+import (
+	"fmt"
+
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+)
+
 // framesHeld is how many decoded frames a pairPass keeps at once. Up to one
 // fewer are measured at the same time, since the oldest of them is still the
 // frame before the next. The decoder's read buffer is one more frame.
@@ -20,15 +26,13 @@ type pairPass[T any] struct {
 	frames             [framesHeld][]byte
 	done               [framesHeld]chan measured[T]
 	started, collected int
-	// The first failure in frame order. Nothing after it is kept.
-	err      error
-	panicked any
+	// err is the first failure in frame order. Nothing after it is kept.
+	err error
 }
 
 type measured[T any] struct {
-	value    T
-	err      error
-	panicked any
+	value T
+	err   error
 }
 
 func newPairPass[T any](measure func(frame, previous []byte) (T, error), keep func(T)) *pairPass[T] {
@@ -45,7 +49,7 @@ func (p *pairPass[T]) push(frame []byte) {
 	for p.started-p.collected > framesHeld-2 {
 		p.collect()
 	}
-	if p.failed() {
+	if p.err != nil {
 		return
 	}
 	i := p.started % framesHeld
@@ -58,24 +62,25 @@ func (p *pairPass[T]) push(frame []byte) {
 	p.started++
 	go func() {
 		var r measured[T]
+		// The queue recovers a panic on the job's goroutine, not on this one,
+		// where it would end the process. It is the program's fault and not
+		// the clip's, so the failure is one the next run tries again.
 		defer func() {
-			r.panicked = recover()
+			if cause := recover(); cause != nil {
+				r.err = jobs.Transient(fmt.Errorf("measuring a frame panicked: %v", cause))
+			}
 			done <- r
 		}()
 		r.value, r.err = p.measure(current, previous)
 	}()
 }
 
-func (p *pairPass[T]) failed() bool { return p.err != nil || p.panicked != nil }
-
 // collect waits for the oldest measure still running.
 func (p *pairPass[T]) collect() {
 	r := <-p.done[p.collected%framesHeld]
 	p.collected++
 	switch {
-	case p.failed():
-	case r.panicked != nil:
-		p.panicked = r.panicked
+	case p.err != nil:
 	case r.err != nil:
 		p.err = r.err
 	default:
@@ -84,14 +89,10 @@ func (p *pairPass[T]) collect() {
 }
 
 // close waits for every measure still running, so that none outlives the job,
-// and returns the first failure. A measure's panic is raised again here, on the
-// caller's goroutine, where the job queue recovers it.
+// and returns the first failure.
 func (p *pairPass[T]) close() error {
 	for p.collected < p.started {
 		p.collect()
-	}
-	if p.panicked != nil {
-		panic(p.panicked)
 	}
 	return p.err
 }

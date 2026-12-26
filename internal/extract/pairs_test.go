@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
 // number is a small frame that says which one it is.
@@ -120,7 +123,7 @@ func TestPairPassReturnsTheFirstFailureInFrameOrder(t *testing.T) {
 	}
 }
 
-func TestPairPassRaisesAMeasurePanicOnTheCaller(t *testing.T) {
+func TestPairPassReturnsAMeasurePanicAsARetryableError(t *testing.T) {
 	t.Parallel()
 	var kept bytes.Buffer
 	var running atomic.Int64
@@ -132,17 +135,14 @@ func TestPairPassRaisesAMeasurePanicOnTheCaller(t *testing.T) {
 		}
 		return numbered(frame), nil
 	}, func(n int) { fmt.Fprint(&kept, n) })
-	// push does not panic: the decoder's callback must run to the end of the
-	// stream, so that the tool is not left writing into a pipe nobody reads.
 	for i := range 30 {
 		p.push(number(i))
 	}
-	var cause any
-	func() {
-		defer func() { cause = recover() }()
-		_ = p.close()
-	}()
-	if cause != "frame three" || kept.String() != "012" || running.Load() != 0 {
-		t.Fatalf("cause %v, kept %q, %d left running", cause, kept.String(), running.Load())
+	err := p.close()
+	if err == nil || !jobs.IsTransient(err) || !strings.Contains(err.Error(), "frame three") {
+		t.Fatal(err)
+	}
+	if kept.String() != "012" || running.Load() != 0 {
+		t.Fatalf("kept %q, %d left running", kept.String(), running.Load())
 	}
 }
