@@ -166,6 +166,7 @@ async function openSession(sid, tParam) {
   // Nothing of the last session stays: its telemetry, its charts and its span.
   tele = { bb: [], tx: [] }; buildCharts(); setSpan(null);
   $("loading").hidden = true;
+  zoom.setRecordings(B.recordings);
   drawFilters(); drawEvents(); drawStrip(); drawMap(); drawNotes();
   window.workbenchLanes.load(B, scrubber);
   // With no moment in the link, open on the first pack that has video: an early pack may have none.
@@ -877,8 +878,10 @@ function soundNote() {
 // without a glide. While the video waits for data its currentTime does not move, so the sound would otherwise drone on.
 let videoStalled = false;
 function soundFrame() {
-  motor.frame(tele.flat?.bb, T, !!rec && !video.paused && !videoStalled && video.readyState >= 3);
+  const playing = !!rec && !video.paused && !videoStalled && video.readyState >= 3;
+  motor.frame(tele.flat?.bb, T, playing);
   soundNote();
+  if (B) zoom.frame(T, playing);
 }
 const keepMotor = (key, value) => {
   try {
@@ -923,6 +926,36 @@ $("motor-vol").oninput = (e) => {
   if (on === "1") { $("motor-sound").checked = true; motor.setEnabled(true); }
   for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => setTimeout(soundNote, 0), true);
   soundNote();
+}
+// ------------------------------------------------------------------ Zoom sound (card 7.2)
+// The recording itself, not a simulation: zoomsound.js plays its stereo mix at the same session time T, in place of the
+// goggles' own track.
+const zoom = window.workbenchZoom.createController($("zoom-audio"), video, (text) => { $("zoom-note").textContent = text; });
+// The video is between moments, or has no picture: the sound waits.
+for (const ev of ["seeking", "emptied"]) video.addEventListener(ev, () => zoom.hold());
+video.addEventListener("play", () => zoom.retry());
+$("zoom").onchange = (e) => {
+  zoom.setEnabled(e.target.checked);
+  keepMotor("wb.zoom", e.target.checked ? "1" : "0");
+  soundFrame();
+  e.target.blur(); // so the keys work again
+};
+$("zoom-vol").oninput = (e) => {
+  zoom.setVolume(+e.target.value);
+  keepMotor("wb.zoomVol", e.target.value);
+};
+{
+  let on = null;
+  let vol = null;
+  try {
+    on = localStorage.getItem("wb.zoom");
+    vol = localStorage.getItem("wb.zoomVol");
+  } catch {
+    // storage may be off
+  }
+  if (vol !== null && vol !== "" && Number.isFinite(+vol) && +vol >= 0 && +vol <= 1) $("zoom-vol").value = vol;
+  zoom.setVolume(+$("zoom-vol").value);
+  if (on === "1") { $("zoom").checked = true; zoom.setEnabled(true); }
 }
 // The pair's place is kept like the choice above, as "fx,fy" under wb.sticksPos (fractions of the picture,
 // four places). Nothing stored, or a bad value, means the default place.

@@ -73,7 +73,7 @@ func staticFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || strings.Contains(name, "/") {
 		return problem(404, "not found")
 	}
-	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript"}[name]
+	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript", "zoomsound.js": "text/javascript"}[name]
 	if kind == "" {
 		return problem(404, "not found")
 	}
@@ -111,7 +111,10 @@ func (s *server) handler() http.Handler {
 			return staticFile(w, r)
 		}
 		if strings.HasPrefix(r.URL.Path, "/video/") {
-			return s.video(w, r)
+			return s.recording(w, r, servedVideo)
+		}
+		if strings.HasPrefix(r.URL.Path, "/audio/") {
+			return s.recording(w, r, servedSound)
 		}
 		if r.URL.Path == "/api/v2/lanes" {
 			return s.lanes(w, r)

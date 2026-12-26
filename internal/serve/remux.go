@@ -11,14 +11,14 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 )
 
-func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key resolver.Key, tool Tool) error {
+func (s *server) makeFile(w http.ResponseWriter, r *http.Request, kind served, f fact, key resolver.Key, tool Tool) error {
 	// This is the only handler read of the share before the job owns its copy.
 	_, err := config.Within("clip source", 3*time.Second, func() (string, error) { return resolver.Evidence(s.cfg.DataRoot, f.Path) })
 	if err != nil {
 		if errors.Is(err, config.ErrNotAnswering) {
 			return err
 		}
-		return problem(404, "no video")
+		return problem(404, kind.missing)
 	}
 	if s.queue == nil {
 		return problem(503, "job worker unavailable")
@@ -32,7 +32,7 @@ func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key r
 	err = s.makes.do(ctx, key, func() error {
 		own, stop := context.WithTimeout(context.WithoutCancel(r.Context()), s.cfg.JobTimeout)
 		defer stop()
-		return s.make(own, f, key, tool)
+		return s.makeJob(own, f, key, kind.job(tool.Path, tool.Version))
 	})
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return problem(503, "job worker unavailable")
@@ -40,24 +40,29 @@ func (s *server) makeVideo(w http.ResponseWriter, r *http.Request, f fact, key r
 	if err != nil {
 		return err
 	}
-	hit, err := s.cachedVideo(w, r, key)
+	hit, err := s.cached(w, r, kind, key)
 	if err != nil {
 		return err
 	}
 	if !hit {
-		return errors.New("remux output unavailable")
+		return errors.New("made output unavailable")
 	}
 	return nil
 }
 
-// make asks the queue for a clip until it is made, as clip.Maker.Make does. It
-// makes it under the key the remux job names, which must be the key given, and
-// turns what it cannot make into the explorer's 503s.
+// make makes a clip's remuxed copy under the key given.
 func (s *server) make(ctx context.Context, f fact, key resolver.Key, tool Tool) error {
+	return s.makeJob(ctx, f, key, clip.Remux(tool.Path, tool.Version))
+}
+
+// makeJob asks the queue for a job's output until it is made, as
+// clip.Maker.Make does. It makes it under the key the job names, which must be
+// the key given, and turns what it cannot make into the explorer's 503s.
+func (s *server) makeJob(ctx context.Context, f fact, key resolver.Key, job clip.Job) error {
 	m := clip.Maker{Store: s.store, Queue: s.queue, DataRoot: s.cfg.DataRoot, CacheDir: s.cfg.CacheDir, Timeout: s.cfg.JobTimeout}
-	c, job := clip.Clip{ID: f.ID, Path: f.Path, SHA256: f.SHA256}, clip.Remux(tool.Path, tool.Version)
+	c := clip.Clip{ID: f.ID, Path: f.Path, SHA256: f.SHA256}
 	// Make names the entry by the job's key. The handler's single-flight and its
-	// read of the cache name it by remuxKey. They must be the same entry.
+	// read of the cache name it by the handler's key. They must be the same entry.
 	if err := sameEntry(key, job, c); err != nil {
 		return err
 	}
@@ -81,7 +86,7 @@ func sameEntry(key resolver.Key, job clip.Job, c clip.Clip) error {
 		return err
 	}
 	if got, _ := made.Path(); got != want {
-		return errors.New("the remux job and the handler name different cache entries")
+		return errors.New("the job and the handler name different cache entries")
 	}
 	return nil
 }

@@ -5,5 +5,5 @@ import "embed"
 
 // Files is the page and its assets.
 //
-//go:embed index.html app.js app.css lanes.js motorsound.js
+//go:embed index.html app.js app.css lanes.js motorsound.js zoomsound.js
 var Files embed.FS

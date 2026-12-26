@@ -15,7 +15,7 @@ func TestSoundRecordingIsNoClip(t *testing.T) {
 	sound := fact{raw: json.RawMessage(`{}`), fields: fields{ID: "rec:eeeeeeeeeeee", At: "2026-01-02T10:00:00Z", Kind: kindSound}}
 	clip := fact{raw: json.RawMessage(`{}`), fields: fields{ID: "rec:ffffffffffff", At: "2026-01-02T10:01:00Z", Kind: "dvr"}}
 	got := timedObjects([]fact{sound, clip}, "recording")
-	if _, ok := got[0]["url"]; ok || got[1]["url"] != "/video/ffffffffffff" {
+	if _, ok := got[0]["url"]; ok || got[1]["url"] != "/video/ffffffffffff" || got[0]["audio_url"] != "/audio/eeeeeeeeeeee" || got[1]["audio_url"] != nil {
 		t.Fatalf("%v", got)
 	}
 
