@@ -1,7 +1,7 @@
 ---
 rung: 9
-status: todo
-claimed_by: null
+status: doing
+claimed_by: sonnet
 blocked_by: [5.1-serve, 5.4-remux-prefill]
 tags: [docker, unraid, serve, api]
 ---
@@ -57,3 +57,4 @@ Plain HTTP and JSON on the server that serves the viewer.
 
 ## Narrative
 - 2026-12-26 [sonnet] Carded from Matt's ask. The architecture doc records about 90 s to copy a 12-12 clip off the share against 15 to 20 s to measure it, which is the gain expected from reading on the server.
+- 2026-12-26 [sonnet] Claimed card 9 for step 1 only (the viewer in a container; no job API). `blocked_by` names 5.4, whose card still reads `doing` though `internal/clip` and `workbench remux` are on main; left as it is. Before (Hickey): the image is a value (binary, decoder, ffmpeg), and the machine's facts (paths, Anam's address, the token) stay outside it in the config and the mounts, so nothing per machine is complected into the build. The only state is the cache, derived and keyed by content and tool version, on a volume. Before (Armstrong): a missing mount or token must stop the start or be named by `doctor`, never become an empty folder; a dead Anam must leave the page up; a crashed serve is restarted by Docker, and a spent worker budget still needs a restart by hand. The LAN is the reach for this step (the ask of today), so the Shape's Tailscale sidecar is not built.
