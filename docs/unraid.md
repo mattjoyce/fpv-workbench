@@ -29,6 +29,8 @@ curl -fsSLo config.yaml $repo/config.yaml
 
 nano config.yaml      # replace <anam-host>
 nano reader.token     # paste the reader token, one line, and save
+# The token is sent to anam_url on every refresh. Over plain http on the LAN it
+# can be read there, so use a tailnet or https address if that matters.
 
 chown -R 99:100 /mnt/cache/appdata/fpv-workbench
 chmod 400 reader.token
@@ -36,7 +38,7 @@ chmod 400 reader.token
 
 The `appdata` share must keep its files on the pool. If the mover sends them to the array, these `/mnt/cache` paths go empty.
 
-The container runs as `99:100` (`nobody:users`). It must be able to read the data share; `doctor` in step 4 says if it cannot.
+The container runs as `99:100` (`nobody:users`). It must be able to read the data share; `doctor` in step 4 only checks that it can list `flights/`, so a session or clip it cannot read shows up later, in `extract` or when the video is opened.
 
 ## 2. The image
 
@@ -67,6 +69,8 @@ FPV_CONFIG=/mnt/cache/appdata/fpv-workbench/config.yaml
 FPV_TOKEN_FILE=/mnt/cache/appdata/fpv-workbench/reader.token
 FPV_PORT=8810
 ```
+
+`FPV_CACHE` must never be inside the data share, including the share's copy under a pool path such as `/mnt/cache/Projects`. The container cannot tell that the two are the same files, and it writes to the cache.
 
 Without the plugin, this one line does the same as the compose file:
 
