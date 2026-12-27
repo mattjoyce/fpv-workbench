@@ -35,6 +35,7 @@ import (
 // and thr where a log states no curve.
 // Rung 7.2 adds the Zoom sound: zoomsound.js (a new pinned file) plays the recording's stereo mix in step with the
 // video and mutes the goggle track, with a checkbox, volume and note in index.html and the wiring in app.js.
+// Rung 6.5b adds the video version switcher (app.js, index.html): when a clip has cached cleaned versions, a video dropdown beside speed switches between Original and each cleaned profile at the same moment (remembered as wb.videoVersion).
 // Rung 5.7 adds the graph tiles: tiles.js (a new pinned file) lets a readout cell be dragged onto the video as a
 // one-line tile (name, chart, value), moved, sized, faded and removed, kept as wb.tiles; app.js hands it the
 // readings and draws its charts, app.css styles it and index.html's help says how.
@@ -44,12 +45,12 @@ func TestPageIsPinned(t *testing.T) {
 		"app.css": "471bc15c1892d7b60ae3f7e907bfc687d8a93a623fad022f7d3623da68d9aca8",
 		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
 		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
-		"app.js":        "049ad8b67e9507b98eb160203dfd2734d282d65b8c103ffd40629fbc2a8c4a78",
+		"app.js":        "603803f149f3b95b954d1a1881d4796b211046fd56d0ab1c5fd624770bdfa9e3",
 		"zoomsound.js":  "093128fd2790cc8d33c06b04c630a612951e58f7e744ec5525ebb1abb104ba19",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"tiles.js":      "b2468f3dd65bfd0237a5437ebb34d18411acf0985f1d08f310287942176be0a6",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
-		"index.html":    "07409a427bc31a775989ac5f6c81063147dbe7c13760931fb624c20f4cc8842a"} {
+		"index.html":    "6c20144ef34352e1f4ef5ed8c1055db3063ff3bd2780fca7122b1939cb4fb1fd"} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

@@ -221,3 +221,24 @@ func TestRemoteCacheIsRefusedBeforeItIsCreated(t *testing.T) {
 		t.Fatal("a refused cache left a folder behind")
 	}
 }
+
+func TestProfilesDirNeverResolvesIntoTheDataRoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(data, "flights"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	toData := filepath.Join(dir, "link-to-data")
+	if err := os.Symlink(data, toData); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{data, filepath.Join(data, "profiles"), toData, filepath.Join(toData, "profiles")} {
+		if err := dirInData("profiles_dir", bad, data); err == nil || !strings.Contains(err.Error(), "inside data_root") {
+			t.Errorf("%s: expected inside data_root error, got %v", bad, err)
+		}
+	}
+	if err := dirInData("profiles_dir", filepath.Join(dir, "profiles"), data); err != nil {
+		t.Errorf("sibling profiles_dir refused: %v", err)
+	}
+}

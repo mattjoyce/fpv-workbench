@@ -57,3 +57,19 @@ func Run(ctx context.Context, machine config.Config, input, output string, spans
 	})
 	return report, err
 }
+
+// File cleans one clip into output using already-parsed gyro spans.
+// The caller owns the heavy slot and output-path confinement (used by cached clip jobs).
+func File(ctx context.Context, tools video.Tools, input, output string, gyro []GyroSpan, cfg Config) (Report, error) {
+	if input == "" || output == "" {
+		return Report{}, errors.New("clean requires input and output paths")
+	}
+	if err := cfg.Validate(); err != nil {
+		return Report{}, err
+	}
+	gt := gyroTimeline{Spans: make([]gyroSpan, len(gyro))}
+	for i, sp := range gyro {
+		gt.Spans[i] = sp.inner
+	}
+	return runPipeline(ctx, tools, input, output, gt, cfg)
+}

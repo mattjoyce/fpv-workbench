@@ -62,6 +62,11 @@ func (s *server) recording(w http.ResponseWriter, r *http.Request, kind served) 
 	if !ok || (f.Kind == kindSound) != kind.sound || s.store == nil {
 		return problem(404, kind.missing)
 	}
+	if !kind.sound {
+		if cleanHash := r.URL.Query().Get("clean"); cleanHash != "" {
+			return s.cleanedVideo(w, r, f, cleanHash)
+		}
+	}
 	key, err := kind.key(f, v.Tools)
 	if err != nil {
 		return err

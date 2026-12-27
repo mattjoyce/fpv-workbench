@@ -11,32 +11,120 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/clean"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/grade"
+	"github.com/mattjoyce/fpv-workbench/internal/session"
 )
 
+const cleanUsage = "usage: workbench clean <session> [--profile id|@file.json] [--clip rec:<id>] [--config file]\n" +
+	"       workbench clean -in clip -out output.mp4 [-profile id|@file.json] [--config file]\n" +
+	"       workbench clean --list-profiles [--config file]"
+
 func cleanCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	return cleanWith(ctx, args, stdout, stderr, nil)
+}
+
+func cleanWith(ctx context.Context, args []string, stdout, stderr io.Writer, reader session.Reader) error {
 	fs := flag.NewFlagSet("workbench clean", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", configPath(), "machine config file")
-	input := fs.String("in", "", "input clip")
-	output := fs.String("out", "", "output MP4 outside the configured data root")
+	listProfiles := fs.Bool("list-profiles", false, "list available cleaner profiles as JSON")
+	profileSpec := fs.String("profile", "", "cleaner profile id or @file.json (session mode default: none)")
+	only := fs.String("clip", "", "session mode: clean only this recording, as rec:<12 hex digits>")
+	input := fs.String("in", "", "single-file mode: input clip")
+	output := fs.String("out", "", "single-file mode: output MP4 outside the configured data root")
 	cfg := clean.DefaultConfig()
 	var spans gyroFlags
-	fs.Var(&spans, "bbl", "repeatable decoded CSV path:clipOffsetSeconds")
+	fs.Var(&spans, "bbl", "single-file mode: repeatable decoded CSV path:clipOffsetSeconds")
 	cleanFlags(fs, &cfg)
-	if err := fs.Parse(args); err != nil {
+
+	sessionName, setFlags, err := parseCleanArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *input == "" || *output == "" {
-		return errors.New("usage: workbench clean -in clip -out output.mp4 [--config file]")
+	if *listProfiles {
+		return cleanListProfiles(*path, sessionName, *input, *output, stdout)
+	}
+	if *input != "" || *output != "" {
+		if sessionName != "" || *input == "" || *output == "" || *only != "" {
+			return errors.New(cleanUsage)
+		}
+		return cleanSingleFile(ctx, *path, *input, *output, *profileSpec, spans, cfg, setFlags, stdout)
+	}
+	if sessionName == "" {
+		return errors.New(cleanUsage)
+	}
+	if len(spans) > 0 || setFlags["ss"] || setFlags["t"] {
+		return errors.New("clean session mode does not accept -bbl, -ss or -t")
+	}
+	return cleanSession(ctx, *path, sessionName, *profileSpec, *only, cfg, setFlags, reader, stdout, stderr)
+}
+
+// parseCleanArgs allows flags after the positional session name, matching remux.
+func parseCleanArgs(fs *flag.FlagSet, args []string) (string, map[string]bool, error) {
+	var pos string
+	rest := args
+	for len(rest) > 0 {
+		if err := fs.Parse(rest); err != nil {
+			return "", nil, err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		if pos != "" {
+			return "", nil, errors.New(cleanUsage)
+		}
+		pos, rest = fs.Arg(0), fs.Args()[1:]
+	}
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	return pos, setFlags, nil
+}
+
+func cleanListProfiles(cfgPath, sessionName, input, output string, stdout io.Writer) error {
+	if sessionName != "" || input != "" || output != "" {
+		return errors.New(cleanUsage)
+	}
+	machine, err := config.Load(cfgPath, nil)
+	if err != nil {
+		return err
+	}
+	profiles, err := clean.LoadProfiles(machine.ProfilesDir)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		clean.Profile
+		SettingsDigest string `json:"settings_digest"`
+	}
+	rows := make([]row, len(profiles))
+	for i, p := range profiles {
+		rows[i] = row{Profile: p, SettingsDigest: p.SettingsDigest()}
+	}
+	return writeReport(stdout, map[string]any{
+		"schema":       "workbench.clean.profiles/1",
+		"profiles_dir": machine.ProfilesDir,
+		"profiles":     rows,
+	})
+}
+
+func cleanSingleFile(ctx context.Context, cfgPath, input, output, profileSpec string, spans []string, cfg clean.Config, setFlags map[string]bool, stdout io.Writer) error {
+	machine, err := config.Load(cfgPath, nil)
+	if err != nil {
+		return err
+	}
+	if profileSpec != "" {
+		p, err := clean.ResolveProfile(profileSpec, machine.ProfilesDir)
+		if err != nil {
+			return err
+		}
+		cfg, err = applyProfileToConfig(p, cfg, setFlags)
+		if err != nil {
+			return err
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	machine, err := config.Load(*path, nil)
-	if err != nil {
-		return err
-	}
-	report, err := clean.Run(ctx, machine, *input, *output, spans, cfg)
+	report, err := clean.Run(ctx, machine, input, output, spans, cfg)
 	if err != nil {
 		if errors.Is(err, clean.ErrOutputRefused) {
 			return err
@@ -44,6 +132,41 @@ func cleanCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return exitError{exitDependency, err}
 	}
 	return writeReport(stdout, report)
+}
+
+// applyProfileToConfig starts from p's settings and re-applies any flags explicitly set on the CLI.
+func applyProfileToConfig(p clean.Profile, cli clean.Config, setFlags map[string]bool) (clean.Config, error) {
+	base, err := p.ToConfig(cli.Encoder, cli.Workers, cli.Timeout)
+	if err != nil {
+		return clean.Config{}, err
+	}
+	base.StartS = cli.StartS
+	base.DurationS = cli.DurationS
+	if setFlags["mode"] {
+		base.Mode = cli.Mode
+	}
+	if setFlags["grid"] {
+		base.Grid = cli.Grid
+	}
+	if setFlags["luma-lo"] {
+		base.LumaLo = cli.LumaLo
+	}
+	if setFlags["luma-hi"] {
+		base.LumaHi = cli.LumaHi
+	}
+	if setFlags["grade"] {
+		base.Grade = cli.Grade
+	}
+	if setFlags["osd-restore"] {
+		base.OSDRestore = cli.OSDRestore
+	}
+	if setFlags["tilt"] {
+		base.TiltDeg = cli.TiltDeg
+	}
+	if setFlags["focal"] {
+		base.FocalPx = cli.FocalPx
+	}
+	return base, nil
 }
 
 func cleanFlags(fs *flag.FlagSet, cfg *clean.Config) {

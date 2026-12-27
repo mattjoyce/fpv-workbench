@@ -26,7 +26,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -63,6 +63,8 @@ type Config struct {
 	BlackboxDecodeLabel string
 	FFmpeg              string
 	FFprobe             string
+	// ProfilesDir is an optional directory of JSON cleaner profiles outside the data root.
+	ProfilesDir string
 
 	settings []Setting
 }
@@ -171,9 +173,22 @@ func Load(path string, flags map[string]string) (Config, error) {
 	if within(c.DataRoot, c.CacheDir) {
 		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
 	}
-	// Every command loads the config, so every command refuses a cache that only
-	// resolves into the data root: through a symlink, or by letter case.
-	if _, err := bounded("data root", func() (struct{}, error) { return struct{}{}, cacheInData(c.CacheDir, c.DataRoot) }); err != nil {
+	if c.ProfilesDir != "" && within(c.DataRoot, c.ProfilesDir) {
+		return Config{}, fmt.Errorf("profiles_dir %s is inside data_root %s; cleaner profiles must stay out of the evidence", c.ProfilesDir, c.DataRoot)
+	}
+	// Every command loads the config, so every command refuses a cache (or
+	// profiles dir) that only resolves into the data root: through a symlink, or by letter case.
+	if _, err := bounded("data root", func() (struct{}, error) {
+		if err := dirInData("cache_dir", c.CacheDir, c.DataRoot); err != nil {
+			return struct{}{}, err
+		}
+		if c.ProfilesDir != "" {
+			if err := dirInData("profiles_dir", c.ProfilesDir, c.DataRoot); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}); err != nil {
 		var unknown containmentUnknown
 		if errors.Is(err, ErrNotAnswering) || errors.As(err, &unknown) {
 			// The settings are valid and only the comparison failed. All but the
@@ -214,7 +229,9 @@ func absent(err error) bool {
 // there holds nothing, so there is nothing to be inside. Any other failure of
 // a call it makes, such as EIO, leaves the answer unknown, and it fails closed
 // with a containmentUnknown.
-func cacheInData(cacheDir, dataRoot string) error {
+func cacheInData(cacheDir, dataRoot string) error { return dirInData("cache_dir", cacheDir, dataRoot) }
+
+func dirInData(label, targetDir, dataRoot string) error {
 	root, err := statPath(dataRoot)
 	switch {
 	case absent(err):
@@ -222,14 +239,14 @@ func cacheInData(cacheDir, dataRoot string) error {
 	case err != nil:
 		return containmentUnknown{fmt.Errorf("data root: %w", err)}
 	}
-	dir := filepath.Clean(cacheDir)
+	dir := filepath.Clean(targetDir)
 	for {
 		_, err := statPath(dir)
 		if err == nil {
 			break
 		}
 		if !absent(err) {
-			return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
+			return containmentUnknown{fmt.Errorf("%s: %w", label, err)}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -239,16 +256,16 @@ func cacheInData(cacheDir, dataRoot string) error {
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
+		return containmentUnknown{fmt.Errorf("%s: %w", label, err)}
 	}
 	dir = real
 	for {
 		info, err := statPath(dir)
 		if err != nil {
-			return containmentUnknown{fmt.Errorf("cache_dir: %w", err)}
+			return containmentUnknown{fmt.Errorf("%s: %w", label, err)}
 		}
 		if os.SameFile(info, root) {
-			return fmt.Errorf("cache_dir %s is inside data_root %s (it resolves to %s); the cache is derived and must stay out of the evidence", cacheDir, dataRoot, dir)
+			return fmt.Errorf("%s %s is inside data_root %s (it resolves to %s); it must stay out of the evidence", label, targetDir, dataRoot, dir)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -274,6 +291,7 @@ func typed(resolved yamlconfig.Resolved, path string) (Config, error) {
 		var err error
 		switch {
 		case key == "data_root" || key == "cache_dir" || key == "token_file",
+			key == "profiles_dir" && value != "",
 			(key == "blackbox_decode" || key == "ffmpeg" || key == "ffprobe") && isPath(value):
 			value, err = resolveFilePath(value, origin.Kind == ashlar.OriginFile, filepath.Dir(path))
 			if err != nil {
@@ -314,6 +332,8 @@ func (c *Config) set(key, value string) error {
 		c.FFmpeg = value
 	case "ffprobe":
 		c.FFprobe = value
+	case "profiles_dir":
+		c.ProfilesDir = value
 	case "job_timeout", "worker_restart_window", "anam_refresh":
 		d, err := time.ParseDuration(value)
 		if err != nil || d <= 0 {

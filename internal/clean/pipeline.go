@@ -92,7 +92,7 @@ func runPipeline(ctx context.Context, tools video.Tools, input, output string, g
 		return Report{}, err
 	}
 	defer func() { _ = dec.endpoint.Close() }()
-	enc, err := startToolPipe(ctx, tools.FFmpeg, encodeArgs(p.meta, cfg.Encoder, tmp), true)
+	enc, err := startToolPipe(ctx, tools.FFmpeg, encodeArgs(p.meta, input, clipRange{cfg.StartS, cfg.DurationS}, cfg.Encoder, tmp), true)
 	if err != nil {
 		cancel()
 		return Report{}, errors.Join(err, <-dec.done)
@@ -170,14 +170,22 @@ func startToolPipe(ctx context.Context, executable string, args []string, input 
 	return toolPipe{endpoint, done, stderr}, nil
 }
 
-func encodeArgs(meta videoMeta, encoder, output string) []string {
-	args := []string{"-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", fmt.Sprintf("%dx%d", meta.W, meta.H), "-r", meta.FPSRational, "-i", "-"}
+func encodeArgs(meta videoMeta, input string, r clipRange, encoder, output string) []string {
+	args := []string{"-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", fmt.Sprintf("%dx%d", meta.W, meta.H), "-r", meta.FPSRational, "-i", "-"}
+	// Second input carries the source clip's optional audio track, matching remux.
+	if r.StartS > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.4f", r.StartS))
+	}
+	if r.DurationS > 0 {
+		args = append(args, "-t", fmt.Sprintf("%.4f", r.DurationS))
+	}
+	args = append(args, "-i", input, "-map", "0:v:0", "-map", "1:a:0?")
 	if encoder == "nvenc" {
 		args = append(args, "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18")
 	} else {
 		args = append(args, "-c:v", "libx264", "-crf", "16", "-preset", "fast")
 	}
-	return append(args, "-pix_fmt", "yuv420p", "-movflags", "+faststart", output)
+	return append(args, "-c:a", "aac", "-b:a", "96k", "-pix_fmt", "yuv420p", "-movflags", "+faststart", output)
 }
 
 // errStageFailed is the cause of a cancel that a stage made after its own
