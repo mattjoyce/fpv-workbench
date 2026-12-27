@@ -93,10 +93,28 @@ func (p Pending) freshHistory(ctx context.Context, reader History, read func(uin
 	if err != nil {
 		return false, err
 	}
+	// A pure admission that is never later superseded or tombstoned keeps its
+	// exact payload in the current snapshot, so its membership is already visible
+	// in members unless a witnessing fact was later superseded or tombstoned.
+	// Checking all intervening facet IDs against members first and replaying
+	// snapshots only around non-admission changes avoids fetching a timeline
+	// snapshot for every unrelated session admitted after the watermark while
+	// still catching reversions, retractions, and transient memberships.
+	var replays []anam.Change
+	changedIDs := map[string]bool{}
 	for _, change := range changes {
 		if change.Seq <= *p.Watermark || change.Seq > currentW {
 			continue
 		}
+		if members[change.FacetID] {
+			return false, nil
+		}
+		changedIDs[change.FacetID] = true
+		if change.Kind != "admitted" {
+			replays = append(replays, change)
+		}
+	}
+	for _, change := range replays {
 		old, err := read(change.Seq - 1)
 		if err != nil {
 			return false, err
@@ -115,8 +133,10 @@ func (p Pending) freshHistory(ctx context.Context, reader History, read func(uin
 		if err != nil {
 			return false, err
 		}
-		if members[change.FacetID] || eventMembers[change.FacetID] {
-			return false, nil
+		for fid := range eventMembers {
+			if changedIDs[fid] {
+				return false, nil
+			}
 		}
 	}
 	return true, nil

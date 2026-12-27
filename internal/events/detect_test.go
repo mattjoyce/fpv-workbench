@@ -3,6 +3,7 @@ package events
 import (
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -220,8 +221,61 @@ func TestTheModeIsTheArmedOneWithMostRows(t *testing.T) {
 		t.Errorf("mode %q", m)
 	}
 	l.Columns = l.Columns[:len(l.Columns)-1]
-	if m := detect(t, l).Mode; m != "unknown" {
-		t.Errorf("mode %q with no mode column", m)
+	noMode := detect(t, l)
+	if noMode.Mode != "unknown" || len(noMode.Modes) != 0 {
+		t.Errorf("mode %q modes %v with no mode column", noMode.Mode, noMode.Modes)
+	}
+}
+
+func TestArmedModesListsEverySustainedModeAndDropsSwitchTransits(t *testing.T) {
+	t.Parallel()
+	// 6 s angle -> 0.3 s horizon (switch transit) -> 13.7 s acro.
+	l := synthLog(20, 1, 1)
+	mode, _ := l.Column("flight_mode")
+	for i := range mode.Data {
+		tSec := float64(i) / rateHz
+		switch {
+		case tSec < 6.0:
+			mode.Data[i] = 2 // angle
+		case tSec < 6.3:
+			mode.Data[i] = 3 // horizon transit (< 1 s)
+		default:
+			mode.Data[i] = 1 // acro
+		}
+	}
+	a := detect(t, l)
+	if a.Mode != "acro" || !slices.Equal(a.Modes, []string{"angle", "acro"}) {
+		t.Errorf("got mode=%q modes=%v, want acro [angle acro]", a.Mode, a.Modes)
+	}
+
+	// Genuine >= 1 s horizon is included.
+	l2 := synthLog(12, 1, 1)
+	m2, _ := l2.Column("flight_mode")
+	for i := range m2.Data {
+		tSec := float64(i) / rateHz
+		switch {
+		case tSec < 4.0:
+			m2.Data[i] = 2 // angle
+		case tSec < 5.5:
+			m2.Data[i] = 3 // horizon (1.5 s)
+		default:
+			m2.Data[i] = 1 // acro
+		}
+	}
+	a2 := detect(t, l2)
+	if a2.Mode != "acro" || !slices.Equal(a2.Modes, []string{"angle", "horizon", "acro"}) {
+		t.Errorf("got mode=%q modes=%v, want acro [angle horizon acro]", a2.Mode, a2.Modes)
+	}
+
+	// A short arm (< 1 s) falls back to its dominant mode.
+	l3 := synthLog(0.4, 1, 1)
+	m3, _ := l3.Column("flight_mode")
+	for i := range m3.Data {
+		m3.Data[i] = 2 // angle
+	}
+	a3 := detect(t, l3)
+	if a3.Mode != "angle" || !slices.Equal(a3.Modes, []string{"angle"}) {
+		t.Errorf("got mode=%q modes=%v, want angle [angle]", a3.Mode, a3.Modes)
 	}
 }
 

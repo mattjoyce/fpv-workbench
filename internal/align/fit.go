@@ -119,6 +119,10 @@ type pair struct {
 	bb  [axes][]float64 // rcCommand as the radio's channel would read it
 	// moving says which sticks moved on both sides, so can tell the two clocks apart.
 	moving [axes]bool
+	// center is the shift around which search looks: zero for a radio log that
+	// arms near its first row, or the armed window's start when a long blocked
+	// prefix precedes the arm.
+	center float64
 }
 
 // fit is one placement of the blackbox clock on the radio's.
@@ -168,7 +172,7 @@ func (p *pair) search(on []int) (fit, bool) {
 	at := -1
 	for i := range steps {
 		scores[i] = math.NaN()
-		d := -searchSpan + float64(float64(i)*searchStep)
+		d := p.center - searchSpan + float64(float64(i)*searchStep)
 		lo, hi := p.span(d)
 		if hi-lo < minOverlap {
 			continue
@@ -178,7 +182,7 @@ func (p *pair) search(on []int) (fit, bool) {
 			continue
 		}
 		scores[i] = score
-		if score > best.score || score == best.score && math.Abs(d) < math.Abs(best.shift) {
+		if score > best.score || score == best.score && math.Abs(d-p.center) < math.Abs(best.shift-p.center) {
 			best, found, at = fit{shift: d, score: score, overlap: hi - lo}, true, i
 		}
 	}

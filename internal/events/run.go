@@ -330,7 +330,7 @@ func (w *worker) arm(res align.Result, index int, logs map[int]traces.Log, pl pl
 	evs := w.b.armEvents(src, arm, pl)
 	w.r.Events = append(w.r.Events, evs...)
 	w.r.Arms = append(w.r.Arms, ArmReport{File: res.File, SHA256: res.SHA256, Log: index, Placed: pl.placed, Start: start, StartMs: pl.startMs, DurationS: ms(arm.DurationS),
-		From: arm.Start, To: arm.End, Turtle: arm.Turtle, Mode: arm.Mode, EndVolts: arm.EndVolts, Complete: arm.Complete, Events: len(evs)})
+		From: arm.Start, To: arm.End, Turtle: arm.Turtle, Mode: arm.Mode, Modes: arm.Modes, EndVolts: arm.EndVolts, Complete: arm.Complete, Events: len(evs)})
 	w.log.Info("arm read", "file", res.File, "log", index, "events", len(evs))
 }
 

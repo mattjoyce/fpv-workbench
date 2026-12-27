@@ -759,3 +759,81 @@ func TestATimeColumnWithNoRowsIsNotReportedMissing(t *testing.T) {
 		t.Errorf("a missing clock column: %v", err)
 	}
 }
+
+func synthBlockedRadio(f flight, startMs int64, preBlockedS, preReadyS, armedS, postBlockedS float64) traces.Log {
+	totalS := preBlockedS + preReadyS + armedS + postBlockedS
+	n := int(math.Round(totalS*10)) + 1
+	var t, fm, r, p, y, th []int64
+	armStart := preBlockedS + preReadyS
+	armEnd := armStart + armedS
+	for i := range n {
+		tau := float64(i) * 0.1
+		t = append(t, startMs+int64(i)*100)
+		switch {
+		case tau < preBlockedS || tau > armEnd+1e-9:
+			fm = append(fm, 0) // ANGL!
+			r, p, y, th = append(r, 1500), append(p, 1500), append(y, 1500), append(th, 988)
+		case tau < armStart:
+			fm = append(fm, 1) // ANGL*
+			r, p, y, th = append(r, 1500), append(p, 1500), append(y, 1500), append(th, 988)
+		default:
+			ft := tau - armStart
+			fm = append(fm, 2) // ANGL
+			r = append(r, int64(math.Round(1500+f.roll(ft))))
+			p = append(p, int64(math.Round(1500+f.pitch(ft))))
+			y = append(y, int64(math.Round(1500+f.yaw(ft))))
+			th = append(th, int64(math.Round(f.thr(ft))))
+		}
+	}
+	fmc := column("fm", "", traces.I32, fm)
+	fmc.Strings = []string{"ANGL!", "ANGL*", "ANGL"}
+	return traces.Log{Index: 1, Rows: n, DurationUs: int64(n-1) * 100_000, Columns: []traces.Column{
+		column("time_ms", "ms", traces.I64, t), fmc,
+		column("stick_roll", "us", traces.I32, r), column("stick_pitch", "us", traces.I32, p),
+		column("stick_throttle", "us", traces.I32, th), column("stick_yaw", "us", traces.I32, y),
+	}}
+}
+
+func TestRadioLogWithBlockedTailOrPrefixPairsAndPlaces(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		preBlocked, preReady float64
+		armedS, postBlocked  float64
+		wantShiftMs          int64
+	}{
+		{"blocked tail", 0, 0.2, 4.4, 15.0, 200},
+		{"blocked prefix", 10.0, 0.2, 5.0, 0, 10200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := moving(1)
+			startMs := int64(1_797_053_853_000)
+			rlog := synthBlockedRadio(f, startMs, tc.preBlocked, tc.preReady, tc.armedS, tc.postBlocked)
+			blog := synthBox(f, 1, 0, 5, tc.armedS)
+			rd, err := readRadio("radio/log.csv", "sha-r", traces.File{Logs: []traces.Log{rlog}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(rd.duration-tc.armedS) > 0.15 {
+				t.Fatalf("armed duration = %.2f, want ~%.2f", rd.duration, tc.armedS)
+			}
+			in := input{
+				radios: []*radio{rd},
+				boxes:  []*box{{file: "blackbox/btfl_014.bbl", sha: "sha-b", index: 1, digest: "d1", log: blog, single: true, duration: tc.armedS}},
+			}
+			out := compute(in)
+			if len(out.unplaced) != 0 {
+				t.Fatalf("unexpected unplaced: %v", out.unplaced)
+			}
+			pl := place(t, out, in, 0)
+			if pl.Method != MethodThrottle {
+				t.Fatalf("method = %s, want %s", pl.Method, MethodThrottle)
+			}
+			wantStart := startMs + tc.wantShiftMs
+			if abs(pl.StartMs-wantStart) > 30 {
+				t.Fatalf("startMs = %d, want %d (diff %d ms)", pl.StartMs, wantStart, pl.StartMs-wantStart)
+			}
+		})
+	}
+}

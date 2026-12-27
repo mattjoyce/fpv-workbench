@@ -102,6 +102,7 @@ type ArmReport struct {
 	To        Attitude `json:"to"`
 	Turtle    bool     `json:"turtle"`
 	Mode      string   `json:"mode"`
+	Modes     []string `json:"modes,omitempty"`
 	EndVolts  float64  `json:"end_volts,omitempty"`
 	// Complete is whether the log ended cleanly, nil when the cache does not say.
 	Complete *bool `json:"complete,omitempty"`

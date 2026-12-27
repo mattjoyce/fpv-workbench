@@ -57,3 +57,38 @@ func NeverArmed(l traces.Log) bool {
 	}
 	return true
 }
+
+// ArmedWindow returns the half-open row index range [lo, hi) spanning the armed
+// portion of a radio log: from the first to the last row whose flight mode is
+// neither empty, blocked ("!"), nor disarmed ("*"). When a log has no strictly
+// armed row (for instance a brief arm whose only non-blocked rows end in "*"),
+// it falls back to the first to last non-blocked non-empty row. It returns false
+// when the log has no fm column or no matching row.
+func ArmedWindow(l traces.Log) (lo, hi int, ok bool) {
+	fm, hasFM := l.Column("fm")
+	if !hasFM || len(fm.Data) == 0 {
+		return 0, 0, false
+	}
+	find := func(match func(string) bool) (int, int, bool) {
+		first, last := -1, -1
+		for i, idx := range fm.Data {
+			if idx < 0 || int(idx) >= len(fm.Strings) {
+				continue
+			}
+			if match(fm.Strings[idx]) {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		if first < 0 {
+			return 0, 0, false
+		}
+		return first, last + 1, true
+	}
+	if lo, hi, ok := find(func(s string) bool { return s != "" && !Blocked(s) && !Ready(s) }); ok {
+		return lo, hi, true
+	}
+	return find(func(s string) bool { return s != "" && !Blocked(s) })
+}
