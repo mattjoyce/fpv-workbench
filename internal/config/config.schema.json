@@ -63,6 +63,9 @@
     },
     "anam_refresh": {
       "$ref": "#/$defs/text"
+    },
+    "profiles_dir": {
+      "$ref": "#/$defs/text"
     }
   }
 }

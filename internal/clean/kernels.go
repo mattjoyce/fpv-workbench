@@ -136,6 +136,9 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 	}
 	defer func() { _ = fh.Close() }()
 	r := csv.NewReader(bufio.NewReaderSize(fh, 1<<20))
+	r.FieldsPerRecord = -1
+	r.TrimLeadingSpace = true
+	r.LazyQuotes = true
 	hdr, err := r.Read()
 	if err != nil {
 		return gyroSpan{}, fmt.Errorf("read header %s: %w", path, err)
@@ -144,6 +147,7 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 	if err != nil {
 		return gyroSpan{}, fmt.Errorf("%s: %w", path, err)
 	}
+	minCols := max(cols[0], max(cols[1], max(cols[2], cols[3]))) + 1
 	var samples []gyroSample
 	var t0 float64
 	first := true
@@ -156,6 +160,9 @@ func loadGyroSpan(path string, clipOffset float64) (gyroSpan, error) {
 		}
 		if err != nil {
 			return gyroSpan{}, fmt.Errorf("%s line %d: %w", path, rowNum, err)
+		}
+		if len(rec) < minCols {
+			continue
 		}
 		tu, gx, gy, gz, err := parseGyroRow(rec, cols, path, rowNum)
 		if err != nil {

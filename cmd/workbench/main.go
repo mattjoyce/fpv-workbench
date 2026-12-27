@@ -68,8 +68,13 @@ func exitCode(err error) int {
 
 const usage = `usage: workbench <command>
 
-  clean -in clip -out file [--config file]
+  clean <session> [--profile id|@file.json] [--clip rec:<id>] [--config file]
+                           clean and grade a session's clips into the cache using a profile,
+                           one clip at a time through the heavy slot (needs Anam; posts nothing)
+  clean -in clip -out file [-profile id|@file.json] [--config file]
                            clean and grade one clip outside the data root
+  clean --list-profiles [--config file]
+                           list built-in and configured cleaner profiles (JSON)
   serve [--config file]    serve the explorer
   version                  print the version
   doctor [--json]          check every dependency: data root, Anam and its token,

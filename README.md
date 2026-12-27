@@ -35,10 +35,12 @@ go run ./cmd/workbench doctor
 go run ./cmd/workbench status 2026-12-12-peace-park --json
 ```
 
-Rung 6.5a adds `clean`, which cleans and grades one clip to an MP4 path you give. The output must be outside the configured data root, so a clip is never written beside the evidence, and `clean` refuses any destination that resolves under it. It runs in the machine's heavy slot, one clip at a time, with the configured `ffmpeg` and `ffprobe`. The report is one JSON document on stdout. Preview, studio and cached jobs come in 6.5b.
+Rung 6.5a/6.5b add `clean`, which cleans and grades clips either to a single MP4 path (`-in`/`-out`, refused if under `data_root`) or across a whole session into `cache_dir` using named profiles. Built-in profiles match the colour-grade presets (`natural`, `crisp`, `warm-dusk`, `soft-recover`, `none`), and optional JSON profiles in `profiles_dir` (outside `data_root`) add or override them. Session mode runs clips one at a time through the shared heavy slot (staging off the share outside the slot), loads overlapping cached blackbox gyro traces automatically, preserves optional recording audio as AAC 96k, and publishes cached versions that `workbench serve` exposes in a `video` switcher beside speed without ever triggering a clean from the browser. Cleaner Studio comes in 6.5c.
 
 ```bash
-go run ./cmd/workbench clean -in clip.mov -out ~/cleaned/clip.mp4 --grade none
+go run ./cmd/workbench clean --list-profiles
+go run ./cmd/workbench clean 2026-12-12-peace-park --profile natural
+go run ./cmd/workbench clean -in clip.mov -out ~/cleaned/clip.mp4 --profile natural
 ```
 
 Rung 3.3 adds `propose`. It writes the session's measured facts, the blackbox, radio log and recording facts and the placements of the blackbox logs, as a facts file in the envelope `anam_submit.py` takes, and reports what each line would do to Anam: new, supersede (with the fields that change) or unchanged, predicted from Anam's own hash rule. It needs Anam, validates every payload against the live definition, and posts nothing. While the questions of the review of rung 3.3 are open, write to a scratch folder with `--out`.

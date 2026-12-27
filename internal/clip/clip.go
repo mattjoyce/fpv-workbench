@@ -31,7 +31,11 @@ type Clip struct {
 // Staged is the clip's private copy, made and checked by the Maker. Input is
 // the copy and Work is the scratch directory that holds it, empty apart from
 // the copy and removed when the job ends. A transform writes its files there.
-type Staged struct{ Input, Work string }
+type Staged struct {
+	Clip  Clip
+	Input string
+	Work  string
+}
 
 // Transform turns the staged copy of a clip into the job's output. It runs
 // under the heavy slot, honors ctx and runs tools through jobs.RunTool.
@@ -165,24 +169,36 @@ func (m Maker) Has(key resolver.Key) (bool, error) {
 // Make asks the queue for the job's output of a clip until it is made, under the
 // key the job names for it. It reads the cache before each attempt, which costs
 // no heavy slot and no hash, since another process or an earlier attempt may
-// have made it. A busy slot is waited for until ctx ends. A job that ran and
-// failed is a *FailedError.
+// have made it. A clip that misses is staged off the share into an unlinked
+// local file before taking the heavy slot, so a slow share never holds the slot
+// and a busy-slot retry never re-reads the share. A job that ran and failed is
+// a *FailedError.
 func (m Maker) Make(ctx context.Context, c Clip, j Job) error {
 	key, err := j.Key(c)
 	if err != nil {
 		return err
 	}
-	job := jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error { return m.run(ctx, c, j.Run, out) }}
+	if done, err := m.Has(key); done || err != nil {
+		return err
+	}
+	staged, stageErr := m.stageClip(ctx, c)
+	if staged != nil {
+		defer func() { _ = staged.close() }()
+	}
+	if ctx.Err() != nil && stageErr != nil {
+		return ErrUnavailable
+	}
+	job := jobs.Job{Key: key, Run: func(ctx context.Context, out *os.File) error { return m.run(ctx, c, staged, stageErr, j.Run, out) }}
+	return m.queueLoop(ctx, key, job)
+}
+
+func (m Maker) queueLoop(ctx context.Context, key resolver.Key, job jobs.Job) error {
 	retry := m.BusyRetry
 	if retry == 0 {
 		retry = BusyRetry
 	}
 	for {
-		made, _, err := Open(m.Store, key)
-		if made != nil {
-			return made.Close()
-		}
-		if err != nil {
+		if done, err := m.Has(key); done || err != nil {
 			return err
 		}
 		// A caller's deadline can end Do while the queue still owns the job.
@@ -193,11 +209,7 @@ func (m Maker) Make(ctx context.Context, c Clip, j Job) error {
 		manifest, err := m.Queue.Do(ctx, job, false)
 		<-released
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			made, _, openErr := Open(m.Store, key)
-			if made != nil {
-				return made.Close()
-			}
-			if openErr != nil {
+			if done, openErr := m.Has(key); done || openErr != nil {
 				return openErr
 			}
 			return ErrUnavailable
@@ -225,54 +237,103 @@ func (m Maker) Make(ctx context.Context, c Clip, j Job) error {
 	}
 }
 
-// run is the queued job: it copies the clip into a scratch directory, checks
-// its digest and hands the copy to the transform.
-func (m Maker) run(ctx context.Context, c Clip, transform Transform, out *os.File) (err error) {
+type stagedFile struct {
+	f    *os.File
+	size int64
+}
+
+func (s *stagedFile) close() error { return s.f.Close() }
+
+// stageClip copies c from the share into an unlinked file on the cache disk
+// outside the heavy slot, verifying its SHA256 on the way.
+func (m Maker) stageClip(ctx context.Context, c Clip) (*stagedFile, error) {
+	tmpDir := filepath.Join(m.CacheDir, "tmp")
+	st, err := config.WithinContext(ctx, "copying clip", m.Timeout, func() (*stagedFile, error) {
+		return copyToUnnamed(m.DataRoot, tmpDir, c)
+	})
+	if err != nil {
+		var mismatch digestError
+		if errors.As(err, &mismatch) || ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, jobs.Transient(err)
+	}
+	return st, nil
+}
+
+// run is the queued job under the heavy slot: it materializes the verified
+// local copy into a fresh scratch directory and hands it to the transform.
+func (m Maker) run(ctx context.Context, c Clip, staged *stagedFile, stageErr error, transform Transform, out *os.File) (err error) {
+	if stageErr != nil {
+		return stageErr
+	}
 	work, err := jobs.Scratch(m.CacheDir)
 	if err != nil {
 		return jobs.Transient(err)
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
 	input := filepath.Join(work, "clip"+filepath.Ext(c.Path))
-	// A hung share is bounded independently of the job. A late copy owns only its
-	// descriptor, never the scratch name that the next job may have replaced.
-	_, err = config.WithinContext(ctx, "copying clip", m.Timeout, func() (struct{}, error) { return struct{}{}, copyClip(m.DataRoot, c, input) })
-	if err != nil {
-		var mismatch digestError
-		if errors.As(err, &mismatch) || ctx.Err() != nil {
-			return err
-		}
+	if err := materialize(staged, input); err != nil {
 		return jobs.Transient(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return transform(ctx, Staged{Input: input, Work: work}, out)
+	return transform(ctx, Staged{Clip: c, Input: input, Work: work}, out)
 }
 
-func copyClip(root string, c Clip, dst string) error {
-	src, err := resolver.Evidence(root, c.Path)
+func materialize(st *stagedFile, dst string) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Destination is in the cache scratch directory and must not already exist.
 	if err != nil {
 		return err
+	}
+	_, err = io.Copy(out, io.NewSectionReader(st.f, 0, st.size))
+	return errors.Join(err, out.Close())
+}
+
+func copyToUnnamed(root, tmpDir string, c Clip) (*stagedFile, error) {
+	src, err := resolver.Evidence(root, c.Path)
+	if err != nil {
+		return nil, err
 	}
 	in, err := os.Open(src) //nolint:gosec,nolintlint // Evidence resolves symlinks and checks that this regular file is under the data root.
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec,nolintlint // Destination is in the cache scratch directory and must not already exist.
+	f, err := unnamedFile(tmpDir)
 	if err != nil {
-		return errors.Join(err, in.Close())
+		return nil, errors.Join(err, in.Close())
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(out, h), in)
-	err = errors.Join(err, in.Close(), out.Close())
+	n, err := io.Copy(io.MultiWriter(f, h), in)
+	err = errors.Join(err, in.Close())
 	if err != nil {
-		return err
+		return nil, errors.Join(err, f.Close())
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != c.SHA256 {
-		return digestError{}
+		return nil, errors.Join(digestError{}, f.Close())
 	}
-	return nil
+	return &stagedFile{f: f, size: n}, nil
+}
+
+// unnamedFile makes a file in dir and unlinks it immediately so jobs.Scratch
+// wiping tmp in another process cannot delete our staged copy.
+func unnamedFile(dir string) (*os.File, error) {
+	for attempt := 0; ; attempt++ {
+		if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec,nolintlint // Path is cache/tmp.
+			return nil, err
+		}
+		f, err := os.CreateTemp(dir, "stage-")
+		if err == nil {
+			if rmErr := os.Remove(f.Name()); rmErr != nil {
+				return nil, errors.Join(rmErr, f.Close())
+			}
+			return f, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || attempt >= 4 {
+			return nil, err
+		}
+	}
 }
 
 type digestError struct{}

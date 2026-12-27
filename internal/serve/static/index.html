@@ -28,6 +28,7 @@
   Drag the stick squares to put them anywhere over the picture; double-click them to put them back at the bottom centre. The place is remembered.
   Drag a readout box from the side onto the video to make a graph tile (name, chart, value), for instance over an OSD line. Drag a tile to move it, drag a corner to size it, and drag it off the picture to remove it. Point at a tile for its opacity slider. A tile with no reading (disarmed, no log, no video) hides; point at the video to see its outline and move it. The layout is one for all flights and is remembered.
   The video fits the window by default. Drag the grip on its bottom edge to resize it (Up and Down when it has focus); double-click the grip, or press Home on it, to fit again. The size is remembered.
+  When a clip has cached cleaned versions (made with workbench clean), the video menu switches between Original and each cleaned profile at the same moment (remembered across clips).
   Each event's link icon copies a link that opens at that moment. Arm and disarm are not Anam events: the page marks them from each blackbox log's start and end (the grey rows, which the filters can hide).
 </div>
 <main>
@@ -48,6 +49,9 @@
       <button id="next-ev" title="Next event (])">&#x23ED;</button>
       <label class="small">speed
         <select id="rate"><option>0.25</option><option>0.5</option><option>0.75</option><option selected>1</option><option>2</option></select>
+      </label>
+      <label id="vidver-wrap" class="small" hidden title="Switch between the original clip and any cached cleaned version">video
+        <select id="vidver" autocomplete="off"><option value="original">Original</option></select>
       </label>
       <label class="small" title="Show the stick gimbals over the video (G)"><input type="checkbox" id="sticks" autocomplete="off" checked> Sticks</label>
       <label class="small" title="Play the Zoom recorder's sound in step with the video, in place of the goggles' own track"><input type="checkbox" id="zoom" autocomplete="off"> Zoom sound</label>

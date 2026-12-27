@@ -57,6 +57,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) error {
 		}
 		out["markers"] = markers
 	}
+	s.attachCleanedVersions(out)
 	return sendJSON(w, r, 200, out)
 }
 func readMarkers(root, folder string) (any, error) {

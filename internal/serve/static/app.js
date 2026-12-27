@@ -162,7 +162,7 @@ async function openSession(sid, tParam) {
   B.events.sort((a, b) => a.t - b.t); // stable: an Anam event and a derived one at the same instant keep their order
   B.events.forEach((e) => (e.label = evLabel(e)));
   showW();
-  pack = null; rec = null; video.removeAttribute("src"); video.load();
+  vidLoadSeq++; pack = null; rec = null; activeVersion = "original"; syncVersionControl(null); video.removeAttribute("src"); video.load();
   // Nothing of the last session stays: its telemetry, its charts and its span.
   tele = { bb: [], tx: [] }; buildCharts(); setSpan(null);
   $("loading").hidden = true;
@@ -183,6 +183,61 @@ const recAt = (t) => B.clips.find((r) => t >= r.start && t <= r.start + (r.durat
 const flightAt = (t) => B.flights.find((f) => t >= f.start - 20 && t <= f.end + 20)
   || B.flights.reduce((best, f) => (!best || Math.abs(f.start - t) < Math.abs(best.start - t) ? f : best), null);
 
+let preferredVersion = "original";
+let activeVersion = "original";
+let vidLoadSeq = 0;
+
+function clipVersionURL(r, ver) {
+  if (!r) return "";
+  if (ver && ver !== "original" && Array.isArray(r.versions)) {
+    const match = r.versions.find((v) => v.id === ver);
+    if (match) return match.url;
+  }
+  return r.url;
+}
+
+function effectiveVersion(r) {
+  if (r && Array.isArray(r.versions) && r.versions.some((v) => v.id === preferredVersion)) {
+    return preferredVersion;
+  }
+  return "original";
+}
+
+function syncVersionControl(r) {
+  const wrap = $("vidver-wrap");
+  const sel = $("vidver");
+  const vers = r && Array.isArray(r.versions) ? r.versions : [];
+  if (vers.length === 0) {
+    wrap.hidden = true;
+    sel.innerHTML = '<option value="original">Original</option>';
+    sel.value = "original";
+    return "original";
+  }
+  wrap.hidden = false;
+  sel.innerHTML = ['<option value="original">Original</option>']
+    .concat(vers.map((v) => `<option value="${esc(v.id)}">${esc(v.label)}</option>`))
+    .join("");
+  const chosen = effectiveVersion(r);
+  sel.value = chosen;
+  return chosen;
+}
+
+function loadClipSource(r, ver, play) {
+  const seq = ++vidLoadSeq;
+  activeVersion = ver;
+  video.pause();
+  $("loading").hidden = false;
+  video.src = clipVersionURL(r, ver);
+  video.addEventListener("loadedmetadata", () => {
+    if (seq !== vidLoadSeq) return;
+    $("loading").hidden = true;
+    if (rec === r) {
+      video.currentTime = Math.max(0, T - r.start);
+      if (play) video.play().catch(() => {});
+    }
+  }, { once: true });
+}
+
 async function seek(t, play) {
   T = t;
   const r = recAt(t);
@@ -190,18 +245,17 @@ async function seek(t, play) {
     $("novideo").hidden = true;
     if (rec !== r) {
       rec = r;
-      $("loading").hidden = false;
-      video.src = r.url;
-      video.addEventListener("loadedmetadata", () => {
-        $("loading").hidden = true;
-        if (rec === r) { video.currentTime = Math.max(0, T - r.start); if (play) video.play().catch(() => {}); }
-      }, { once: true });
+      const ver = syncVersionControl(r);
+      loadClipSource(r, ver, play);
     } else {
       video.currentTime = Math.max(0, t - r.start);
       if (play) video.play().catch(() => {});
     }
   } else {
-    rec = null; video.pause(); video.removeAttribute("src"); video.load();
+    vidLoadSeq++;
+    rec = null; activeVersion = "original";
+    syncVersionControl(null);
+    video.pause(); video.removeAttribute("src"); video.load();
     $("loading").hidden = true;
     $("novideo").hidden = false;
   }
@@ -840,6 +894,29 @@ $("rate").onchange = (e) => setRate(+e.target.value);
   }
   if (saved && [...$("rate").options].some((o) => o.value === saved)) setRate(+saved);
 }
+{
+  let saved = null;
+  try {
+    saved = localStorage.getItem("wb.videoVersion");
+  } catch {
+    // storage may be off
+  }
+  if (saved) preferredVersion = saved;
+}
+$("vidver").onchange = (e) => {
+  preferredVersion = e.target.value || "original";
+  try {
+    localStorage.setItem("wb.videoVersion", preferredVersion);
+  } catch {
+    // storage may be off; the choice still holds for this page
+  }
+  e.target.blur();
+  if (!rec) return;
+  const ver = effectiveVersion(rec);
+  if (ver === activeVersion) return;
+  const wasPlaying = !video.paused;
+  loadClipSource(rec, ver, wasPlaying);
+};
 // The choice is remembered like the speed; on unless it was switched off.
 const setSticks = (on) => {
   STICKS_ON = on;
