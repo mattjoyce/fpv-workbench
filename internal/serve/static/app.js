@@ -1019,13 +1019,43 @@ $("motor-vol").oninput = (e) => {
 // ------------------------------------------------------------------ Zoom sound (card 7.2)
 // The recording itself, not a simulation: zoomsound.js plays its stereo mix at the same session time T, in place of the
 // goggles' own track.
-const zoom = window.workbenchZoom.createController($("zoom-audio"), video, (text) => { $("zoom-note").textContent = text; });
+const ZOOM_TIP = $("zoom-wrap").title;
+const ZOOM_VOL_TIP = $("zoom-vol").title;
+let zoomPref = false;
+const syncZoomUI = (state) => {
+  const wrap = $("zoom-wrap");
+  const box = $("zoom");
+  const vol = $("zoom-vol");
+  const none = state === "none";
+  const gap = state === "gap";
+  box.disabled = none;
+  vol.disabled = none;
+  box.checked = !none && zoomPref;
+  wrap.classList.toggle("unavailable", none || gap);
+  if (none) {
+    wrap.title = "This session has no Zoom recording placed on the radio clock.";
+    vol.removeAttribute("title");
+  } else if (gap) {
+    wrap.title = "No Zoom recording at this moment.";
+    vol.removeAttribute("title");
+  } else {
+    wrap.title = ZOOM_TIP;
+    vol.title = ZOOM_VOL_TIP;
+  }
+};
+const zoom = window.workbenchZoom.createController(
+  $("zoom-audio"),
+  video,
+  (text) => { $("zoom-note").textContent = text; },
+  syncZoomUI,
+);
 // The video is between moments, or has no picture: the sound waits.
 for (const ev of ["seeking", "emptied"]) video.addEventListener(ev, () => zoom.hold());
 video.addEventListener("play", () => zoom.retry());
 $("zoom").onchange = (e) => {
-  zoom.setEnabled(e.target.checked);
-  keepMotor("wb.zoom", e.target.checked ? "1" : "0");
+  zoomPref = e.target.checked;
+  zoom.setEnabled(zoomPref);
+  keepMotor("wb.zoom", zoomPref ? "1" : "0");
   soundFrame();
   e.target.blur(); // so the keys work again
 };
@@ -1044,7 +1074,7 @@ $("zoom-vol").oninput = (e) => {
   }
   if (vol !== null && vol !== "" && Number.isFinite(+vol) && +vol >= 0 && +vol <= 1) $("zoom-vol").value = vol;
   zoom.setVolume(+$("zoom-vol").value);
-  if (on === "1") { $("zoom").checked = true; zoom.setEnabled(true); }
+  if (on === "1") { zoomPref = true; $("zoom").checked = true; zoom.setEnabled(true); }
 }
 // The pair's place is kept like the choice above, as "fx,fy" under wb.sticksPos (fractions of the picture,
 // four places). Nothing stored, or a bad value, means the default place.

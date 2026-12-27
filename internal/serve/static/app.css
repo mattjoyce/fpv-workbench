@@ -29,6 +29,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template
 .vsize:hover, .vsize:focus-visible, .vsize.drag { opacity: 1; background: linear-gradient(#0000, #0006); outline: none; }
 .vsize:focus-visible::after, .vsize.drag::after { background: var(--accent); }
 .motor-vol { width: 80px; }
+.zoom-ctl { display: inline-flex; align-items: center; gap: 6px; }
+.zoom-ctl.unavailable { opacity: .4; color: var(--muted); }
+.zoom-ctl.unavailable label, .zoom-ctl.unavailable input { cursor: default; }
+#zoom-note:empty { display: none; }
 /* Graph tiles (card 5.7, tiles.js): one line, name, chart, value. The text scales with the font size tiles.js sets on
    the tile, and --a is the background's opacity. They sit above the sticks and the size grip, so a tile can lie over
    the OSD at the very bottom of the picture. */

@@ -28,7 +28,7 @@
     return Number.isFinite(ms) ? ` Start placed to within ${Math.round(ms)} ms.` : "";
   };
 
-  function createController(audio, video, say) {
+  function createController(audio, video, say, onState) {
     let on = false;
     let list = [];
     let current = null;
@@ -39,10 +39,16 @@
     let bend = 0;
     let base = null; // the video's rate as last followed
     let said = null;
+    let state = null;
     const note = (text) => {
       if (text === said) return;
       said = text;
       say(text);
+    };
+    const avail = (next) => {
+      if (next === state) return;
+      state = next;
+      if (onState) onState(next);
     };
     const stop = () => {
       if (!audio.paused) audio.pause();
@@ -82,6 +88,7 @@
       setRecordings(recordings) {
         drop();
         list = usable(recordings);
+        avail(list.length > 0 ? "ready" : "none");
       },
       setEnabled(value) {
         on = value;
@@ -92,17 +99,16 @@
       },
       // t is the session time on screen, and playing says the picture is moving.
       frame(t, playing) {
-        const active = on && list.length > 0;
+        const has = list.length > 0;
+        const r = has ? covering(list, t) : null;
+        let next = "none";
+        if (has) next = r ? "ready" : "gap";
+        avail(next);
+        const active = on && has;
         video.muted = active;
-        if (!active) {
+        if (!active || !r) {
           stop();
-          note(on ? "This session has no Zoom recording placed on the radio clock." : "");
-          return;
-        }
-        const r = covering(list, t);
-        if (!r) {
-          stop();
-          note("No Zoom recording at this moment.");
+          note("");
           return;
         }
         if (r !== current) {
