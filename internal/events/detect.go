@@ -141,6 +141,10 @@ type Arm struct {
 	// Mode is the armed flight mode the log spent most rows in, "unknown" when the
 	// log has no mode column.
 	Mode string `json:"mode"`
+	// Modes lists every armed flight mode flown for at least minModeDurationS in
+	// canonical order (angle, horizon, acro), falling back to [Mode] for shorter
+	// arms and nil when Mode is "unknown".
+	Modes []string `json:"modes,omitempty"`
 	// EndVolts is the median pack voltage over the last rows, zero when the log has
 	// no voltage.
 	EndVolts float64 `json:"end_volts,omitempty"`
@@ -256,8 +260,9 @@ func Detect(l traces.Log, p Params) (Arm, error) {
 	if math.IsNaN(zs) || math.IsNaN(ze) {
 		return Arm{}, fmt.Errorf("%w: it has no z acceleration at its ends", ErrUnusable)
 	}
+	mode, modes := s.armedModes()
 	arm := Arm{DurationS: s.t[n-1], Start: p.attitude(zs), End: p.attitude(ze), StartZ: round(zs, 3), EndZ: round(ze, 3),
-		Turtle: zs < -p.UprightG, Mode: s.armedMode(), Incidents: []Incident{}}
+		Turtle: zs < -p.UprightG, Mode: mode, Modes: modes, Incidents: []Incident{}}
 	if c, ok := l.Info["clean_end"]; ok {
 		clean := c == "true"
 		arm.Complete = &clean
@@ -295,26 +300,55 @@ func Detect(l traces.Log, p Params) (Arm, error) {
 	return arm, nil
 }
 
-// armedMode is the armed flight mode with most rows, ties to the first of angle,
-// horizon, acro as the legacy script had them. A log with no mode column, or one
-// that was never armed in a mode it names, is "unknown".
-func (s series) armedMode() string {
+// minModeDurationS is the shortest time an arm must spend in a flight mode for
+// that mode to be reported as flown, filtering out brief transits across the
+// middle position of a three-position switch.
+const minModeDurationS = 1.0
+
+// armedModes returns the armed flight mode with most rows (ties to angle,
+// horizon, acro) and every armed mode flown for at least minModeDurationS. A
+// short arm whose dominant mode lasted less than minModeDurationS still reports
+// that dominant mode. A log with no mode column, or one never armed in a mode
+// it names, returns "unknown" and nil.
+func (s series) armedModes() (string, []string) {
 	if len(s.mode) == 0 {
-		return "unknown"
+		return "unknown", nil
 	}
 	counts := map[string]int{}
-	for _, m := range s.mode {
-		if m >= 0 && int(m) < len(s.modeNames) && s.modeNames[m] != "disarmed" {
-			counts[s.modeNames[m]]++
+	durs := map[string]float64{}
+	for i, m := range s.mode {
+		if m < 0 || int(m) >= len(s.modeNames) {
+			continue
+		}
+		name := s.modeNames[m]
+		if name == "disarmed" {
+			continue
+		}
+		counts[name]++
+		if i+1 < len(s.t) {
+			durs[name] += s.t[i+1] - s.t[i]
 		}
 	}
+	order := []string{"angle", "horizon", "acro"}
 	best := "unknown"
-	for _, name := range []string{"angle", "horizon", "acro"} {
+	for _, name := range order {
 		if counts[name] > counts[best] {
 			best = name
 		}
 	}
-	return best
+	if best == "unknown" {
+		return "unknown", nil
+	}
+	var modes []string
+	for _, name := range order {
+		if durs[name] >= minModeDurationS {
+			modes = append(modes, name)
+		}
+	}
+	if len(modes) == 0 {
+		modes = []string{best}
+	}
+	return best, modes
 }
 
 // jolts finds the peaks over the threshold, strongest first, keeping one only

@@ -472,7 +472,7 @@ func TestProposalFreshnessRequiresRememberedHistory(t *testing.T) {
 			w.anam.mu.Lock()
 			w.anam.head = 9
 			facet := w.anam.entries[propose.TypeVideoQuality][0]["facet_id"].(string)
-			w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 1, Kind: "admitted"}}
+			w.anam.changes = []anam.Change{{Seq: 8, FacetID: facet, ArtifactVersion: 2, Kind: "superseded"}}
 			w.anam.mu.Unlock()
 			write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 7\n", qualityLine))
 			r := w.status(Options{})
@@ -488,6 +488,74 @@ func TestProposalFreshnessRequiresRememberedHistory(t *testing.T) {
 				t.Fatalf("file %+v, proposals %+v", f, r.Proposals)
 			}
 		})
+	}
+}
+
+func TestProposalFreshnessSkipsIntermediateSnapshotsForPureAdmissions(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.anam.remember(t, 7)
+	// Admit 200 unrelated facts after watermark 7 without remembering snapshots 8..206.
+	// If freshness tried to fetch intermediate snapshots for pure admissions, fake Anam
+	// would return HTTP 500.
+	var changes []anam.Change
+	for seq := uint64(8); seq <= 207; seq++ {
+		w.anam.holdProposal(t, propose.Source, fmt.Sprintf(`{"type":"media.video-quality","payload":{"id":"vq:other-%d","session_id":"session:other"}}`, seq))
+		w.anam.mu.Lock()
+		entries := w.anam.entries[propose.TypeVideoQuality]
+		fid := entries[len(entries)-1]["facet_id"].(string)
+		w.anam.mu.Unlock()
+		changes = append(changes, anam.Change{Seq: seq, FacetID: fid, ArtifactVersion: 1, Kind: "admitted"})
+	}
+	w.anam.mu.Lock()
+	w.anam.head = 207
+	w.anam.changes = changes
+	w.anam.mu.Unlock()
+	write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 7\n", qualityLine))
+	r := w.status(Options{})
+	if len(r.Proposals.Files) != 1 {
+		t.Fatal(r.Proposals)
+	}
+	f := r.Proposals.Files[0]
+	if r.ExitCode() != 0 || r.Proposals.State != "ready" || f.Verdict != "pending" || f.WatermarkMatches == nil || !*f.WatermarkMatches || len(r.Proposals.Send) != 1 {
+		t.Fatalf("file %+v, proposals %+v", f, r.Proposals)
+	}
+}
+
+func TestProposalFreshnessCatchesTransientMembershipViaSupersededOrTombstonedWitness(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.anam.remember(t, 7)
+	// Seq 8: admit a flight for THIS session referencing log:transient.
+	w.anam.holdProposal(t, propose.SourceRecords, `{"type":"activity.flight","payload":{"id":"flight:transient","session_id":"`+sid+`","arms":[{"log_id":"bblog:transient/1"}]}}`)
+	w.anam.mu.Lock()
+	flightFacet := w.anam.entries[propose.TypeFlight][len(w.anam.entries[propose.TypeFlight])-1]["facet_id"].(string)
+	w.anam.mu.Unlock()
+	w.anam.remember(t, 8)
+	// Seq 9: admit a placement targeting bblog:transient/1 (guarded by fpv-analysis).
+	w.anam.holdProposal(t, propose.Source, `{"type":"`+propose.TypePlacement+`","payload":{"id":"place:transient","target":{"id":"bblog:transient/1"}}}`)
+	w.anam.mu.Lock()
+	placeFacet := w.anam.entries[propose.TypePlacement][len(w.anam.entries[propose.TypePlacement])-1]["facet_id"].(string)
+	w.anam.mu.Unlock()
+	w.anam.remember(t, 9)
+	// Seq 10: tombstone the flight so at head=10 the placement no longer looks linked to sid.
+	w.anam.mu.Lock()
+	w.anam.entries[propose.TypeFlight] = nil
+	w.anam.head = 10
+	w.anam.changes = []anam.Change{
+		{Seq: 8, FacetID: flightFacet, ArtifactVersion: 1, Kind: "admitted"},
+		{Seq: 9, FacetID: placeFacet, ArtifactVersion: 1, Kind: "admitted"},
+		{Seq: 10, FacetID: flightFacet, ArtifactVersion: 1, Kind: "tombstoned"},
+	}
+	w.anam.mu.Unlock()
+	write(t, proposalPath(w.root, propose.Source), proposalText(propose.Source, "// watermark: 7\n", qualityLine))
+	r := w.status(Options{})
+	if len(r.Proposals.Files) != 1 {
+		t.Fatal(r.Proposals)
+	}
+	f := r.Proposals.Files[0]
+	if r.ExitCode() != 0 || r.Proposals.State != "stale" || f.Verdict != "stale" || f.WatermarkMatches == nil || *f.WatermarkMatches {
+		t.Fatalf("expected stale on transient membership, got file %+v, proposals %+v", f, r.Proposals)
 	}
 }
 

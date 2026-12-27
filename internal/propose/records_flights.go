@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/mattjoyce/fpv-workbench/internal/align"
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
 	"github.com/mattjoyce/fpv-workbench/internal/events"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
@@ -208,7 +209,13 @@ func (b *recBuild) measureFlight(rp *recPack) Flight {
 		case !*a.report.Complete:
 			complete = false
 		}
-		if a.report.Mode != "" && a.report.Mode != "unknown" {
+		if len(a.report.Modes) > 0 {
+			for _, m := range a.report.Modes {
+				if m != "" && m != "unknown" {
+					modes[m] = true
+				}
+			}
+		} else if a.report.Mode != "" && a.report.Mode != "unknown" {
 			modes[a.report.Mode] = true
 		}
 		role := "flight"
@@ -222,7 +229,7 @@ func (b *recBuild) measureFlight(rp *recPack) Flight {
 	fl.EndedAt = stamp(end, b.offset)
 	fl.ArmedS = wire.Fixed(wire.FSum(durs), 1)
 	switch {
-	case !complete || rp.odd > 0:
+	case !complete || rp.odd > 0 || b.hasUnplacedArm():
 		f := false
 		fl.ArmedComplete = &f
 	case !unknown:
@@ -321,6 +328,24 @@ func cmpOr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// hasUnplacedArm says whether align left any blackbox log of the session out of
+// the packs, either unplaced or unreadable. While an arm of the session has no
+// pack, no pack can claim its armed time is complete.
+func (b *recBuild) hasUnplacedArm() bool {
+	for _, res := range b.in.Align.Results {
+		if res.Job != align.BlackboxJob {
+			continue
+		}
+		if len(res.Unplaced) > 0 {
+			return true
+		}
+		if res.Status != "" && res.Status != align.StatusOK && len(res.Placements) == 0 && len(res.Duplicates) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // readLog includes unplaced arms that the detector read successfully. A read log

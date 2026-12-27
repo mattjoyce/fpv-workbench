@@ -3,6 +3,7 @@ package align
 import (
 	"fmt"
 
+	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/throttlecurve"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 )
@@ -87,8 +88,21 @@ func newPair(radio, box traces.Log) (*pair, error) {
 		}
 	}
 	p := &pair{rt: rt, rad: rad, bt: bt, bt0: bt0, bb: bb}
+	movLo, movHi := 0, len(rt)
+	if lo, hi, ok := radiolog.ArmedWindow(radio); ok {
+		if tc, okT := radio.Column("time_ms"); okT && hi <= len(tc.Data) {
+			armedStart := float64(tc.Data[lo])/1000 - first
+			armedEnd := float64(tc.Data[hi-1])/1000 - first
+			if armedStart > searchSpan/2 {
+				p.center = armedStart
+			}
+			if aLo, aHi := window(rt, armedStart, armedEnd); aHi-aLo >= minOverlap {
+				movLo, movHi = aLo, aHi
+			}
+		}
+	}
 	for a := range axes {
-		p.moving[a] = std(rad[a]) >= stickMoves && std(bb[a]) >= stickMoves
+		p.moving[a] = std(rad[a][movLo:movHi]) >= stickMoves && std(bb[a]) >= stickMoves
 	}
 	return p, nil
 }

@@ -985,3 +985,50 @@ func TestAnArmAndADisarmAreNamedForTheirKindAndTheRestAreNamedAsBefore(t *testin
 		t.Errorf("an arm and a turtle at the start of a log are one id: %s", a)
 	}
 }
+
+func TestFlightModesIncludeEverySustainedModeInOneArm(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	// Replace log1's flight_mode with angle (10 s) -> horizon transit (0.3 s) -> acro (49.7 s).
+	mode, _ := r.in.Traces.(fakeTraces)[boxPath].Logs[0].Column("flight_mode")
+	for i := range mode.Data {
+		tSec := float64(i) / 100.0
+		switch {
+		case tSec < 10.0:
+			mode.Data[i] = 2 // angle
+		case tSec < 10.3:
+			mode.Data[i] = 3 // horizon (< 1 s)
+		default:
+			mode.Data[i] = 1 // acro
+		}
+	}
+	b, _ := r.must()
+	f := payloads(t, b)[flightID]
+	if !reflect.DeepEqual(f["flight_modes"], []any{"acro", "angle"}) {
+		t.Fatalf("flight_modes = %v, want [acro angle]", f["flight_modes"])
+	}
+}
+
+func TestUnplacedBlackboxLogMarksFlightArmedTimeIncomplete(t *testing.T) {
+	t.Parallel()
+	r := newRecRig(t)
+	ar := r.align()
+	// Leave pack 1 with only log 1 placed, and log 2 unplaced outside any pack
+	// (as align produces when a log fails to pair with a radio log).
+	ar.Packs.List[0].Arms = ar.Packs.List[0].Arms[:1]
+	ar.Results[2].Placements = []align.Placement{r.log1}
+	ar.Results[2].Unplaced = []align.Unplaced{{Log: 2, Reason: "no armed radio log pairs with it"}}
+	ar.Results[2].Status = align.StatusFailed
+	ar.Results[2].Reason = "1 of 2 logs could not be placed"
+	r.in.Align = ar
+	rep := r.rep
+	rep.Definitions, rep.Summary = map[string]int{}, map[string]Counts{}
+	b, err := buildRecords(context.Background(), r.in, &rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := payloads(t, b)[flightID]
+	if f["armed_s_complete"] != false {
+		t.Fatalf("armed_s_complete = %v, want false when a session blackbox log is unplaced", f["armed_s_complete"])
+	}
+}

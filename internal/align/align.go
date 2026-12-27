@@ -23,6 +23,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/blackbox"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/extract"
+	"github.com/mattjoyce/fpv-workbench/internal/radiolog"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
 	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
@@ -438,11 +439,24 @@ func readRadio(file, sha string, f traces.File) (*radio, error) {
 		return nil, fmt.Errorf("the cached traces of a radio log hold %d logs, not one", len(f.Logs))
 	}
 	lg := f.Logs[0]
-	rd := &radio{file: file, sha: sha, log: lg, armed: armed(lg), duration: float64(lg.DurationUs) / 1e6}
+	rd := &radio{file: file, sha: sha, log: lg, armed: armed(lg), duration: radioArmedDuration(lg)}
 	if c, ok := lg.Column("time_ms"); ok && len(c.Data) > 0 {
 		rd.startMs = c.Data[0]
 	}
 	return rd, nil
+}
+
+// radioArmedDuration is the span of the radio log's armed rows in seconds, so a
+// long arming-blocked tail or prefix ("!") does not keep the log from pairing
+// with its blackbox arm. It falls back to the full log length when no armed
+// window or clock column is present.
+func radioArmedDuration(lg traces.Log) float64 {
+	if lo, hi, ok := radiolog.ArmedWindow(lg); ok {
+		if tc, okT := lg.Column("time_ms"); okT && hi <= len(tc.Data) {
+			return float64(tc.Data[hi-1]-tc.Data[lo]) / 1000
+		}
+	}
+	return float64(lg.DurationUs) / 1e6
 }
 
 // slim keeps the columns the fit reads, so the rest can be freed.

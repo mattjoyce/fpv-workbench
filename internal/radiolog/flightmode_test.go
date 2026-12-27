@@ -40,3 +40,40 @@ func TestTheRadiosFlightModeTextIsReadInOnePlace(t *testing.T) {
 		t.Error("the suffixes are read the wrong way")
 	}
 }
+
+func TestArmedWindowFindsArmedRowsIgnoringBlockedPrefixAndTail(t *testing.T) {
+	t.Parallel()
+	makeLog := func(rows ...string) traces.Log {
+		var strs []string
+		idx := map[string]int64{}
+		data := make([]int64, len(rows))
+		for i, r := range rows {
+			v, ok := idx[r]
+			if !ok {
+				v = int64(len(strs))
+				idx[r] = v
+				strs = append(strs, r)
+			}
+			data[i] = v
+		}
+		return traces.Log{Rows: len(rows), Columns: []traces.Column{{Name: "fm", Type: traces.I32, Strings: strs, Data: data}}}
+	}
+	for _, tc := range []struct {
+		name   string
+		l      traces.Log
+		lo, hi int
+		ok     bool
+	}{
+		{"normal with ready bookends", makeLog("ANGL*", "ANGL", "ANGL", "ANGL*"), 1, 3, true},
+		{"blocked tail", makeLog("ANGL*", "ANGL", "ANGL", "ANGL!", "ANGL!", "ANGL!"), 1, 3, true},
+		{"blocked prefix", makeLog("ANGL!", "ANGL!", "ANGL*", "ANGL", "ANGL"), 3, 5, true},
+		{"ready only fallback", makeLog("ANGL!", "ANGL*", "ANGL*", "ANGL!"), 1, 3, true},
+		{"blocked throughout", makeLog("ANGL!", "ANGL!"), 0, 0, false},
+		{"no fm column", traces.Log{Rows: 3}, 0, 0, false},
+	} {
+		lo, hi, ok := ArmedWindow(tc.l)
+		if lo != tc.lo || hi != tc.hi || ok != tc.ok {
+			t.Errorf("%s: got (%d, %d, %v), want (%d, %d, %v)", tc.name, lo, hi, ok, tc.lo, tc.hi, tc.ok)
+		}
+	}
+}
