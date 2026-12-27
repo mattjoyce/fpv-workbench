@@ -54,8 +54,10 @@
         <select id="vidver" autocomplete="off"><option value="original">Original</option></select>
       </label>
       <label class="small" title="Show the stick gimbals over the video (G)"><input type="checkbox" id="sticks" autocomplete="off" checked> Sticks</label>
-      <label class="small" title="Play the Zoom recorder's sound in step with the video, in place of the goggles' own track"><input type="checkbox" id="zoom" autocomplete="off"> Zoom sound</label>
-      <input type="range" id="zoom-vol" class="motor-vol" min="0" max="1" step="0.05" value="1" aria-label="Zoom sound volume" title="Zoom sound volume">
+      <span id="zoom-wrap" class="zoom-ctl" title="Play the Zoom recorder's sound in step with the video, in place of the goggles' own track">
+        <label class="small"><input type="checkbox" id="zoom" autocomplete="off"> Zoom sound</label>
+        <input type="range" id="zoom-vol" class="motor-vol" min="0" max="1" step="0.05" value="1" aria-label="Zoom sound volume" title="Zoom sound volume">
+      </span>
       <span id="zoom-note" class="muted small" role="status"></span>
       <audio id="zoom-audio" preload="auto"></audio>
       <label class="small" title="A simulation of the four motors, played from the blackbox at the moment on screen. Not a recording."><input type="checkbox" id="motor-sound" autocomplete="off"> Motor sound (simulated)</label>
