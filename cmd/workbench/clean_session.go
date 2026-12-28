@@ -60,6 +60,9 @@ func cleanSession(ctx context.Context, cfgPath, rawName, profileSpec, only strin
 	if err != nil {
 		return err
 	}
+	if !setFlags["encoder"] && cfg.CleanEncoder != "" {
+		cli.Encoder = cfg.CleanEncoder
+	}
 	profile, err := clean.ResolveProfile(profileSpec, cfg.ProfilesDir)
 	if err != nil {
 		return err

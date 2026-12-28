@@ -191,6 +191,7 @@ func (c *Client) Run(ctx context.Context, req Request, stdout, stderr io.Writer)
 	if err != nil {
 		return 0, err
 	}
+	jobID := job.ID
 	logOffset := 0
 	if err := flushLogDelta(stderr, job.Log, &logOffset); err != nil {
 		return 0, err
@@ -199,13 +200,13 @@ func (c *Client) Run(ctx context.Context, req Request, stdout, stderr io.Writer)
 	wait := c.pollInitial
 	for job.State == StateRunning {
 		if err := sleepOrCancel(ctx, wait); err != nil {
-			c.cancelBestEffort(ctx, job.ID)
+			c.cancelBestEffort(ctx, jobID)
 			return 0, err
 		}
-		job, err = c.Get(ctx, job.ID)
+		job, err = c.Get(ctx, jobID)
 		if err != nil {
 			if ctx.Err() != nil {
-				c.cancelBestEffort(ctx, job.ID)
+				c.cancelBestEffort(ctx, jobID)
 				return 0, ctx.Err()
 			}
 			return 0, err

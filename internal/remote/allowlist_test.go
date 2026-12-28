@@ -82,6 +82,12 @@ func TestBuildArgvAllowed(t *testing.T) {
 			wantArgv:  []string{"clean", "2026-12-12-peace-park", "--config", cfg, "--profile", "clean_natural", "--clip", "0123456789ab"},
 		},
 		{
+			name:      "clean session with nvenc encoder",
+			req:       Request{Command: "clean", Session: "2026-12-12-peace-park", Args: []string{"--profile", "clean_natural", "--encoder", "nvenc"}},
+			wantCanon: Request{Command: "clean", Session: "2026-12-12-peace-park", Args: []string{"--profile", "clean_natural", "--encoder", "nvenc"}},
+			wantArgv:  []string{"clean", "2026-12-12-peace-park", "--config", cfg, "--profile", "clean_natural", "--encoder", "nvenc"},
+		},
+		{
 			name:      "explain with session flag",
 			req:       Request{Command: "explain", Args: []string{"event:abc123", "--session", "2026-12-12-peace-park"}},
 			wantCanon: Request{Command: "explain", Session: "2026-12-12-peace-park", Args: []string{"event:abc123"}},
@@ -142,6 +148,8 @@ func TestBuildArgvRejectsDisallowedInputs(t *testing.T) {
 		{"clean path profile rejected", Request{Command: "clean", Session: "2026-12-12", Args: []string{"--profile", "../evil"}}},
 		{"clean original profile rejected", Request{Command: "clean", Session: "2026-12-12", Args: []string{"--profile", "original"}}},
 		{"clean list-profiles with session rejected", Request{Command: "clean", Session: "2026-12-12", Args: []string{"--list-profiles"}}},
+		{"clean bad encoder rejected", Request{Command: "clean", Session: "2026-12-12", Args: []string{"--encoder", "av1"}}},
+		{"clean list-profiles with encoder rejected", Request{Command: "clean", Args: []string{"--list-profiles", "--encoder", "nvenc"}}},
 		{"session path traversal", Request{Command: "extract", Session: "../etc"}},
 		{"session absolute path", Request{Command: "extract", Session: "/mnt/Projects/fpv"}},
 		{"session slash", Request{Command: "extract", Session: "a/b"}},

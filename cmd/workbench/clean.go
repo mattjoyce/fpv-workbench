@@ -111,6 +111,9 @@ func cleanSingleFile(ctx context.Context, cfgPath, input, output, profileSpec st
 	if err != nil {
 		return err
 	}
+	if !setFlags["encoder"] && machine.CleanEncoder != "" {
+		cfg.Encoder = machine.CleanEncoder
+	}
 	if profileSpec != "" {
 		p, err := clean.ResolveProfile(profileSpec, machine.ProfilesDir)
 		if err != nil {

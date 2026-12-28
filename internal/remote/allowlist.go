@@ -367,12 +367,13 @@ func buildClean(req Request, configPath string) (Request, []string, error) {
 	listProfiles := fs.Bool("list-profiles", false, "")
 	profile := fs.String("profile", "", "")
 	clip := fs.String("clip", "", "")
+	encoder := fs.String("encoder", "", "")
 	pos, err := parseInterspersed(fs, req.Args)
 	if err != nil {
 		return Request{}, nil, err
 	}
 	if *listProfiles {
-		if req.Session != "" || pos != "" || *profile != "" || *clip != "" {
+		if req.Session != "" || pos != "" || *profile != "" || *clip != "" || *encoder != "" {
 			return Request{}, nil, invalid("clean --list-profiles takes no session or other flags")
 		}
 		argv := appendConfig([]string{"clean", "--list-profiles"}, configPath)
@@ -397,6 +398,13 @@ func buildClean(req Request, configPath string) (Request, []string, error) {
 		}
 		canonArgs = append(canonArgs, "--clip", *clip)
 		argv = append(argv, "--clip", *clip)
+	}
+	if *encoder != "" {
+		if *encoder != "x264" && *encoder != "nvenc" {
+			return Request{}, nil, invalid("invalid encoder %q (expected x264 or nvenc)", *encoder)
+		}
+		canonArgs = append(canonArgs, "--encoder", *encoder)
+		argv = append(argv, "--encoder", *encoder)
 	}
 	return Request{Command: "clean", Session: sess, Args: canonArgs}, argv, nil
 }
