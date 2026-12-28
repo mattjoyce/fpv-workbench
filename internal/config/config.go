@@ -26,7 +26,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir", "jobs_token_file"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir", "jobs_token_file", "clean_encoder"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -67,6 +67,8 @@ type Config struct {
 	ProfilesDir string
 	// JobsTokenFile is an optional bearer token file that enables the HTTP job API (/api/v2/jobs).
 	JobsTokenFile string
+	// CleanEncoder is the default video encoder for workbench clean ("x264" or "nvenc").
+	CleanEncoder string
 
 	settings []Setting
 }
@@ -338,6 +340,8 @@ func (c *Config) set(key, value string) error {
 		c.ProfilesDir = value
 	case "jobs_token_file":
 		c.JobsTokenFile = value
+	case "clean_encoder":
+		c.CleanEncoder = value
 	case "job_timeout", "worker_restart_window", "anam_refresh":
 		d, err := time.ParseDuration(value)
 		if err != nil || d <= 0 {

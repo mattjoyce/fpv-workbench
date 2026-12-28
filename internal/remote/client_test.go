@@ -113,6 +113,8 @@ func TestClientRunCancelsRemoteJobOnContextCancel(t *testing.T) {
 	t.Parallel()
 	tokenPath := writeTokenFile(t, "cancel-token-value")
 	canceled := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -120,6 +122,7 @@ func TestClientRunCancelsRemoteJobOnContextCancel(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(Job{Schema: JobSchema, ID: "job_cancel01", Command: "doctor", State: StateRunning})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/jobs/job_cancel01":
+			cancel()
 			_ = json.NewEncoder(w).Encode(Job{Schema: JobSchema, ID: "job_cancel01", Command: "doctor", State: StateRunning})
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/jobs/job_cancel01":
 			select {
@@ -139,11 +142,9 @@ func TestClientRunCancelsRemoteJobOnContextCancel(t *testing.T) {
 	}
 	defer c.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
 	_, err = c.Run(ctx, Request{Command: "doctor"}, nil, nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Run err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run err = %v, want context.Canceled", err)
 	}
 	select {
 	case <-canceled:

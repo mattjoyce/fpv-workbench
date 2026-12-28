@@ -69,6 +69,10 @@
     },
     "jobs_token_file": {
       "$ref": "#/$defs/text"
+    },
+    "clean_encoder": {
+      "type": "string",
+      "enum": ["x264", "nvenc"]
     }
   }
 }
