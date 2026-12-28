@@ -2,9 +2,11 @@
 # anam_url. The other paths are inside the container and match compose.yaml.
 data_root: /mnt/Projects/fpv
 
-# Replace <anam-host> with the machine that runs Anam, as the container reaches
-# it. An IP address is surest: a container may not resolve tailnet names.
-anam_url: http://<anam-host>:8807
+# Replace <unraid-tailnet> with the Unraid host's Tailscale IPv4 address.
+# Anam runs in its own container on Unraid published on the tailnet interface
+# only (not loopback or the LAN), and an IP address avoids relying on tailnet
+# DNS inside Docker.
+anam_url: http://<unraid-tailnet>:8807
 
 token_file: /run/secrets/anam_reader.token
 cache_dir: /cache

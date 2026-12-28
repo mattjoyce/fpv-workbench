@@ -2,8 +2,9 @@
 # NAS uses /mnt/Projects/fpv and Windows uses P:\fpv.
 data_root: /Volumes/Projects/fpv
 
-# Replace the placeholder with the ThinkPad host on your tailnet.
-anam_url: http://<thinkpad-tailnet>:8807
+# Replace the placeholder with the Unraid host on your tailnet (Anam runs there,
+# published on the tailnet address only — not loopback or the LAN).
+anam_url: http://<unraid-tailnet>:8807
 
 # Omitting this field uses the same default. Supply only a file name or path.
 token_file: ~/.config/secrets/anam_fpv/reader.token
