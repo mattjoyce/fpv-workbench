@@ -28,8 +28,10 @@ const shutdownGrace = 5 * time.Second
 // Options supplies the process log. Addresses lists the machine's interface
 // addresses for a "tailnet" listen address, and is the real list when nil.
 type Options struct {
-	Log       *slog.Logger
-	Addresses func() ([]netip.Addr, error)
+	Log        *slog.Logger
+	Addresses  func() ([]netip.Addr, error)
+	ConfigPath string
+	Executable string
 }
 
 // Run listens until ctx ends, then gives HTTP requests five seconds to stop.
@@ -76,7 +78,9 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		defer close(done)
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
-	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue}).handler(), shutdownGrace, log)
+	jobMgr := newJobManager(cfg.JobsTokenFile, opts.ConfigPath, opts.Executable, log)
+	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue, jobMgr: jobMgr}).handler(), shutdownGrace, log)
+	jobMgr.Close()
 	cancel()
 	<-done
 	return err

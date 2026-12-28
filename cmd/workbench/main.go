@@ -16,6 +16,7 @@ import (
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
+	"github.com/mattjoyce/fpv-workbench/internal/remote"
 	"github.com/mattjoyce/fpv-workbench/internal/serve"
 )
 
@@ -31,7 +32,7 @@ func main() {
 	err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	code := exitCode(err)
-	if code != 0 {
+	if code != 0 && !isSilentExit(err) {
 		fmt.Fprintln(os.Stderr, "workbench:", err)
 	}
 	os.Exit(code)
@@ -53,20 +54,48 @@ type exitError struct {
 func (e exitError) Error() string { return e.err.Error() }
 func (e exitError) Unwrap() error { return e.err }
 
+// silentExitError carries an exit code whose stderr output was already printed
+// (such as a remote workbench command whose stderr stream was forwarded).
+type silentExitError struct {
+	code int
+	err  error
+}
+
+func (e silentExitError) Error() string { return e.err.Error() }
+func (e silentExitError) Unwrap() error { return e.err }
+
+func isSilentExit(err error) bool {
+	var silent silentExitError
+	return errors.As(err, &silent)
+}
+
 func exitCode(err error) int {
 	var coded exitError
+	var silent silentExitError
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.As(err, &coded):
 		return coded.code
-	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown), errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven), errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown):
+	case errors.As(err, &silent):
+		return silent.code
+	case errors.Is(err, serve.ErrTailnet), errors.Is(err, serve.ErrListen), errors.Is(err, serve.ErrShutdown),
+		errors.Is(err, config.ErrNotAnswering), errors.Is(err, config.ErrCacheUnproven),
+		errors.Is(err, jobs.ErrBusy), errors.Is(err, jobs.ErrWedged), errors.Is(err, jobs.ErrDown),
+		errors.Is(err, remote.ErrTokenMissing), errors.Is(err, remote.ErrTokenRefused),
+		errors.Is(err, remote.ErrUnavailable), errors.Is(err, remote.ErrTooManyJobs),
+		errors.Is(err, remote.ErrNotAnswering), errors.Is(err, remote.ErrUnexpected),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return exitDependency
 	}
 	return exitUsage
 }
 
-const usage = `usage: workbench <command>
+const usage = `usage: workbench [--remote url] [--remote-token-file file] <command>
+
+  --remote url             run an allow-listed command on a remote workbench serve
+                           instance over /api/v2/jobs (default token file:
+                           ~/.config/secrets/fpv-workbench/jobs.token)
 
   clean <session> [--profile id|@file.json] [--clip rec:<id>] [--config file]
                            clean and grade a session's clips into the cache using a profile,
@@ -121,6 +150,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	remoteURL, tokenFile, rest, hasRemote, err := parseRemoteFlags(args)
+	if err != nil {
+		return err
+	}
+	if hasRemote {
+		return remoteCommand(ctx, remoteURL, tokenFile, rest, stdout, stderr)
+	}
+	args = rest
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		_, err := io.WriteString(stdout, usage)
 		return err

@@ -36,3 +36,8 @@ worker_restart_window: 1m
 # blackbox_decode_label: blackbox-tools 49e18ca
 # ffmpeg: /usr/local/bin/ffmpeg
 # ffprobe: /usr/local/bin/ffprobe
+
+# Optional bearer token file that enables the HTTP job API (/api/v2/jobs) on
+# `workbench serve`. Omit to keep the job API disabled while leaving the viewer
+# open on the tailnet.
+# jobs_token_file: ~/.config/secrets/fpv-workbench/jobs.token

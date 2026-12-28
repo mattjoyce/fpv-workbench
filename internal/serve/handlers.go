@@ -90,11 +90,12 @@ type jobQueue interface {
 }
 
 type server struct {
-	store *jobs.Store
-	queue jobQueue
-	cfg   config.Config
-	log   *slog.Logger
-	views *holder
+	store  *jobs.Store
+	queue  jobQueue
+	cfg    config.Config
+	log    *slog.Logger
+	views  *holder
+	jobMgr *jobManager
 	// makes coalesces cache misses, so a clip that is being made is made and
 	// then read once, not queued again by each request that asks for it.
 	makes flights
@@ -103,6 +104,9 @@ type server struct {
 func (s *server) handler() http.Handler {
 	log := s.log
 	return boundary(log, func(w http.ResponseWriter, r *http.Request) error {
+		if r.URL.Path == "/api/v2/jobs" || strings.HasPrefix(r.URL.Path, "/api/v2/jobs/") {
+			return s.jobsAPI(w, r)
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			return problem(405, "method not allowed")
