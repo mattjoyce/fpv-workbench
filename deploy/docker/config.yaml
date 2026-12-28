@@ -16,3 +16,7 @@ listen_address: 0.0.0.0:8810
 
 # The image's decoder is not in a git checkout, so its label is named here.
 blackbox_decode_label: blackbox-tools 49e18ca
+
+# Optional bearer token file for the HTTP job API (/api/v2/jobs). Mount the
+# token file read-only at this path and uncomment to enable remote jobs.
+# jobs_token_file: /run/secrets/workbench_jobs.token

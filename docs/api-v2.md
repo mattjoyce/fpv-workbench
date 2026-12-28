@@ -166,3 +166,83 @@ of the mix is the first sample of the recording.
 | 404 | No such fact, a fact that is not a sound recording, or no file in the data root |
 | 500 | The mix failed: a digest that differs, a layout that is not A-format, or ffmpeg |
 | 503 | The job worker or the heavy slot did not answer in time |
+
+## Remote jobs (`/api/v2/jobs`)
+
+When `jobs_token_file` is configured on `workbench serve`, an authenticated
+HTTP command channel runs allow-listed `workbench <command>` child processes
+beside the server's disks and cache. Viewer routes (`/`, `/static/`, `/video/`,
+`/audio/`, `/api/v1/*`, `/api/v2/lanes`, `/api/status`) stay open to the
+tailnet with no login.
+
+Every `/api/v2/jobs` request must present `Authorization: Bearer <token>`
+matching the single-line secret in `jobs_token_file` (re-read per request and
+compared in constant time). If `jobs_token_file` is unset or unreadable, every
+job route answers `503 Service Unavailable`. A missing or mismatched token
+answers `401 Unauthorized` with `WWW-Authenticate: Bearer realm="fpv-workbench"`.
+
+### `POST /api/v2/jobs`
+
+Starts an allow-listed workbench command as a child process in its own process
+group using the server's configured `--config` file.
+
+```json
+{"command":"extract","session":"2026-12-12-peace-park","args":["--no-video"]}
+```
+
+Only listed commands and flags are accepted; arbitrary file paths, `--config`,
+`--out`, `clean -in/-out/-bbl`, `clean --profile @file.json`, `serve`, and
+`config` are refused with `400 Bad Request`:
+
+| Command | Allowed shape |
+|---|---|
+| `version` | no arguments |
+| `doctor` | `[--json]` |
+| `status` | `<session> [--json]` |
+| `extract` | `<session> [--no-video] [--no-audio] [--retry]` |
+| `align`, `events`, `quality` | `<session>` |
+| `propose` | `<session> [--dry-run]` |
+| `remux` | `<session> [--clip rec:<12 hex>]` |
+| `clean` | `--list-profiles` or `<session> [--profile <id>] [--clip rec:<12 hex>]` |
+| `explain` | `<id> [--session <session>]` |
+| `cache` | `show [--json]` or `prune (--all \| --older-than <positive-duration>)` |
+
+Returns `202 Accepted` with `Location: /api/v2/jobs/<id>` and a
+`workbench.job/1` body. At most 4 jobs may run concurrently (`429 Too Many
+Requests` when full); heavy commands still coordinate through the shared heavy
+slot.
+
+### `GET /api/v2/jobs`
+
+Returns `200 OK` with `schema: "workbench.jobs/1"` and a list of running and
+recent job summaries (up to 64 completed jobs retained, newest first).
+
+### `GET /api/v2/jobs/{id}`
+
+Returns `200 OK` with `schema: "workbench.job/1"`, including `state`
+(`running`, `succeeded`, `failed`, `canceled`), `started_at`, `finished_at`,
+`exit_code`, live progress `log` (stderr, capped at 4 MiB), `stdout` (when
+finished, capped at 16 MiB), and parsed JSON `report` when `stdout` is a valid
+JSON document. Unknown job IDs answer `404 Not Found`.
+
+### `DELETE /api/v2/jobs/{id}`
+
+Stops a running job by sending `SIGTERM` to its process group (escalating to
+`SIGKILL` after 5 seconds) and returns `200 OK` with the job snapshot. Calling
+`DELETE` on an already-finished job returns `200 OK` idempotently.
+
+### CLI client
+
+```sh
+workbench --remote http://<unraid-tailnet>:8810 doctor --json
+workbench --remote http://<unraid-tailnet>:8810 extract 2026-12-12-peace-park
+workbench --remote http://<unraid-tailnet>:8810 propose 2026-12-12-peace-park --dry-run
+```
+
+By default the client reads its bearer token from
+`~/.config/secrets/fpv-workbench/jobs.token` (overridable with
+`--remote-token-file <path>` or `FPV_WORKBENCH_REMOTE_TOKEN_FILE`). It streams
+remote progress logs to stderr while polling, cancels the remote job on local
+`SIGINT`/`SIGTERM`, writes the remote `stdout` verbatim, and exits with the
+remote command's exit code (or exit 2 for local usage/allow-list errors, exit 3
+for transport/auth/server errors).

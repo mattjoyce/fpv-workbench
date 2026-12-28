@@ -120,3 +120,31 @@ After you replace the token file or edit the config, restart the container. If `
 Not tried. If Unraid itself runs Tailscale, port 8810 should answer on the server's tailnet address as it does on the LAN. To serve the tailnet only, use `network_mode: host` in place of `ports`, and `listen_address: tailnet:8810` in the config. A sidecar that gives the container its own tailnet name, as card 9 sketches, is not set up here.
 
 The container also has to reach Anam. Because `anam_fpv` is published on Unraid's Tailscale address only (not loopback or the LAN), `anam_url` must use that Tailscale IPv4 address even when both containers run on the same Unraid box; if `doctor` cannot reach it from Docker's default bridge network, switch to `network_mode: host`. Appdata.Backup restarts containers on Unraid early on Mondays, so a brief Anam outage then is normal (`serve` stays up and reconnects on the next refresh).
+
+## 6. Remote command channel (`/api/v2/jobs`)
+
+To run `extract`, `align`, `events`, `quality`, `propose`, `remux`, `clean`,
+`status`, `explain`, `doctor`, and `cache` from another machine over the
+tailnet without SSHing into Unraid:
+
+1. Generate a random bearer token on Unraid (e.g. `openssl rand -hex 32`),
+   save it owned by `99:100` mode `0400`, and mount it read-only into the
+   container at `/run/secrets/workbench_jobs.token`.
+2. Set `jobs_token_file: /run/secrets/workbench_jobs.token` in the container's
+   `config.yaml`.
+3. If remote `propose` should write proposal files to `anam/out`, mount only
+   `anam/out` read-write (`/mnt/user/Projects/fpv/anam/out:/mnt/Projects/fpv/anam/out:rw`)
+   while keeping the rest of `/mnt/Projects/fpv` mounted read-only so `flights/`
+   and evidence stay immutable.
+4. Copy the same token file to `~/.config/secrets/fpv-workbench/jobs.token`
+   (mode `0600`) on each client machine and invoke:
+
+```sh
+workbench --remote http://<unraid-tailnet>:8810 doctor --json
+workbench --remote http://<unraid-tailnet>:8810 extract 2026-12-12-peace-park
+workbench --remote http://<unraid-tailnet>:8810 propose 2026-12-12-peace-park --dry-run
+```
+
+The explorer viewer stays open on the tailnet with no login; only `/api/v2/jobs`
+requires the bearer token. See [docs/api-v2.md](api-v2.md) for the exact route
+and allow-list contract.

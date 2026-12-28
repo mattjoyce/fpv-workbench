@@ -66,6 +66,9 @@
     },
     "profiles_dir": {
       "$ref": "#/$defs/text"
+    },
+    "jobs_token_file": {
+      "$ref": "#/$defs/text"
     }
   }
 }

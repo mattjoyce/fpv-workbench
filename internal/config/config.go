@@ -26,7 +26,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir", "jobs_token_file"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -65,6 +65,8 @@ type Config struct {
 	FFprobe             string
 	// ProfilesDir is an optional directory of JSON cleaner profiles outside the data root.
 	ProfilesDir string
+	// JobsTokenFile is an optional bearer token file that enables the HTTP job API (/api/v2/jobs).
+	JobsTokenFile string
 
 	settings []Setting
 }
@@ -291,7 +293,7 @@ func typed(resolved yamlconfig.Resolved, path string) (Config, error) {
 		var err error
 		switch {
 		case key == "data_root" || key == "cache_dir" || key == "token_file",
-			key == "profiles_dir" && value != "",
+			(key == "profiles_dir" || key == "jobs_token_file") && value != "",
 			(key == "blackbox_decode" || key == "ffmpeg" || key == "ffprobe") && isPath(value):
 			value, err = resolveFilePath(value, origin.Kind == ashlar.OriginFile, filepath.Dir(path))
 			if err != nil {
@@ -334,6 +336,8 @@ func (c *Config) set(key, value string) error {
 		c.FFprobe = value
 	case "profiles_dir":
 		c.ProfilesDir = value
+	case "jobs_token_file":
+		c.JobsTokenFile = value
 	case "job_timeout", "worker_restart_window", "anam_refresh":
 		d, err := time.ParseDuration(value)
 		if err != nil || d <= 0 {

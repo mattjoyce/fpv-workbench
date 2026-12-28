@@ -6,8 +6,10 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"path/filepath"
 
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/remote"
 	"github.com/mattjoyce/fpv-workbench/internal/serve"
 )
 
@@ -30,6 +32,15 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, opts serve.
 	cfg, err := config.Load(*path, nil)
 	if err != nil {
 		return err
+	}
+	if opts.ConfigPath == "" {
+		if expanded, expErr := remote.ExpandPath(*path); expErr == nil {
+			if abs, absErr := filepath.Abs(expanded); absErr == nil {
+				opts.ConfigPath = abs
+			} else {
+				opts.ConfigPath = expanded
+			}
+		}
 	}
 	opts.Log = slog.New(slog.NewTextHandler(stderr, nil))
 	return serve.Run(ctx, cfg, opts)
