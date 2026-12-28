@@ -9,7 +9,7 @@ The explorer has no login. Anyone on the LAN who reaches port 8810 can see the s
 ## What you provide
 
 - The reader token for Anam, in a file on the server. It is the only secret.
-- Anam's address, as the server reaches it (an IP address is surest).
+- Anam's Tailscale IPv4 address (`http://<unraid-tailnet>:8807`). Even on the same Unraid host, the `anam_fpv` container publishes on the Tailscale address only — not loopback or the LAN.
 - The data share, assumed to be `/mnt/user/Projects/fpv`.
 - A pool for the cache, assumed to be `/mnt/cache`. Allow about 400 MB for each clip.
 
@@ -27,7 +27,7 @@ repo=https://raw.githubusercontent.com/mattjoyce/fpv-workbench/main/deploy/docke
 curl -fsSLo compose.yaml $repo/compose.yaml
 curl -fsSLo config.yaml $repo/config.yaml
 
-nano config.yaml      # replace <anam-host>
+nano config.yaml      # replace <unraid-tailnet> with Unraid's Tailscale IPv4 address
 nano reader.token     # paste the reader token, one line, and save
 # The token is sent to anam_url on every refresh. Over plain http on the LAN it
 # can be read there, so use a tailnet or https address if that matters.
@@ -119,4 +119,4 @@ After you replace the token file or edit the config, restart the container. If `
 
 Not tried. If Unraid itself runs Tailscale, port 8810 should answer on the server's tailnet address as it does on the LAN. To serve the tailnet only, use `network_mode: host` in place of `ports`, and `listen_address: tailnet:8810` in the config. A sidecar that gives the container its own tailnet name, as card 9 sketches, is not set up here.
 
-The container also has to reach Anam. If Anam is only on the tailnet and `doctor` cannot reach it from the default network, host networking is the thing to try.
+The container also has to reach Anam. Because `anam_fpv` is published on Unraid's Tailscale address only (not loopback or the LAN), `anam_url` must use that Tailscale IPv4 address even when both containers run on the same Unraid box; if `doctor` cannot reach it from Docker's default bridge network, switch to `network_mode: host`. Appdata.Backup restarts containers on Unraid early on Mondays, so a brief Anam outage then is normal (`serve` stays up and reconnects on the next refresh).

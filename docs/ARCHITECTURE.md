@@ -43,7 +43,7 @@ The one copy of this table (LADDER.md points here).
 
 | What | Kind | Owner | Workbench may |
 |---|---|---|---|
-| Anam ledger | facts, immutable, superseded by id | Anam daemon on the ThinkPad | read (reader token) |
+| Anam ledger | facts, immutable, superseded by id | Anam daemon on Unraid (`anam_fpv`, tailnet only) | read (reader token) |
 | Evidence and SHA256SUMS | raw files, immutable, sha256 in Anam | fpv folder (NAS) | read |
 | Session file, with its judgement section | judgement, written at ingest and after review | fpv folder, Claude and Matt | read only |
 | Proposed facts files | the record's input, generated: one file for `fpv-analysis` and one for `fpv-records` (rung 4.2) | fpv folder | write its own files only, by the writer in "Armstrong" below |
@@ -78,7 +78,7 @@ Every alignment produces a placement: the file, its start on the radio clock, th
 
 | Failure | Noticed by | What happens | Restarted by |
 |---|---|---|---|
-| Anam down (it was, after a reboot, on 12-12) | the reader, typed error | as "Which commands need Anam" above | Matt or a unit on the ThinkPad; the workbench retries on the next call |
+| Anam down (it was, after a reboot, on 12-12; also brief Monday Appdata.Backup restarts) | the reader, typed error | as "Which commands need Anam" above | Matt or the `anam_fpv` container on Unraid; the workbench retries on the next call |
 | Token missing, refused or expired | the reader, typed error, token named never printed | same as Anam down, reported as a token problem | Matt copies the token |
 | Anam answers with an unknown definition version or field | the reader | reads tolerate added fields; `propose` validates against the live definition and stops on a mismatch | a workbench change |
 | Anam answer cut short (pagination, if /v1 pages) | the reader follows every page; a broken cursor is an error, never a short list | command fails with exit 3 | the caller |
@@ -339,9 +339,9 @@ Flights and events are facts of the source `fpv-records`, so `propose` writes th
 
 ## Machines
 
-- **ThinkPad**: data drop, Anam, the fpv sessions with Claude (ingest and submission), the workbench side's runs of extract to propose, `workbench` built from a release, `serve` on the tailnet.
+- **ThinkPad**: data drop, the fpv sessions with Claude (ingest and submission), the workbench side's runs of extract to propose, `workbench` built from a release, `serve` on the tailnet.
 - **Mac M1**: development and dev orchestration; push to GitHub. Can test against the NAS and Anam over Tailscale with its own cache.
-- **Unraid** (card 9, step 1): `serve` in a container beside the disks, with the data folder read only and its own cache on a pool ([unraid.md](unraid.md)). The ThinkPad service stays until the cutover.
+- **Unraid**: runs the FPV Anam daemon (`anam_fpv` container, published on the tailnet address only — not loopback or the LAN; brief Monday Appdata.Backup restarts are normal). Also the target for card 9 (`serve` in a container beside the disks, with the data folder read only and its own cache on a pool, [unraid.md](unraid.md)); the ThinkPad service stays until cutover.
 - **GitHub** `mattjoyce/fpv-workbench`, public, branch `main`, primary. NAS and ThinkPad clones pull.
 
 ## Decided since the draft (Matt, 2026-12-12, on the Mac)
