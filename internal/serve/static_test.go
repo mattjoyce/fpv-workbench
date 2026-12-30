@@ -43,15 +43,16 @@ import (
 func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"app.css": "563b07ee8c9e8e634f6a5bcbf0e2ec354700eb5019482b6b0c149282dcd3d1cd",
-		// A sound recording is no clip (app.js only): the page plays and draws B.clips.
-		// Motor tone (app.js, index.html, motorsound.js): a voice matched to the 12 Dec recording, and a choice of voice.
-		"app.js":        "b1b39e67189e8c71381a544399bb8b27235a1d7087cf7d48499289b78326ab1d",
+		"app.css":       "563b07ee8c9e8e634f6a5bcbf0e2ec354700eb5019482b6b0c149282dcd3d1cd",
+		"app.js":        "048a46ba1dea306f4d0894b6807d2b242fb35df2ec9f457b8447794c8f36800f",
 		"zoomsound.js":  "cf1f4e13f55b359ab5e6c19d8a9b527f7ae87d9c23147a96e1945c48c56a9d60",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"tiles.js":      "b2468f3dd65bfd0237a5437ebb34d18411acf0985f1d08f310287942176be0a6",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
-		"index.html":    "cdf9838d049d632dc5e1372201db61beb4c7d8f8f61bafd14165acc8667f4d41"} {
+		"index.html":    "8f9f8ea8b3d458012f050f687b23c2fe6ffd21f08103610abb33ae34c5fc98ac",
+		"studio.js":     "472d61c20eb980648523b4236a90157328e08f844d26a18d349c8cb4104c0da5",
+		"studio.css":    "fbb3c0c3f4551cf56e7f67015ff55ceab35f2bfe791c05c891a954bd63aef20c",
+	} {
 		b, err := static.Files.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -64,7 +65,7 @@ func TestPageIsPinned(t *testing.T) {
 func TestStaticRoutes(t *testing.T) {
 	t.Parallel()
 	h := newHandler(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/motorsound.js": 200, "/static/zoomsound.js": 200, "/static/tiles.js": 200, "/static/../embed.go": 404, "/missing": 404} {
+	for path, code := range map[string]int{"/": 200, "/static/app.js": 200, "/static/app.css": 200, "/static/lanes.js": 200, "/static/motorsound.js": 200, "/static/zoomsound.js": 200, "/static/tiles.js": 200, "/static/studio.js": 200, "/static/studio.css": 200, "/static/../embed.go": 404, "/missing": 404} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code {

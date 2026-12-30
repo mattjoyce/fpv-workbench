@@ -128,6 +128,8 @@ const usage = `usage: workbench [--remote url] [--remote-token-file file] <comma
                            file for anam_submit.py, and report what each would do to Anam
                            (needs Anam; posts nothing; JSON report on stdout)
                            the flights and events go in a second file, for fpv-records
+  hash <session> [--verify] [--config file]
+                           compute or verify SHA-256 sidecars in sha256_dir (JSON report on stdout)
   remux <session> [--clip rec:<id>] [--config file]
                            make the explorer's remuxed copy of each clip of the session in the
                            cache, so serve opens it at once; one clip at a time, through the
@@ -158,51 +160,52 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return remoteCommand(ctx, remoteURL, tokenFile, rest, stdout, stderr)
 	}
 	args = rest
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-		_, err := io.WriteString(stdout, usage)
-		return err
-	}
-	if len(args) == 0 || args[0] == "version" || args[0] == "--version" {
+	if len(args) == 0 {
 		_, err := fmt.Fprintln(stdout, "workbench", resolveVersion())
 		return err
 	}
-	if len(args) >= 2 && args[0] == "config" && args[1] == "check" {
-		return configCheck(args[2:], stdout, stderr)
-	}
-	if args[0] == "serve" {
+	return dispatchCommand(ctx, args, stdout, stderr)
+}
+
+func dispatchCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	switch args[0] {
+	case "help", "-h", "--help":
+		_, err := io.WriteString(stdout, usage)
+		return err
+	case "version", "--version":
+		_, err := fmt.Fprintln(stdout, "workbench", resolveVersion())
+		return err
+	case "config":
+		if len(args) >= 2 && args[1] == "check" {
+			return configCheck(args[2:], stdout, stderr)
+		}
+	case "serve":
 		return serveCommand(ctx, args[1:], stderr)
-	}
-	if args[0] == "clean" {
+	case "clean":
 		return cleanCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "extract" {
+	case "extract":
 		return extractCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "remux" {
+	case "ductile-plugin":
+		return runDuctilePluginStdin(ctx, args[1:], stdout)
+	case "hash":
+		return hashCommand(ctx, args[1:], stdout, stderr)
+	case "remux":
 		return remuxCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "quality" {
+	case "quality":
 		return qualityCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "align" {
+	case "align":
 		return alignCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "events" {
+	case "events":
 		return eventsCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "propose" {
+	case "propose":
 		return proposeCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "explain" {
+	case "explain":
 		return explainCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "cache" {
+	case "cache":
 		return cacheCommand(args[1:], stdout, stderr)
-	}
-	if args[0] == "doctor" {
+	case "doctor":
 		return doctorCommand(ctx, args[1:], stdout, stderr)
-	}
-	if args[0] == "status" {
+	case "status":
 		return statusCommand(ctx, args[1:], stdout, stderr)
 	}
 	_, _ = io.WriteString(stderr, usage)

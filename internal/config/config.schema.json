@@ -73,6 +73,16 @@
     "clean_encoder": {
       "type": "string",
       "enum": ["x264", "nvenc"]
+    },
+    "sha256_dir": {
+      "$ref": "#/$defs/text"
+    },
+    "queue_url": {
+      "type": "string",
+      "pattern": "^https?://[^@/?#\\s]+/?$"
+    },
+    "queue_token_file": {
+      "$ref": "#/$defs/text"
     }
   }
 }

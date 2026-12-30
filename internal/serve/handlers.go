@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mattjoyce/fpv-workbench/internal/clean"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/ductileclient"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/serve/static"
 )
@@ -73,7 +75,7 @@ func staticFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || strings.Contains(name, "/") {
 		return problem(404, "not found")
 	}
-	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript", "zoomsound.js": "text/javascript", "tiles.js": "text/javascript"}[name]
+	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript", "zoomsound.js": "text/javascript", "tiles.js": "text/javascript", "studio.js": "text/javascript", "studio.css": "text/css"}[name]
 	if kind == "" {
 		return problem(404, "not found")
 	}
@@ -90,12 +92,15 @@ type jobQueue interface {
 }
 
 type server struct {
-	store  *jobs.Store
-	queue  jobQueue
-	cfg    config.Config
-	log    *slog.Logger
-	views  *holder
-	jobMgr *jobManager
+	store        *jobs.Store
+	queue        jobQueue
+	cfg          config.Config
+	log          *slog.Logger
+	views        *holder
+	jobMgr       *jobManager
+	ductile      *ductileclient.Client
+	previewCache *clean.PreviewCache
+	previewSem   chan struct{}
 	// makes coalesces cache misses, so a clip that is being made is made and
 	// then read once, not queued again by each request that asks for it.
 	makes flights
@@ -106,6 +111,15 @@ func (s *server) handler() http.Handler {
 	return boundary(log, func(w http.ResponseWriter, r *http.Request) error {
 		if r.URL.Path == "/api/v2/jobs" || strings.HasPrefix(r.URL.Path, "/api/v2/jobs/") {
 			return s.jobsAPI(w, r)
+		}
+		if r.URL.Path == "/api/v2/profiles" || strings.HasPrefix(r.URL.Path, "/api/v2/profiles/") {
+			return s.profilesAPI(w, r)
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v2/studio/") {
+			return s.studioAPI(w, r)
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v2/queue/") {
+			return s.queueAPI(w, r)
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -151,3 +165,10 @@ type response struct {
 // WriteHeader records that the response has started before forwarding the status.
 func (w *response) WriteHeader(code int)        { w.started = true; w.ResponseWriter.WriteHeader(code) }
 func (w *response) Write(b []byte) (int, error) { w.started = true; return w.ResponseWriter.Write(b) }
+
+// Flush forwards streaming flushes (e.g. SSE) to the underlying ResponseWriter.
+func (w *response) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

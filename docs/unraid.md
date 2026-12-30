@@ -148,3 +148,30 @@ workbench --remote http://<unraid-tailnet>:8810 propose 2026-12-12-peace-park --
 The explorer viewer stays open on the tailnet with no login; only `/api/v2/jobs`
 requires the bearer token. See [docs/api-v2.md](api-v2.md) for the exact route
 and allow-list contract.
+
+## 7. Cleaner Studio, SHA-256 sidecars, and embedded Ductile queue
+
+The container image embeds a minimal, internal-use-only Ductile runner
+(Posture 1, loopback `127.0.0.1:8081` only) for queuing full `clean` and `hash`
+jobs from the **Studio** tab.
+
+1. Create NVMe directories owned by `99:100` alongside `cache`:
+   `profiles` (read-write for saving custom profiles), `sha256` (outside
+   `data_root`, holds stat-validated SHA-256 sidecars), and `ductile` (holds
+   Ductile's SQLite queue DB and auto-bootstrapped loopback API token).
+2. Mount them at `/profiles`, `/sha256`, and `/ductile` (read-write). Keep
+   `/mnt/Projects/fpv` mounted read-only.
+3. Add to `config.yaml`:
+
+```yaml
+profiles_dir: /profiles
+sha256_dir: /sha256
+queue_url: http://127.0.0.1:8081
+queue_token_file: /ductile/api.token
+```
+
+On first start with `/ductile` mounted writable, the container entrypoint
+auto-bootstraps an internal age key, vault, and loopback API token in
+`/ductile/`, starts Ductile on `127.0.0.1:8081`, and starts `workbench serve`.
+If `/ductile` is not mounted, Ductile is skipped and `workbench serve` runs
+normally with queue features marked unavailable.

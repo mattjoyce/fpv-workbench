@@ -1,0 +1,25 @@
+# First-boot management-only config used once to seed workbench-api-token into
+# /ductile/vault.age over /tmp/ductile-admin.sock.
+service:
+  name: fpv-workbench-queue
+  tick_interval: 5s
+  log_level: warn
+  log_format: text
+  max_workers: 1
+
+state:
+  path: /ductile/ductile.db
+
+secrets:
+  age_key_file: /ductile/age.key
+  vault_file: /ductile/vault.age
+
+api:
+  enabled: true
+  listen: 127.0.0.1:8081
+  management_socket: /tmp/ductile-admin.sock
+
+plugin_roots:
+  - /etc/ductile/plugins
+
+plugins: {}
