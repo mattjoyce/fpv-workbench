@@ -82,6 +82,10 @@ fi
 /usr/local/bin/ductile system start --config "$DUCTILE_CFG" &
 DUCTILE_PID=$!
 
+# The steps above make secrets, with umask 077. What the workbench writes to the
+# share (anam/out) must be readable from the other machines.
+umask 022
+
 /usr/local/bin/workbench "${@:-serve}" &
 WB_PID=$!
 

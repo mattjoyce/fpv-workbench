@@ -272,7 +272,8 @@ func TestAClipWhoseDataDoNotSettleItsClockTakesItFromItsSistersOfTheSameRecorder
 	short := clipOf(g3, -4*RateNTSC, RateNTSC, 30, 86, nil)
 	sisterLogs := []clipBox{logBox("c.bbl", g3, c+int64(4*RateNTSC*1000), nil)}
 	att := fitAll(short, sisterLogs)
-	att[1] = attempt{rate: RateTrue, fits: att[0].fits, placed: att[0].placed}
+	att[1] = att[0]
+	att[1].rate = RateTrue
 	all := []clipFits{{"long.mov", long, fitAll(long, logs)}, {"short.mov", short, att}}
 	shared := sharedClocks(all)
 	sc := shared["short.mov"]

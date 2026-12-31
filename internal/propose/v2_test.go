@@ -442,6 +442,28 @@ func TestAClipPlacementAlignNoLongerMakesIsRetiredAsNoPartner(t *testing.T) {
 	}
 }
 
+// A fit that align refused because it starts the clip elsewhere is held by name, and
+// the placement Anam has for it is retired for that reason.
+func TestAClipPlacementAtAnotherStartIsHeldAndRetiredWithTheReason(t *testing.T) {
+	t.Parallel()
+	r := newRig(t).v2()
+	r.secondLog()
+	false2 := r.clipOnLog2(60)
+	r.report.Results[2].ClipPlacements = append(r.report.Results[2].ClipPlacements, false2)
+	r.record.holds(r.mustPropose())
+	r.report.Results[2].ClipPlacements = r.report.Results[2].ClipPlacements[:1]
+	r.report.Results[2].Clip.Fits = append(r.report.Results[2].Clip.Fits, align.ClipFit{File: false2.ReferenceFile, Log: false2.ReferenceLog, SHA256: false2.ReferenceSHA256, Tried: true, Refused: align.ReasonOtherStart, Reason: "elsewhere"})
+	rep := r.mustPropose()
+	for id, reason := range unplacedReasons(t, rep) {
+		if reason != align.ReasonOtherStart {
+			t.Errorf("%s %s", id, reason)
+		}
+	}
+	if len(unplacedReasons(t, rep)) != 1 || !slices.ContainsFunc(rep.Report.Held, func(h Held) bool { return h.Kind == "placement" && h.Reason == align.ReasonOtherStart }) {
+		t.Errorf("%v, held %+v", unplacedReasons(t, rep), rep.Report.Held)
+	}
+}
+
 // A clip that is now unplaced as a whole retires every placement it had, for the
 // reason align gives, and a log that is not placed takes its clip's placement with it.
 func TestAClipThatIsNowUnplacedRetiresItsPlacementsForAlignsReason(t *testing.T) {

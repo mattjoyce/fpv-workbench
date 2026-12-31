@@ -148,6 +148,9 @@ type clipFit struct {
 	// residualPx is the root mean square of what the gyro does not explain of the
 	// picture's slide, in pixels of the analysis width for one frame.
 	residualPx float64
+	// motionPx is the standard deviation of the picture's slide over the samples the
+	// fit kept, in the same pixels.
+	motionPx float64
 	// sigma is the one standard deviation of offset, in seconds, from how sharply
 	// the fit peaks and how many independent samples it rests on.
 	sigma float64
@@ -413,7 +416,7 @@ func refine(v video.Series, g gyro, rate, centre float64) (clipFit, bool) {
 	if best.n == 0 {
 		return clipFit{}, false
 	}
-	out := clipFit{neff: best.neff, offset: off, corr: math.Sqrt(math.Max(0, best.r2)), residualPx: best.residualPx, frames: best.over, overlapS: float64(best.over) * rate / v.FPS()}
+	out := clipFit{neff: best.neff, offset: off, corr: math.Sqrt(math.Max(0, best.r2)), residualPx: best.residualPx, motionPx: best.motionPx, frames: best.over, overlapS: float64(best.over) * rate / v.FPS()}
 	// Sharpness of the peak. The score is the share of the picture's motion left
 	// unexplained, 1 - R2, near its smallest; across the search it is a parabola
 	// c2*(o-off)^2 + (1-R2best). A one standard deviation shift is one that makes
@@ -474,6 +477,7 @@ func curvature(scores []float64, step float64, bi int) float64 {
 type fineFit struct {
 	r2         float64
 	residualPx float64
+	motionPx   float64
 	neff       float64
 	n          int // samples the share was read over
 	over       int // samples of the clip that were over the log
@@ -552,6 +556,7 @@ func evalSpan(v video.Series, g gyro, offset, rate float64, k0, k1 int, keep boo
 			ssx += second.rss[c]
 		}
 		out.residualPx = math.Sqrt(ssx / float64(2*len(kept)))
+		out.motionPx = math.Sqrt((second.variance[0] + second.variance[1]) / 2)
 		var left [3][]float64
 		for c := range left {
 			for _, i := range kept {

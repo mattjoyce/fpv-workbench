@@ -28,6 +28,12 @@ const (
 	ReasonNoLog = "no-log-long-enough"
 	// ReasonNoFit: no log fits the clip well enough to place it.
 	ReasonNoFit = "no-log-fits"
+	// ReasonFitsDisagree: logs fit the clip at different starts, and none of the
+	// starts has clearly more behind it.
+	ReasonFitsDisagree = "fits-disagree"
+	// ReasonOtherStart is the reason of a fit, not of a clip: it puts the clip's
+	// start away from where the clip's other fits put it.
+	ReasonOtherStart = "disagrees-with-clip"
 )
 
 // The bars a fit must clear to place a clip, and the evidence for them. They were
@@ -45,6 +51,20 @@ const (
 	// in another place in the same pair. A fit that no other place falls short of
 	// is as likely to be chance as a match.
 	minFitMargin = 0.20
+	// minMotionPx is the least the picture may slide, frame to frame, over a fit that
+	// places a clip by itself. With the craft still on the ground there is next to
+	// nothing to explain, and a correlation is a share of what there is, so a still
+	// stretch can fit a log well by chance. Measured over the sessions to 2027-01-01,
+	// four placements had 0.08 to 0.12 px and the rest 0.31 or more. Three of the four
+	// were false, two by minutes against the clip's other log. The fourth agreed with
+	// two other logs, which is what joinNear is for.
+	minMotionPx = 0.2
+	// sameStartMs is how far apart two fits may put a clip's start and still be about
+	// the same start. True placements of one clip have agreed to 256 ms.
+	sameStartMs = 1000
+	// clearlyMore is how many times the seconds of log one start needs behind it to
+	// be taken over another.
+	clearlyMore = 2.0
 	// minLogS is the shortest log a clip is fitted to. Over a few seconds some part
 	// of any clip fits the log by chance, and the bars above cannot tell it from the
 	// match, so a short log is not tried. A clip with only short logs is not placed.
@@ -143,6 +163,9 @@ type ClipPlacement struct {
 	OverlapS   float64  `json:"overlap_s"`
 	Confidence string   `json:"confidence"`
 	Notes      []string `json:"notes"`
+	// Joined says the fit does not clear the bars by itself and was taken because it
+	// agrees with one that does. The clip's start is not quoted from it.
+	Joined bool `json:"joined,omitempty"`
 }
 
 // ClipFit is one fit of a clip to one log, whether or not it placed the clip. It
@@ -160,9 +183,16 @@ type ClipFit struct {
 	// margin is not known.
 	RunnerUp *float64 `json:"runner_up_correlation,omitempty"`
 	Margin   *float64 `json:"margin,omitempty"`
-	OverlapS float64  `json:"overlap_s"`
-	OffsetMs int64    `json:"offset_ms"`
-	Reason   string   `json:"reason,omitempty"`
+	// MotionPx is how much the picture slid, frame to frame, over the fit.
+	MotionPx float64 `json:"motion_px,omitempty"`
+	// Refused is the reason code of a fit that cleared the bars and was refused.
+	Refused string `json:"refused,omitempty"`
+	// SHA256 is the log's file, given for a refused fit, so that a placement held for
+	// the pair can be found.
+	SHA256   string  `json:"sha256,omitempty"`
+	OverlapS float64 `json:"overlap_s"`
+	OffsetMs int64   `json:"offset_ms"`
+	Reason   string  `json:"reason,omitempty"`
 }
 
 // margin is the fit's margin, and zero when it is not known.
@@ -245,14 +275,18 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inher
 	for _, t := range chosen.fits {
 		sum.Fits = append(sum.Fits, t.record(chosen.rate))
 	}
-	var made []ClipPlacement
-	for i, t := range chosen.fits {
-		if t.placed {
-			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate, basis, inherit))
-		}
+	place := func(i int, f clipFit) ClipPlacement {
+		return in.clipPlacement(c, logs[i], f, chosen.rate, basis, inherit)
+	}
+	made, torn := oneStart(chosen.fits, sum.Fits, place)
+	if len(made) > 0 {
+		made = joinNear(c.series, chosen, logs, sum.Fits, made, place)
 	}
 	if len(made) == 0 {
 		switch {
+		case torn:
+			sum.Reason = ReasonFitsDisagree
+			sum.Detail = "the logs that fit the clip put its start in different places, and none of them has clearly more flying behind it"
 		case sum.Contrast < minPictureContrast:
 			// A flat picture is what was measured. It is called no pack only because no
 			// log fits it either.
@@ -268,9 +302,10 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inher
 		return nil, sum
 	}
 	// The placement to quote is the one with the least uncertainty along its
-	// chain, then the best correlation, as the placement facet's note has it.
+	// chain, then the best correlation, as the placement facet's note has it. One that
+	// joined is not quoted, since it was taken on the word of the others.
 	best := slices.MinFunc(made, func(a, b ClipPlacement) int {
-		return cmp.Or(cmp.Compare(chainBound(a), chainBound(b)), cmp.Compare(b.Correlation, a.Correlation), strings.Compare(a.ReferenceFile, b.ReferenceFile), cmp.Compare(a.ReferenceLog, b.ReferenceLog))
+		return cmp.Or(joinedLast(a, b), cmp.Compare(chainBound(a), chainBound(b)), cmp.Compare(b.Correlation, a.Correlation), strings.Compare(a.ReferenceFile, b.ReferenceFile), cmp.Compare(a.ReferenceLog, b.ReferenceLog))
 	})
 	sum.Outcome, sum.Rate = "placed", chosen.rate
 	sum.Start, sum.StartMs, sum.FromFile, sum.FromLog = best.Start, best.StartMs, best.ReferenceFile, best.ReferenceLog
@@ -283,6 +318,105 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inher
 		sum.SpreadMs = &spread
 	}
 	return made, sum
+}
+
+// oneStart makes the placements of the fits that place the clip, and keeps those
+// that agree about where it starts, since a clip has one start. The start with the
+// most seconds of log behind it is kept, if it has clearly more than any other. If
+// not, none is and torn is true. A fit left out is marked in recs, which holds the
+// fits' records in the same order.
+func oneStart(fits []tried, recs []ClipFit, place func(int, clipFit) ClipPlacement) (kept []ClipPlacement, torn bool) {
+	var at []int
+	var all []ClipPlacement
+	for i, t := range fits {
+		if t.placed {
+			at, all = append(at, i), append(all, place(i, t.fit))
+		}
+	}
+	if len(all) == 0 {
+		return nil, false
+	}
+	starts := make([]start, len(all))
+	for k, p := range all {
+		starts[k] = start{ms: p.StartMs, behindS: p.OverlapS}
+	}
+	b, torn := bestStart(starts)
+	best := all[b]
+	for k, p := range all {
+		if !torn && sameStart(p, best) {
+			kept = append(kept, p)
+			continue
+		}
+		r := &recs[at[k]]
+		r.Placed, r.Refused, r.SHA256 = false, ReasonOtherStart, p.ReferenceSHA256
+		r.Reason = fmt.Sprintf("the fit starts the clip at %s, and another log's fit starts it at %s", p.Start, best.Start)
+		if torn && sameStart(p, best) {
+			r.Reason = fmt.Sprintf("the fit starts the clip at %s, and another log's fit starts it elsewhere with about as much behind it", p.Start)
+		}
+	}
+	return kept, torn
+}
+
+// start is where one log's fit starts the clip, and the seconds of log behind it.
+type start struct {
+	ms      int64
+	behindS float64
+}
+
+func (s start) same(o start) bool { return max(s.ms-o.ms, o.ms-s.ms) <= sameStartMs }
+
+// bestStart picks the start with the most seconds of log about it. torn says that
+// another start has too nearly as much for it to be believed.
+func bestStart(all []start) (best int, torn bool) {
+	behind := make([]float64, len(all))
+	for i, a := range all {
+		for _, b := range all {
+			if a.same(b) {
+				behind[i] += b.behindS
+			}
+		}
+		if behind[i] > behind[best] {
+			best = i
+		}
+	}
+	for i, a := range all {
+		torn = torn || (!a.same(all[best]) && behind[best] < clearlyMore*behind[i])
+	}
+	return best, torn
+}
+
+func sameStart(a, b ClipPlacement) bool { return start{ms: a.StartMs}.same(start{ms: b.StartMs}) }
+
+// joinNear adds the near fits that put the clip's start where the placements made
+// have it, within the two uncertainties. Such a fit could be chance by itself, but
+// chance would have to land on the same start among minutes of others.
+func joinNear(v video.Series, chosen attempt, logs []clipBox, recs []ClipFit, made []ClipPlacement, place func(int, clipFit) ClipPlacement) []ClipPlacement {
+	out := slices.Clone(made)
+	for i, t := range chosen.fits {
+		if !t.near {
+			continue
+		}
+		f := t.fit
+		f.blocks = blockDeviation(v, logs[i].box.gyro, chosen.rate, f.offset)
+		p := place(i, f)
+		if !slices.ContainsFunc(made, func(m ClipPlacement) bool { return agree(p, m) }) {
+			continue
+		}
+		p.Confidence, p.Joined = Medium, true
+		p.Notes = append(p.Notes, "by itself this fit does not clear the bars ("+t.why+"); it is taken because it starts the clip where another log's fit does")
+		recs[i].Placed, recs[i].Reason = true, ""
+		out = append(out, p)
+	}
+	return out
+}
+
+// agree says two placements put the clip's start in the same place within their
+// uncertainties. An uncertainty that is not known agrees with nothing.
+func agree(a, b ClipPlacement) bool {
+	if a.ChainUncertaintyMs == nil || b.ChainUncertaintyMs == nil {
+		return false
+	}
+	return max(a.StartMs-b.StartMs, b.StartMs-a.StartMs) <= *a.ChainUncertaintyMs+*b.ChainUncertaintyMs
 }
 
 // clockOf settles a clip's clock from its fits, or takes the shared one when the
@@ -355,10 +489,46 @@ func sharedClocks(all []clipFits) map[string]*sharedClock {
 
 // attempt is the fits of a clip to every log at one model of the clip's clock.
 type attempt struct {
-	rate   float64
-	fits   []tried
+	rate float64
+	fits []tried
+	// counts are the fits that place the clip at its one start (settle), placed how
+	// many they are, and spread how far apart they put it.
+	counts []bool
 	placed int
-	spread int64 // how far apart the placed fits put the clip's start
+	spread int64
+}
+
+func (a attempt) counted(i int) bool { return i < len(a.counts) && a.counts[i] }
+
+// settle finds the fits that count as evidence for the clip's clock, which are
+// those that place it at the start oneStart will keep. A false fit may clear the
+// bars at one clock and not the other, and its start, minutes away, would make the
+// right clock look like the one whose logs disagree.
+func (a *attempt) settle(logs []clipBox) {
+	a.counts, a.placed, a.spread = make([]bool, len(a.fits)), 0, 0
+	var at []int
+	var all []start
+	for j, t := range a.fits {
+		if t.placed {
+			at, all = append(at, j), append(all, start{ms: logs[j].pl.StartMs + int64(math.Round(t.fit.offset*1000)), behindS: t.fit.overlapS})
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	best, torn := bestStart(all)
+	if torn {
+		return
+	}
+	lo, hi := all[best].ms, all[best].ms
+	for k, s := range all {
+		if s.same(all[best]) {
+			a.counts[at[k]] = true
+			a.placed++
+			lo, hi = min(lo, s.ms), max(hi, s.ms)
+		}
+	}
+	a.spread = hi - lo
 }
 
 // How the clip's clock rate was settled. Agreement: logs far apart in the clip
@@ -396,7 +566,7 @@ func chooseRate(ntsc, truth attempt, frameMs int64) (attempt, string) {
 	var un, ut, w float64
 	for i := range ntsc.fits {
 		n, tr := ntsc.fits[i], truth.fits[i]
-		if !n.ran || !tr.ran || (!n.placed && !tr.placed) {
+		if !n.ran || !tr.ran || (!ntsc.counted(i) && !truth.counted(i)) {
 			continue
 		}
 		un += n.fit.overlapS * (1 - n.fit.corr*n.fit.corr)
@@ -410,6 +580,16 @@ func chooseRate(ntsc, truth attempt, frameMs int64) (attempt, string) {
 		return truth, BasisFit
 	}
 	return truth, BasisAssumed
+}
+
+func joinedLast(a, b ClipPlacement) int {
+	switch {
+	case a.Joined == b.Joined:
+		return 0
+	case a.Joined:
+		return 1
+	}
+	return -1
 }
 
 // chainBound orders placements by chain uncertainty, with an unknown one last.
@@ -447,12 +627,16 @@ type tried struct {
 	fit    clipFit
 	placed bool
 	why    string
+	// near says the fit clears the correlation bar and fails another. It does not
+	// place a clip by itself, but may join a placement that puts the start in the
+	// same place.
+	near bool
 }
 
 func (t tried) record(rate float64) ClipFit {
 	f := ClipFit{File: t.box.file, Log: t.box.index, Tried: t.ran, Placed: t.placed, Reason: t.why}
 	if t.ran {
-		f.Rate, f.Correlation = rate, t.fit.corr
+		f.Rate, f.Correlation, f.MotionPx = rate, t.fit.corr, t.fit.motionPx
 		if t.fit.hasRunnerUp {
 			r, m := t.fit.runnerUp, t.fit.corr-t.fit.runnerUp
 			f.RunnerUp, f.Margin = &r, &m
@@ -486,7 +670,11 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 	case f.corr < minFitCorr:
 		t.why = fmt.Sprintf("the picture's turning correlates with the gyro at %.2f, under %.2f", f.corr, minFitCorr)
 	case f.hasRunnerUp && margin < minFitMargin:
+		t.near = true
 		t.why = fmt.Sprintf("the fit, %.2f, stands only %.2f above the best fit in another place, %.2f, under the %.2f the fit needs to be more than chance", f.corr, margin, f.runnerUp, minFitMargin)
+	case f.motionPx < minMotionPx:
+		t.near = true
+		t.why = fmt.Sprintf("the picture hardly moves over the fit, %.2f px a frame, under the %.2f a fit needs to be more than chance", f.motionPx, minMotionPx)
 	default:
 		t.placed = true
 		t.fit.blocks = blockDeviation(v, g, rate, f.offset)
@@ -599,18 +787,7 @@ func fitAll(v video.Series, logs []clipBox) []attempt {
 	}
 	wg.Wait()
 	for i := range attempts {
-		a := &attempts[i]
-		lo, hi := int64(math.MaxInt64), int64(math.MinInt64)
-		for j, t := range a.fits {
-			if t.placed {
-				a.placed++
-				start := logs[j].pl.StartMs + int64(math.Round(t.fit.offset*1000))
-				lo, hi = min(lo, start), max(hi, start)
-			}
-		}
-		if a.placed > 1 {
-			a.spread = hi - lo
-		}
+		attempts[i].settle(logs)
 	}
 	return attempts
 }
