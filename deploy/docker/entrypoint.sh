@@ -65,6 +65,20 @@ elif [ ! -f "$TOKEN_FILE" ]; then
   chmod 0600 "$TOKEN_FILE"
 fi
 
+# Ductile checks its config and plugins against a .checksums file beside the config
+# every minute. The plugin entries are keyed by this machine's vault, so the file
+# cannot be built into the image, and /etc is read-only. The config is copied to /tmp
+# and locked there on each start. The plugins stay in /etc (/tmp is mounted noexec).
+LOCKED_DIR=/tmp/ductile-config
+if mkdir -p "$LOCKED_DIR" \
+  && cp "$DUCTILE_CFG" "$LOCKED_DIR/config.yaml" \
+  && /usr/local/bin/ductile config lock --config "$LOCKED_DIR/config.yaml" >/dev/null \
+  && /usr/local/bin/ductile plugin lock workbench --config "$LOCKED_DIR/config.yaml" >/dev/null; then
+  DUCTILE_CFG="$LOCKED_DIR/config.yaml"
+else
+  echo "workbench-entrypoint: could not lock the Ductile config; starting it unlocked" >&2
+fi
+
 /usr/local/bin/ductile system start --config "$DUCTILE_CFG" &
 DUCTILE_PID=$!
 
