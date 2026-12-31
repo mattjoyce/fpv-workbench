@@ -86,7 +86,7 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 
 	cmd := exec.Command(ffprobe, "-v", "error", //nolint:gosec // The machine config selects ffprobe; the input is read only.
 		"-select_streams", "v:0",
-		"-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,duration:format=duration",
+		"-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,nb_frames,duration:format=duration",
 		"-of", "json", path)
 	var out bytes.Buffer
 	errBuf := newLimitedBuffer(16 * 1024)
@@ -102,6 +102,7 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 			Height     int    `json:"height"`
 			RFrameRate string `json:"r_frame_rate"`
 			AvgRate    string `json:"avg_frame_rate"`
+			Frames     string `json:"nb_frames"`
 			Duration   string `json:"duration"`
 		} `json:"streams"`
 		Format struct {
@@ -120,7 +121,7 @@ func probeVideo(ctx context.Context, ffprobe, path string) (videoMeta, error) {
 		return videoMeta{}, fmt.Errorf("ffprobe %s: invalid video dimensions %dx%d (must be even and >=32x32)", path, w, h)
 	}
 	fpsStr := strings.TrimSpace(st.RFrameRate)
-	fps, err := steadyFPS(fpsStr, st.AvgRate)
+	fps, err := steadyFPS(fpsStr, st.AvgRate, st.Frames, st.Duration)
 	if err != nil {
 		return videoMeta{}, fmt.Errorf("ffprobe %s: %w", path, err)
 	}
@@ -167,12 +168,32 @@ func parseRationalFPS(s string) (float64, error) {
 }
 
 // steadyFPS reads the base frame rate and refuses a variable-rate clip.
-func steadyFPS(base, avg string) (float64, error) {
+func steadyFPS(base, avg, frames, duration string) (float64, error) {
 	fps, err := parseRationalFPS(base)
 	if err != nil {
 		return 0, err
 	}
+	if fillsDuration(fps, frames, duration) {
+		return fps, nil
+	}
 	return fps, constantRate(base, avg)
+}
+
+// fillsDuration reports whether the frame count at the base rate gives the
+// stream's duration to the millisecond. The remuxed MP4 keeps its duration in
+// whole milliseconds, so its average rate is a hair off the base (60.0001 for
+// 60) though no frame is missing. A missing frame is out by a whole frame. Like
+// the exact rate check, it sees only totals, so gaps that cancel out pass.
+func fillsDuration(fps float64, frames, duration string) bool {
+	n, err := strconv.ParseInt(strings.TrimSpace(frames), 10, 64)
+	if err != nil || n <= 0 {
+		return false
+	}
+	d, err := strconv.ParseFloat(strings.TrimSpace(duration), 64)
+	if err != nil || d <= 0 {
+		return false
+	}
+	return math.Abs(float64(n)/fps-d) <= min(0.001, 0.25/fps)
 }
 
 // constantRate refuses a clip whose base and average frame rates differ, as
