@@ -182,7 +182,8 @@ func steadyFPS(base, avg, frames, duration string) (float64, error) {
 // fillsDuration reports whether the frame count at the base rate gives the
 // stream's duration to the millisecond. The remuxed MP4 keeps its duration in
 // whole milliseconds, so its average rate is a hair off the base (60.0001 for
-// 60) though no frame is missing. One missing frame is out by a whole frame.
+// 60) though no frame is missing. A missing frame is out by a whole frame. Like
+// the exact rate check, it sees only totals, so gaps that cancel out pass.
 func fillsDuration(fps float64, frames, duration string) bool {
 	n, err := strconv.ParseInt(strings.TrimSpace(frames), 10, 64)
 	if err != nil || n <= 0 {

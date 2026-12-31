@@ -72,8 +72,8 @@ fi
 LOCKED_DIR=/tmp/ductile-config
 if mkdir -p "$LOCKED_DIR" \
   && cp "$DUCTILE_CFG" "$LOCKED_DIR/config.yaml" \
-  && /usr/local/bin/ductile config lock --config "$LOCKED_DIR/config.yaml" >/dev/null \
-  && /usr/local/bin/ductile plugin lock workbench --config "$LOCKED_DIR/config.yaml" >/dev/null; then
+  && timeout 20 /usr/local/bin/ductile config lock --config "$LOCKED_DIR/config.yaml" >/dev/null \
+  && timeout 20 /usr/local/bin/ductile plugin lock workbench --config "$LOCKED_DIR/config.yaml" >/dev/null; then
   DUCTILE_CFG="$LOCKED_DIR/config.yaml"
 else
   echo "workbench-entrypoint: could not lock the Ductile config; starting it unlocked" >&2
