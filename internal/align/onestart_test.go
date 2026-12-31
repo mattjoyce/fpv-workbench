@@ -83,11 +83,31 @@ func TestANearFitJoinsAPlacementAtTheSameStart(t *testing.T) {
 		return (input{offset: e2eZone}).placeClip(clipInput{file: "v.mov", series: v}, logs)
 	}
 	made, sum := place(logStart + int64(gap*1000))
-	if len(made) != 2 || !sum.Fits[1].Placed || made[1].Confidence != Medium || !strings.Contains(strings.Join(made[1].Notes, " "), "by itself") {
+	if len(made) != 2 || !sum.Fits[1].Placed || made[1].Confidence != Medium || !made[1].Joined || made[0].Joined || sum.FromFile != "a.bbl" {
 		t.Errorf("%d placements, %+v", len(made), sum.Fits)
 	}
 	// The same log, said by the radio to be two seconds later, does not agree.
 	if made, sum := place(logStart + int64(gap*1000) + 2000); len(made) != 1 || sum.Fits[1].Placed {
 		t.Errorf("%d placements, %+v", len(made), sum.Fits)
+	}
+}
+
+func TestAFalseFitHasNoSayInTheClock(t *testing.T) {
+	t.Parallel()
+	// Two true logs that agree at the NTSC clock and are 200 ms apart at the other,
+	// and a false one that clears the bars at the NTSC clock only.
+	logs := make([]clipBox, 3)
+	fit := func(offsetS, corr float64, placed bool) tried {
+		return tried{ran: true, placed: placed, fit: clipFit{offset: offsetS, corr: corr, overlapS: 100}}
+	}
+	ntsc := attempt{rate: RateNTSC, fits: []tried{fit(10, 0.96, true), fit(10.005, 0.96, true), fit(-300, 0.91, true)}}
+	truth := attempt{rate: RateTrue, fits: []tried{fit(10, 0.95, true), fit(10.2, 0.95, true), fit(-300, 0.80, false)}}
+	ntsc.settle(logs)
+	truth.settle(logs)
+	if ntsc.placed != 2 || ntsc.spread != 5 || ntsc.counted(2) {
+		t.Errorf("%+v", ntsc)
+	}
+	if got, basis := chooseRate(ntsc, truth, 17); got.rate != RateNTSC || basis != BasisAgreement {
+		t.Errorf("rate %v by %s", got.rate, basis)
 	}
 }

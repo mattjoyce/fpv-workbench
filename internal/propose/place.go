@@ -39,7 +39,7 @@ func (b *build) recordings(ctx context.Context) error {
 			continue
 		}
 		recID := "rec:" + idPrefix(res.SHA256)
-		b.holdRefusedFits(res)
+		b.holdRefusedFits(res, recID)
 		if res.Clip.Outcome != "placed" {
 			b.state[recID] = res.Clip.Reason
 			b.hold("recording", res.File, res.Clip.Reason, res.Clip.Detail)
@@ -151,11 +151,14 @@ func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID str
 }
 
 // holdRefusedFits reports the fits of a clip that cleared align's bars and were
-// refused because they start the clip somewhere else.
-func (b *build) holdRefusedFits(res align.Result) {
+// refused because they start the clip somewhere else, and gives the reason to a
+// placement Anam holds for one, which is then retired with it.
+func (b *build) holdRefusedFits(res align.Result, recID string) {
 	for _, f := range res.Clip.Fits {
-		if f.Refused != "" {
+		if f.Refused != "" && f.SHA256 != "" {
 			b.hold("placement", fmt.Sprintf("%s on %s log %d", res.File, f.File, f.Log), f.Refused, f.Reason)
+			pair := align.ClipPlacement{ReferenceSHA256: f.SHA256, ReferenceLog: f.Log, Method: align.MethodGyroMotion}
+			b.pairState[b.clipPlacement(recID, pair).ID] = f.Refused
 		}
 	}
 }
@@ -203,14 +206,21 @@ func (b *build) bestClipPlacement(res align.Result, recID string) (best align.Cl
 		return align.ClipPlacement{}, nil, ReasonBelowThreshold
 	}
 	slices.SortStableFunc(counting, func(a, c align.ClipPlacement) int {
-		return cmp.Or(cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
+		joined := 0 // a fit that joined another does not give the recording its time while another counts
+		if a.Joined != c.Joined {
+			joined = -1
+			if a.Joined {
+				joined = 1
+			}
+		}
+		return cmp.Or(joined, cmp.Compare(*a.ChainUncertaintyMs, *c.ChainUncertaintyMs), strings.Compare(a.ReferenceFile, c.ReferenceFile), cmp.Compare(a.ReferenceLog, c.ReferenceLog))
 	})
 	// The log the held time rests on is kept while its uncertainty is within the
 	// margin of the best one's, so that a placement is not given up for a gain that
 	// is no more than the fit's own noise.
 	best = counting[0]
 	for _, cp := range counting[1:] {
-		if boxID(cp.ReferenceSHA256, cp.ReferenceLog) == heldRef &&
+		if cp.Joined == best.Joined && boxID(cp.ReferenceSHA256, cp.ReferenceLog) == heldRef &&
 			float64(*cp.ChainUncertaintyMs) <= float64(*best.ChainUncertaintyMs)*(1+Bars[cp.Method].PreferMargin) {
 			best = cp
 			break
