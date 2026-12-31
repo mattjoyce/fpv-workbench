@@ -28,6 +28,12 @@ const (
 	ReasonNoLog = "no-log-long-enough"
 	// ReasonNoFit: no log fits the clip well enough to place it.
 	ReasonNoFit = "no-log-fits"
+	// ReasonFitsDisagree: logs fit the clip at different starts, and none of the
+	// starts has clearly more behind it.
+	ReasonFitsDisagree = "fits-disagree"
+	// ReasonOtherStart is the reason of a fit, not of a clip: it puts the clip's
+	// start away from where the clip's other fits put it.
+	ReasonOtherStart = "disagrees-with-clip"
 )
 
 // The bars a fit must clear to place a clip, and the evidence for them. They were
@@ -45,6 +51,19 @@ const (
 	// in another place in the same pair. A fit that no other place falls short of
 	// is as likely to be chance as a match.
 	minFitMargin = 0.20
+	// minMotionPx is the least the picture may slide, frame to frame, over a fit that
+	// places a clip by itself. With the craft still on the ground there is next to
+	// nothing to explain, and a correlation is a share of what there is, so a still
+	// stretch can fit a log well by chance. Over the 55 placements of the sessions to
+	// 2027-01-01, four had 0.03 to 0.08 px and the rest 0.28 or more. Two of the four
+	// contradicted the clip's other log by minutes.
+	minMotionPx = 0.15
+	// sameStartMs is how far apart two fits may put a clip's start and still be about
+	// the same start. True placements of one clip have agreed to 256 ms.
+	sameStartMs = 1000
+	// clearlyMore is how many times the seconds of log one start needs behind it to
+	// be taken over another.
+	clearlyMore = 2.0
 	// minLogS is the shortest log a clip is fitted to. Over a few seconds some part
 	// of any clip fits the log by chance, and the bars above cannot tell it from the
 	// match, so a short log is not tried. A clip with only short logs is not placed.
@@ -160,9 +179,13 @@ type ClipFit struct {
 	// margin is not known.
 	RunnerUp *float64 `json:"runner_up_correlation,omitempty"`
 	Margin   *float64 `json:"margin,omitempty"`
-	OverlapS float64  `json:"overlap_s"`
-	OffsetMs int64    `json:"offset_ms"`
-	Reason   string   `json:"reason,omitempty"`
+	// MotionPx is how much the picture slid, frame to frame, over the fit.
+	MotionPx float64 `json:"motion_px,omitempty"`
+	// Refused is the reason code of a fit that cleared the bars and was refused.
+	Refused  string  `json:"refused,omitempty"`
+	OverlapS float64 `json:"overlap_s"`
+	OffsetMs int64   `json:"offset_ms"`
+	Reason   string  `json:"reason,omitempty"`
 }
 
 // margin is the fit's margin, and zero when it is not known.
@@ -245,14 +268,18 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inher
 	for _, t := range chosen.fits {
 		sum.Fits = append(sum.Fits, t.record(chosen.rate))
 	}
-	var made []ClipPlacement
-	for i, t := range chosen.fits {
-		if t.placed {
-			made = append(made, in.clipPlacement(c, logs[i], t.fit, chosen.rate, basis, inherit))
-		}
+	place := func(i int, f clipFit) ClipPlacement {
+		return in.clipPlacement(c, logs[i], f, chosen.rate, basis, inherit)
+	}
+	made, torn := oneStart(chosen.fits, sum.Fits, place)
+	if len(made) > 0 {
+		made = joinNear(c.series, chosen, logs, sum.Fits, made, place)
 	}
 	if len(made) == 0 {
 		switch {
+		case torn:
+			sum.Reason = ReasonFitsDisagree
+			sum.Detail = "the logs that fit the clip put its start in different places, and none of them has clearly more flying behind it"
 		case sum.Contrast < minPictureContrast:
 			// A flat picture is what was measured. It is called no pack only because no
 			// log fits it either.
@@ -283,6 +310,86 @@ func (in input) placeWith(c clipInput, logs []clipBox, attempts []attempt, inher
 		sum.SpreadMs = &spread
 	}
 	return made, sum
+}
+
+// oneStart makes the placements of the fits that place the clip, and keeps those
+// that agree about where it starts, since a clip has one start. The start with the
+// most seconds of log behind it is kept, if it has clearly more than any other. If
+// not, none is and torn is true. A fit left out is marked in recs, which holds the
+// fits' records in the same order.
+func oneStart(fits []tried, recs []ClipFit, place func(int, clipFit) ClipPlacement) (kept []ClipPlacement, torn bool) {
+	var at []int
+	var all []ClipPlacement
+	for i, t := range fits {
+		if t.placed {
+			at, all = append(at, i), append(all, place(i, t.fit))
+		}
+	}
+	behind := func(p ClipPlacement) float64 {
+		var s float64
+		for _, q := range all {
+			if sameStart(p, q) {
+				s += q.OverlapS
+			}
+		}
+		return s
+	}
+	if len(all) == 0 {
+		return nil, false
+	}
+	best := slices.MaxFunc(all, func(a, b ClipPlacement) int { return cmp.Compare(behind(a), behind(b)) })
+	for _, p := range all {
+		torn = torn || (!sameStart(p, best) && behind(best) < clearlyMore*behind(p))
+	}
+	for k, p := range all {
+		if !torn && sameStart(p, best) {
+			kept = append(kept, p)
+			continue
+		}
+		r := &recs[at[k]]
+		r.Placed, r.Refused = false, ReasonOtherStart
+		r.Reason = fmt.Sprintf("the fit starts the clip at %s, and another log's fit starts it at %s", p.Start, best.Start)
+		if torn && sameStart(p, best) {
+			r.Reason = fmt.Sprintf("the fit starts the clip at %s, and another log's fit starts it elsewhere with about as much behind it", p.Start)
+		}
+	}
+	return kept, torn
+}
+
+func sameStart(a, b ClipPlacement) bool {
+	return max(a.StartMs-b.StartMs, b.StartMs-a.StartMs) <= sameStartMs
+}
+
+// joinNear adds the near fits that put the clip's start where the placements made
+// have it, within the two uncertainties. Such a fit could be chance by itself, but
+// chance would have to land on the same start among minutes of others.
+func joinNear(v video.Series, chosen attempt, logs []clipBox, recs []ClipFit, made []ClipPlacement, place func(int, clipFit) ClipPlacement) []ClipPlacement {
+	out := slices.Clone(made)
+	for i, t := range chosen.fits {
+		if !t.near {
+			continue
+		}
+		f := t.fit
+		f.blocks = blockDeviation(v, logs[i].box.gyro, chosen.rate, f.offset)
+		p := place(i, f)
+		if !slices.ContainsFunc(made, func(m ClipPlacement) bool { return agree(p, m) }) {
+			continue
+		}
+		p.Confidence = Medium
+		p.Notes = append(p.Notes, "by itself this fit does not clear the bars ("+t.why+"); it is taken because it starts the clip where another log's fit does")
+		recs[i].Placed, recs[i].Reason = true, ""
+		out = append(out, p)
+	}
+	return out
+}
+
+// agree says two placements put the clip's start in the same place within their
+// uncertainties. An uncertainty that is not known agrees with nothing.
+func agree(a, b ClipPlacement) bool {
+	if a.ChainUncertaintyMs == nil || b.ChainUncertaintyMs == nil {
+		return false
+	}
+	return max(a.StartMs-b.StartMs, b.StartMs-a.StartMs) <= *a.ChainUncertaintyMs+*b.ChainUncertaintyMs
 }
 
 // clockOf settles a clip's clock from its fits, or takes the shared one when the
@@ -447,12 +554,16 @@ type tried struct {
 	fit    clipFit
 	placed bool
 	why    string
+	// near says the fit clears the correlation bar and fails another. It does not
+	// place a clip by itself, but may join a placement that puts the start in the
+	// same place.
+	near bool
 }
 
 func (t tried) record(rate float64) ClipFit {
 	f := ClipFit{File: t.box.file, Log: t.box.index, Tried: t.ran, Placed: t.placed, Reason: t.why}
 	if t.ran {
-		f.Rate, f.Correlation = rate, t.fit.corr
+		f.Rate, f.Correlation, f.MotionPx = rate, t.fit.corr, t.fit.motionPx
 		if t.fit.hasRunnerUp {
 			r, m := t.fit.runnerUp, t.fit.corr-t.fit.runnerUp
 			f.RunnerUp, f.Margin = &r, &m
@@ -486,7 +597,11 @@ func tryFit(v video.Series, l clipBox, rate float64) tried {
 	case f.corr < minFitCorr:
 		t.why = fmt.Sprintf("the picture's turning correlates with the gyro at %.2f, under %.2f", f.corr, minFitCorr)
 	case f.hasRunnerUp && margin < minFitMargin:
+		t.near = true
 		t.why = fmt.Sprintf("the fit, %.2f, stands only %.2f above the best fit in another place, %.2f, under the %.2f the fit needs to be more than chance", f.corr, margin, f.runnerUp, minFitMargin)
+	case f.motionPx < minMotionPx:
+		t.near = true
+		t.why = fmt.Sprintf("the picture hardly moves over the fit, %.2f px a frame, under the %.2f a fit needs to be more than chance", f.motionPx, minMotionPx)
 	default:
 		t.placed = true
 		t.fit.blocks = blockDeviation(v, g, rate, f.offset)

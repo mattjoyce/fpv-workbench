@@ -30,6 +30,7 @@ The shape is in `ARCHITECTURE.md`: stages 2 to 4 are `workbench` commands invoke
 | 3.1 | `3.1-align-blackbox-to-radio` | Blackbox on the radio clock to 10 ms; packs |
 | 3.1b | `3.1b-throttle-fit-through-the-curve` | The throttle fit takes the radio stick through the curve each log's header states |
 | 3.2 | `3.2-align-video-to-blackbox` | Clips placed by gyro and camera motion, OSD as a check |
+| 3.2b | `3.2b-one-start-per-clip` | A clip gets one start; fits over a still picture or at another start are refused, and near fits at the same start join |
 | 3.3 | `3.3-propose-placements` | `propose`: the second submission, as fpv facts files |
 | 3.4 | `3.4-submit-12-12` | 12-12 sent to Anam after Matt's clip check; clip placements as `analysis.placement` v2 |
 | 4.1 | `4.1-events` | Crashes, knocks, pulls, turtles, blocked arms |

@@ -39,6 +39,7 @@ func (b *build) recordings(ctx context.Context) error {
 			continue
 		}
 		recID := "rec:" + idPrefix(res.SHA256)
+		b.holdRefusedFits(res)
 		if res.Clip.Outcome != "placed" {
 			b.state[recID] = res.Clip.Reason
 			b.hold("recording", res.File, res.Clip.Reason, res.Clip.Detail)
@@ -147,6 +148,16 @@ func (b *build) keepHeldTime(rec *Recording, best align.ClipPlacement, refID str
 	rec.At, rec.Timing = at, held
 	b.kept[rec.ID] = fmt.Sprintf("the new start, %s, lies inside the held window %s to %s on the same log, %s, and the held time inside the new one, so the held time stands",
 		stamp(best.StartMs, b.offset), held.Earliest, held.Latest, refID)
+}
+
+// holdRefusedFits reports the fits of a clip that cleared align's bars and were
+// refused because they start the clip somewhere else.
+func (b *build) holdRefusedFits(res align.Result) {
+	for _, f := range res.Clip.Fits {
+		if f.Refused != "" {
+			b.hold("placement", fmt.Sprintf("%s on %s log %d", res.File, f.File, f.Log), f.Refused, f.Reason)
+		}
+	}
 }
 
 // bestClipPlacement reports every placement of the clip and picks the one the
