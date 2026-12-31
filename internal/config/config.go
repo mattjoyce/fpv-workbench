@@ -26,7 +26,7 @@ var schemaBytes []byte
 
 // Keys lists the supported machine settings in report order.
 func Keys() []string {
-	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir", "jobs_token_file", "clean_encoder"}
+	return []string{"data_root", "anam_url", "token_file", "cache_dir", "listen_address", "anam_refresh", "job_timeout", "worker_restarts", "worker_restart_window", "blackbox_decode", "blackbox_decode_label", "ffmpeg", "ffprobe", "profiles_dir", "jobs_token_file", "clean_encoder", "sha256_dir", "queue_url", "queue_token_file"}
 }
 
 // defaults are the values used when no layer sets a key. A tool name without a
@@ -69,6 +69,12 @@ type Config struct {
 	JobsTokenFile string
 	// CleanEncoder is the default video encoder for workbench clean ("x264" or "nvenc").
 	CleanEncoder string
+	// SHA256Dir is an optional directory of stat-validated SHA-256 sidecars outside the data root.
+	SHA256Dir string
+	// QueueURL is an optional base URL of an embedded or local Ductile queue API.
+	QueueURL string
+	// QueueTokenFile is an optional bearer token file for authenticating to QueueURL.
+	QueueTokenFile string
 
 	settings []Setting
 }
@@ -89,7 +95,7 @@ func (c Config) Source(key string) string {
 // secretRedactor hides anam_url in validation errors. The schema refuses a URL
 // that carries a credential, and the error must not quote it back.
 var secretRedactor = ashlar.CombineRedactors(ashlar.DefaultRedactor(), ashlar.RedactorFunc(func(ptr ashlar.Pointer, _ string) bool {
-	return ptr == "/anam_url"
+	return ptr == "/anam_url" || ptr == "/queue_url"
 }))
 
 // Dependencies are the settings that name what the workbench reads and runs,
@@ -174,24 +180,13 @@ func Load(path string, flags map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if within(c.DataRoot, c.CacheDir) {
-		return Config{}, fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
-	}
-	if c.ProfilesDir != "" && within(c.DataRoot, c.ProfilesDir) {
-		return Config{}, fmt.Errorf("profiles_dir %s is inside data_root %s; cleaner profiles must stay out of the evidence", c.ProfilesDir, c.DataRoot)
+	if err := checkDirsLexical(c); err != nil {
+		return Config{}, err
 	}
 	// Every command loads the config, so every command refuses a cache (or
-	// profiles dir) that only resolves into the data root: through a symlink, or by letter case.
+	// profiles/sha256 dir) that only resolves into the data root: through a symlink, or by letter case.
 	if _, err := bounded("data root", func() (struct{}, error) {
-		if err := dirInData("cache_dir", c.CacheDir, c.DataRoot); err != nil {
-			return struct{}{}, err
-		}
-		if c.ProfilesDir != "" {
-			if err := dirInData("profiles_dir", c.ProfilesDir, c.DataRoot); err != nil {
-				return struct{}{}, err
-			}
-		}
-		return struct{}{}, nil
+		return struct{}{}, checkDirsResolved(c)
 	}); err != nil {
 		var unknown containmentUnknown
 		if errors.Is(err, ErrNotAnswering) || errors.As(err, &unknown) {
@@ -295,7 +290,7 @@ func typed(resolved yamlconfig.Resolved, path string) (Config, error) {
 		var err error
 		switch {
 		case key == "data_root" || key == "cache_dir" || key == "token_file",
-			(key == "profiles_dir" || key == "jobs_token_file") && value != "",
+			(key == "profiles_dir" || key == "jobs_token_file" || key == "sha256_dir" || key == "queue_token_file") && value != "",
 			(key == "blackbox_decode" || key == "ffmpeg" || key == "ffprobe") && isPath(value):
 			value, err = resolveFilePath(value, origin.Kind == ashlar.OriginFile, filepath.Dir(path))
 			if err != nil {
@@ -342,25 +337,66 @@ func (c *Config) set(key, value string) error {
 		c.JobsTokenFile = value
 	case "clean_encoder":
 		c.CleanEncoder = value
+	case "sha256_dir":
+		c.SHA256Dir = value
+	case "queue_url":
+		c.QueueURL = strings.TrimRight(value, "/")
+	case "queue_token_file":
+		c.QueueTokenFile = value
 	case "job_timeout", "worker_restart_window", "anam_refresh":
-		d, err := time.ParseDuration(value)
-		if err != nil || d <= 0 {
-			return errors.New(key + " must be a positive duration")
-		}
-		switch key {
-		case "job_timeout":
-			c.JobTimeout = d
-		case "anam_refresh":
-			c.AnamRefresh = d
-		default:
-			c.WorkerRestartWindow = d
-		}
+		return c.setDuration(key, value)
 	case "worker_restarts":
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return errors.New("worker_restarts must be a nonnegative count")
 		}
 		c.WorkerRestarts = n
+	}
+	return nil
+}
+
+func (c *Config) setDuration(key, value string) error {
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return errors.New(key + " must be a positive duration")
+	}
+	switch key {
+	case "job_timeout":
+		c.JobTimeout = d
+	case "anam_refresh":
+		c.AnamRefresh = d
+	default:
+		c.WorkerRestartWindow = d
+	}
+	return nil
+}
+
+func checkDirsLexical(c Config) error {
+	if within(c.DataRoot, c.CacheDir) {
+		return fmt.Errorf("cache_dir %s is inside data_root %s; the cache is derived and must stay out of the evidence", c.CacheDir, c.DataRoot)
+	}
+	if c.ProfilesDir != "" && within(c.DataRoot, c.ProfilesDir) {
+		return fmt.Errorf("profiles_dir %s is inside data_root %s; cleaner profiles must stay out of the evidence", c.ProfilesDir, c.DataRoot)
+	}
+	if c.SHA256Dir != "" && within(c.DataRoot, c.SHA256Dir) {
+		return fmt.Errorf("sha256_dir %s is inside data_root %s; SHA-256 sidecars must stay out of the evidence", c.SHA256Dir, c.DataRoot)
+	}
+	return nil
+}
+
+func checkDirsResolved(c Config) error {
+	if err := dirInData("cache_dir", c.CacheDir, c.DataRoot); err != nil {
+		return err
+	}
+	if c.ProfilesDir != "" {
+		if err := dirInData("profiles_dir", c.ProfilesDir, c.DataRoot); err != nil {
+			return err
+		}
+	}
+	if c.SHA256Dir != "" {
+		if err := dirInData("sha256_dir", c.SHA256Dir, c.DataRoot); err != nil {
+			return err
+		}
 	}
 	return nil
 }

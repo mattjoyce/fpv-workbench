@@ -204,6 +204,7 @@ Only listed commands and flags are accepted; arbitrary file paths, `--config`,
 | `propose` | `<session> [--dry-run]` |
 | `remux` | `<session> [--clip rec:<12 hex>]` |
 | `clean` | `--list-profiles` or `<session> [--profile <id>] [--clip rec:<12 hex>]` |
+| `hash` | `<session> [--verify]` |
 | `explain` | `<id> [--session <session>]` |
 | `cache` | `show [--json]` or `prune (--all \| --older-than <positive-duration>)` |
 
@@ -246,3 +247,52 @@ remote progress logs to stderr while polling, cancels the remote job on local
 `SIGINT`/`SIGTERM`, writes the remote `stdout` verbatim, and exits with the
 remote command's exit code (or exit 2 for local usage/allow-list errors, exit 3
 for transport/auth/server errors).
+
+## Cleaner Studio, Profiles & Queue (`/api/v2/profiles`, `/api/v2/studio/*`, `/api/v2/queue/*`)
+
+Added in rung 6.5c to let the browser UI test analog video cleanup and colour
+grading interactively, manage custom profiles, and enqueue full transforms and
+SHA-256 sidecar hashing into an embedded loopback Ductile instance.
+
+### Profiles (`/api/v2/profiles`)
+
+- `GET /api/v2/profiles` — lists all built-in and custom profiles (from
+  `profiles_dir`, if configured) plus `writable: true|false` and
+  `profiles_dir_set: true|false`.
+- `POST /api/v2/profiles` — validates and atomically writes a custom profile
+  JSON file into `profiles_dir`. Built-in profile IDs are protected and return
+  `409 Conflict`. Returns `503 Service Unavailable` when `profiles_dir` is not
+  configured or not writable.
+- `DELETE /api/v2/profiles/{id}` — removes a custom profile from
+  `profiles_dir`. Built-in IDs return `409 Conflict`.
+
+### Exact Previews (`/api/v2/studio/*`)
+
+Bounded by an in-process preview concurrency semaphore (2) and never competes
+for the heavy-slot lock. Prefers the NVMe cached remux when present so slider
+changes do not touch spinning disks.
+
+- `POST /api/v2/studio/preview-frame` — accepts `{session, recording_id,
+  at_s, profile}` and runs the exact Go cleaner pipeline (`execute` +
+  stationary OSD mask restore + 3D LUT grade) around `at_s`, returning
+  `before_jpeg` and `after_jpeg` (base64 JPEG), frame dimensions, and timings.
+- `POST /api/v2/studio/preview-clip` — accepts `{session, recording_id,
+  at_s, duration_s, profile}` (clamped to `1..10s`, default `5s`) and renders a
+  short MP4 clip using the configured encoder (`clean_encoder`), returning
+  `video/mp4`.
+
+### Embedded Ductile Queue (`/api/v2/queue/*`)
+
+When `queue_url` and `queue_token_file` are configured (loopback Ductile
+instance inside the container), these routes proxy queue inspection, submission,
+and SSE events without exposing the Ductile bearer token to the browser:
+
+- `GET /api/v2/queue/status` — returns Ductile health (`available`, `version`,
+  `queue_depth`, `plugins_loaded`) and recent jobs/logs.
+- `POST /api/v2/queue/clean` — enqueues a full `workbench clean` job
+  (`{session, profile, clip?}`) via Ductile (`202 Accepted`).
+- `POST /api/v2/queue/hash` — enqueues a `workbench hash` SHA-256 sidecar job
+  (`{session, verify?}`) via Ductile (`202 Accepted`).
+- `GET /api/v2/queue/events` — proxies Ductile's `/events` SSE stream so the
+  Studio queue table and Explorer version list refresh automatically when a
+  queued job finishes.

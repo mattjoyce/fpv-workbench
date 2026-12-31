@@ -1,0 +1,46 @@
+# Minimal Posture-1 (unconfined, internal loopback only) Ductile config for
+# fpv-workbench's embedded job queue. Never published outside the container.
+service:
+  name: fpv-workbench-queue
+  tick_interval: 5s
+  log_level: info
+  log_format: text
+  max_workers: 2
+  plugin_env_passthrough:
+    - FPV_WORKBENCH_CONFIG
+    - NVIDIA_VISIBLE_DEVICES
+    - NVIDIA_DRIVER_CAPABILITIES
+    - LD_LIBRARY_PATH
+
+state:
+  path: /ductile/ductile.db
+
+secrets:
+  age_key_file: /ductile/age.key
+  vault_file: /ductile/vault.age
+
+api:
+  enabled: true
+  listen: 127.0.0.1:8081
+  management_socket: /tmp/ductile-admin.sock
+  auth:
+    tokens:
+      - secret_ref: workbench-api-token
+        scopes:
+          - "*"
+
+plugin_roots:
+  - /etc/ductile/plugins
+
+plugins:
+  workbench:
+    enabled: true
+    parallelism: 1
+    timeouts:
+      clean: 45m
+      hash: 20m
+      health: 15s
+    retry:
+      max_attempts: 1
+    config:
+      config_path: /config/config.yaml

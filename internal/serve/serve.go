@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/mattjoyce/fpv-workbench/internal/anam"
+	"github.com/mattjoyce/fpv-workbench/internal/clean"
 	"github.com/mattjoyce/fpv-workbench/internal/config"
+	"github.com/mattjoyce/fpv-workbench/internal/ductileclient"
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 )
 
@@ -79,7 +81,8 @@ func Run(ctx context.Context, cfg config.Config, opts Options) error {
 		(&refresher{views: views, reader: anam.NewReader(client), client: client, cfg: cfg, log: log}).run(refreshCtx)
 	}()
 	jobMgr := newJobManager(cfg.JobsTokenFile, opts.ConfigPath, opts.Executable, log)
-	err = runHTTP(ctx, ln, (&server{log: log, views: views, cfg: cfg, store: store, queue: queue, jobMgr: jobMgr}).handler(), shutdownGrace, log)
+	srv := newServer(log, views, cfg, store, queue, jobMgr)
+	err = runHTTP(ctx, ln, srv.handler(), shutdownGrace, log)
 	jobMgr.Close()
 	cancel()
 	<-done
@@ -119,4 +122,22 @@ func runHTTP(ctx context.Context, ln net.Listener, h http.Handler, grace time.Du
 		err = errors.Join(err, fmt.Errorf("%w: %w", ErrListen, serveErr))
 	}
 	return err
+}
+
+func newServer(log *slog.Logger, views *holder, cfg config.Config, store *jobs.Store, queue *jobs.Queue, jobMgr *jobManager) *server {
+	var ductile *ductileclient.Client
+	if cfg.QueueURL != "" {
+		ductile = ductileclient.New(cfg.QueueURL, cfg.QueueTokenFile)
+	}
+	return &server{
+		log:          log,
+		views:        views,
+		cfg:          cfg,
+		store:        store,
+		queue:        queue,
+		jobMgr:       jobMgr,
+		ductile:      ductile,
+		previewCache: clean.NewPreviewCache(),
+		previewSem:   make(chan struct{}, previewConcurrency),
+	}
 }

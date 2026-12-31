@@ -1,0 +1,45 @@
+manifest_spec: ductile.plugin
+manifest_version: 1
+name: workbench
+version: 1.0.0
+protocol: 2
+entrypoint: run.sh
+concurrency_safe: false
+description: "Native fpv-workbench queue plugin for video cleaning/grading and SHA-256 sidecar hashing."
+commands:
+  - name: clean
+    type: write
+    description: "Clean and grade one clip or a full session into the workbench NVMe cache."
+    idempotent: true
+    retry_safe: true
+    input_schema:
+      type: object
+      properties:
+        session:
+          type: string
+        profile:
+          type: string
+        clip:
+          type: string
+        encoder:
+          type: string
+      required: [session]
+  - name: hash
+    type: write
+    description: "Compute or verify SHA-256 sidecars for a session's evidence files."
+    idempotent: true
+    retry_safe: true
+    input_schema:
+      type: object
+      properties:
+        session:
+          type: string
+        verify:
+          type: boolean
+      required: [session]
+  - name: health
+    type: read
+    description: "Check workbench config, cache directory, and ffmpeg readiness."
+    idempotent: true
+    retry_safe: true
+    input_schema: {}

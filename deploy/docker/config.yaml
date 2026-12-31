@@ -20,3 +20,10 @@ blackbox_decode_label: blackbox-tools 49e18ca
 # Optional bearer token file for the HTTP job API (/api/v2/jobs). Mount the
 # token file read-only at this path and uncomment to enable remote jobs.
 # jobs_token_file: /run/secrets/workbench_jobs.token
+
+# Optional Studio + embedded Ductile queue + NVMe SHA-256 sidecars:
+# profiles_dir: /profiles
+# sha256_dir: /sha256
+# queue_url: http://127.0.0.1:8081
+# queue_token_file: /ductile/api.token
+# clean_encoder: nvenc

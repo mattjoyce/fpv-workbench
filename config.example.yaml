@@ -41,3 +41,10 @@ worker_restart_window: 1m
 # `workbench serve`. Omit to keep the job API disabled while leaving the viewer
 # open on the tailnet.
 # jobs_token_file: ~/.config/secrets/fpv-workbench/jobs.token
+
+# Optional directory for stat-validated SHA-256 sidecars (must lie outside data_root).
+# sha256_dir: ~/cache/fpv-workbench-sha256
+
+# Optional embedded or local Ductile queue API used by Studio.
+# queue_url: http://127.0.0.1:8081
+# queue_token_file: ~/cache/fpv-workbench-ductile/api.token

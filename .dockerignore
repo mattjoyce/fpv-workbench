@@ -5,6 +5,8 @@
 !go.sum
 !cmd
 !internal
+!deploy/docker/ductile
+!deploy/docker/entrypoint.sh
 !LICENSE
 !NOTICE
 **/*_test.go

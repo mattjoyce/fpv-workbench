@@ -48,3 +48,20 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Optional mounts for Cleaner Studio, SHA-256 sidecars, and embedded Ductile queue
+      # (see docs/unraid.md section 7):
+      # - type: bind
+      #   source: ${FPV_PROFILES:-/mnt/cache/appdata/fpv-workbench/profiles}
+      #   target: /profiles
+      #   bind:
+      #     create_host_path: false
+      # - type: bind
+      #   source: ${FPV_SHA256:-/mnt/cache/appdata/fpv-workbench/sha256}
+      #   target: /sha256
+      #   bind:
+      #     create_host_path: false
+      # - type: bind
+      #   source: ${FPV_DUCTILE:-/mnt/cache/appdata/fpv-workbench/ductile}
+      #   target: /ductile
+      #   bind:
+      #     create_host_path: false

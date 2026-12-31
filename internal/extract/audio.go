@@ -15,6 +15,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/sha256sidecar"
 	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 )
 
@@ -63,6 +64,11 @@ func (e *extractor) oneAudio(ctx context.Context, t target) Result {
 		return skipped(res, e.blocked.reason, e.blocked.retry)
 	}
 	digest := t.ev.SHA256
+	if digest == "" && e.cfg.SHA256Dir != "" && e.openSource == nil {
+		if sd, ok, _ := sha256sidecar.Lookup(e.cfg.SHA256Dir, e.cfg.DataRoot, t.ev.Path); ok {
+			digest = sd
+		}
+	}
 	if digest == "" {
 		var err error
 		open := e.openSource
@@ -76,6 +82,9 @@ func (e *extractor) oneAudio(ctx context.Context, t target) Result {
 			}
 			res.Status, res.Reason, res.RetryMayHelp = StatusFailed, err.Error(), true
 			return res
+		}
+		if e.cfg.SHA256Dir != "" && e.openSource == nil {
+			_, _ = sha256sidecar.Write(e.cfg.SHA256Dir, e.cfg.DataRoot, t.ev.Path, digest)
 		}
 	}
 	res.SHA256 = digest

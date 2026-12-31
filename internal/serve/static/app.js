@@ -1267,7 +1267,8 @@ $("copy-span").onclick = () => SPAN && copyText(refText(SPAN.a, SPAN.b), "Span r
 $("copy-now").onclick = () => copyText(refText(T), "Moment reference");
 $("refs-close").onclick = () => ($("refs").hidden = true);
 document.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
+  if (document.body.classList.contains("studio-mode")) return;
+  if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
   const k = e.key;
   if (k === " ") { e.preventDefault(); $("play").click(); }
   else if (k === "ArrowLeft") seek(T - (e.shiftKey ? 10 : 2), !video.paused);
@@ -1289,5 +1290,27 @@ window.addEventListener("hashchange", () => {
   else if (h.get("t")) { const t = parseT(h.get("t")); if (t && Math.abs(t - T) > 1) seek(t, false); }
 });
 window.addEventListener("resize", () => { const w = $("charts").clientWidth; charts.forEach((c) => c.setSize({ width: w, height: c.height })); placePlayheads(); clipKey = null; });
+
+
+window.wbExplorer = {
+  getState: () => ({
+    sessionId: B?.session?.id || "",
+    recordingId: rec?.id || B?.clips?.[0]?.id || "",
+    clipTime: rec ? Math.max(0, T - rec.start) : 0,
+  }),
+  refreshVersions: async () => {
+    if (!B?.session?.id) return;
+    try {
+      const fresh = await getJSON(`/api/session?id=${encodeURIComponent(B.session.id)}`);
+      const byIdMap = new Map((fresh.recordings || []).map((r) => [r.id, r.versions || []]));
+      for (const r of B.recordings || []) {
+        r.versions = byIdMap.get(r.id) || [];
+      }
+      if (rec) syncVersionControl(rec);
+    } catch {
+      // Ignore transient refresh failures.
+    }
+  },
+};
 
 init().then(() => requestAnimationFrame(tick)).catch((e) => { document.body.insertAdjacentHTML("afterbegin", `<p style="color:#f66;padding:16px">${esc(e)}</p>`); });

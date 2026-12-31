@@ -13,6 +13,7 @@ import (
 	"github.com/mattjoyce/fpv-workbench/internal/jobs"
 	"github.com/mattjoyce/fpv-workbench/internal/resolver"
 	"github.com/mattjoyce/fpv-workbench/internal/session"
+	"github.com/mattjoyce/fpv-workbench/internal/sha256sidecar"
 	"github.com/mattjoyce/fpv-workbench/internal/spectrum"
 	"github.com/mattjoyce/fpv-workbench/internal/traces"
 	"github.com/mattjoyce/fpv-workbench/internal/video"
@@ -242,9 +243,23 @@ func (t *Traces) Digest(ctx context.Context, ev session.Evidence) (string, error
 	if ok {
 		return d, nil
 	}
+	if t.cfg.SHA256Dir != "" {
+		if sd, ok, _ := sha256sidecar.Lookup(t.cfg.SHA256Dir, t.cfg.DataRoot, ev.Path); ok {
+			t.mu.Lock()
+			if t.digests == nil {
+				t.digests = map[string]string{}
+			}
+			t.digests[ev.Path] = sd
+			t.mu.Unlock()
+			return sd, nil
+		}
+	}
 	d, err := bounded(ctx, t.cfg.JobTimeout, ev.Path, func() (string, error) { return hashFile(t.cfg.DataRoot, ev.Path) }, nil)
 	if err != nil {
 		return "", err
+	}
+	if t.cfg.SHA256Dir != "" {
+		_, _ = sha256sidecar.Write(t.cfg.SHA256Dir, t.cfg.DataRoot, ev.Path, d)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

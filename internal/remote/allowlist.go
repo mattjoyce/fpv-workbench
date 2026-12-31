@@ -173,6 +173,9 @@ func BuildArgv(req Request, configPath string) (Request, []string, error) {
 	case "remux":
 		return buildRemux(req, configPath)
 
+	case "hash":
+		return buildHash(req, configPath)
+
 	case "clean":
 		return buildClean(req, configPath)
 
@@ -493,4 +496,24 @@ func buildCache(req Request, configPath string) (Request, []string, error) {
 	default:
 		return Request{}, nil, invalid("expected cache show or cache prune")
 	}
+}
+
+func buildHash(req Request, configPath string) (Request, []string, error) {
+	fs := newFlagSet("hash")
+	verify := fs.Bool("verify", false, "")
+	pos, err := parseInterspersed(fs, req.Args)
+	if err != nil {
+		return Request{}, nil, err
+	}
+	sess, err := resolveSession(req.Session, pos)
+	if err != nil {
+		return Request{}, nil, err
+	}
+	var canonArgs []string
+	argv := appendConfig([]string{"hash", sess}, configPath)
+	if *verify {
+		canonArgs = append(canonArgs, "--verify")
+		argv = append(argv, "--verify")
+	}
+	return Request{Command: "hash", Session: sess, Args: canonArgs}, argv, nil
 }

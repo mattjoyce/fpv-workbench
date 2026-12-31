@@ -7,10 +7,15 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.30/dist/uPlot.min.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/studio.css">
 </head>
 <body>
 <header>
   <h1>Flight explorer</h1>
+  <nav class="mode-tabs" role="tablist" aria-label="Workspace view">
+    <button id="tab-explorer" class="mode-tab active" role="tab" aria-selected="true" type="button">Explorer</button>
+    <button id="tab-studio" class="mode-tab" role="tab" aria-selected="false" type="button">Studio</button>
+  </nav>
   <select id="session" aria-label="Session"></select>
   <span id="clock" class="clock">--:--:--.-</span>
   <span id="vtime" class="vtime"></span>
@@ -53,6 +58,7 @@
       <label id="vidver-wrap" class="small" hidden title="Switch between the original clip and any cached cleaned version">video
         <select id="vidver" autocomplete="off"><option value="original">Original</option></select>
       </label>
+      <button id="open-studio" type="button" title="Open this clip and moment in Cleaner Studio">Studio</button>
       <label class="small" title="Show the stick gimbals over the video (G)"><input type="checkbox" id="sticks" autocomplete="off" checked> Sticks</label>
       <span id="zoom-wrap" class="zoom-ctl" title="Play the Zoom recorder's sound in step with the video, in place of the goggles' own track">
         <label class="small"><input type="checkbox" id="zoom" autocomplete="off"> Zoom sound</label>
@@ -109,6 +115,142 @@
     <ul id="findings"></ul>
   </section>
 </main>
+<section id="studio-root" class="studio-root" hidden>
+  <div class="studio-bar">
+    <label>Session <select id="st-session" aria-label="Studio session"></select></label>
+    <label>Clip <select id="st-clip" aria-label="Studio clip"></select></label>
+    <span class="spacer"></span>
+    <span class="seg-group" role="group" aria-label="Preview mode">
+      <button type="button" class="active" data-st-view="wipe">Wipe</button>
+      <button type="button" data-st-view="sbs">Side-by-Side</button>
+      <button type="button" data-st-view="before">Before</button>
+      <button type="button" data-st-view="after">After</button>
+      <button type="button" data-st-view="clip">5s Clip</button>
+    </span>
+    <button id="st-refresh-frame" type="button">Refresh Frame</button>
+    <button id="st-render-clip" type="button" class="btn-primary">Render 5s Preview</button>
+  </div>
+
+  <div class="studio-grid">
+    <div class="studio-card">
+      <div class="studio-stage">
+        <div id="st-wipe" class="studio-wipe" style="--wipe: 50%">
+          <img id="st-img-before" alt="Original frame">
+          <img id="st-img-after" class="wipe-after" alt="Cleaned and graded frame">
+          <div class="wipe-line"><div class="wipe-handle">&harr;</div></div>
+          <span class="wipe-tag left">BEFORE</span>
+          <span class="wipe-tag right">AFTER</span>
+        </div>
+        <div id="st-sbs" class="studio-sidebyside" hidden>
+          <figure><img id="st-sbs-before" alt="Original frame"><span class="wipe-tag left">BEFORE</span></figure>
+          <figure><img id="st-sbs-after" alt="Cleaned and graded frame"><span class="wipe-tag right">AFTER</span></figure>
+        </div>
+        <div id="st-clip-wrap" class="studio-clip-wrap" hidden>
+          <video id="st-preview-video" controls loop playsinline></video>
+        </div>
+        <div id="st-stage-msg" class="studio-overlay-msg" hidden>Select a clip to preview</div>
+      </div>
+
+      <div class="studio-scrub">
+        <button id="st-step-back-s" type="button" title="Back 1 s">-1s</button>
+        <button id="st-step-back-f" type="button" title="Back 1 frame">-1f</button>
+        <input id="st-time" type="range" min="0" max="60" step="0.05" value="2" aria-label="Clip timestamp">
+        <button id="st-step-fwd-f" type="button" title="Forward 1 frame">+1f</button>
+        <button id="st-step-fwd-s" type="button" title="Forward 1 s">+1s</button>
+        <span id="st-time-label" class="small muted">0.00s</span>
+        <label class="small muted"><input id="st-auto-preview" type="checkbox" checked> Auto preview</label>
+      </div>
+      <div id="st-stats" class="studio-stats">Ready</div>
+    </div>
+
+    <div class="studio-card">
+      <div class="studio-card-head">
+        <h2>Profile &amp; Grade</h2>
+        <span id="st-dirty" class="dirty-pill" hidden>&bull; Unsaved</span>
+      </div>
+      <div class="ctrl-inline">
+        <select id="st-profile" aria-label="Cleaner profile"></select>
+        <button id="st-save" type="button">Save</button>
+        <button id="st-save-as" type="button">Save As&hellip;</button>
+        <button id="st-reset" type="button" class="ghost">Reset</button>
+        <button id="st-delete" type="button" class="btn-danger">Delete</button>
+      </div>
+      <div id="st-profiles-note" class="small muted"></div>
+      <div id="st-save-as-box" class="save-as-box" hidden>
+        <input id="st-save-id" type="text" placeholder="Profile ID (lowercase, e.g. dawn-warm)">
+        <input id="st-save-label" type="text" placeholder="Display label (e.g. Dawn Warm)">
+        <input id="st-save-desc" type="text" placeholder="Short description (optional)">
+        <div class="ctrl-inline">
+          <button id="st-save-as-confirm" type="button" class="btn-primary">Save Profile</button>
+          <button id="st-save-as-cancel" type="button" class="ghost">Cancel</button>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="studio-card-head">
+          <h2>Tone Curve</h2>
+          <span class="seg-group">
+            <button id="st-curve-spline-btn" type="button" class="active">Spline</button>
+            <button id="st-curve-simple-btn" type="button">Simple</button>
+          </span>
+        </div>
+        <div class="curve-wrap">
+          <canvas id="st-curve" class="curve-canvas"></canvas>
+          <div id="st-spline-hint" class="curve-hint">Drag blue knots to shape shadow/midtone/highlight response.</div>
+        </div>
+        <div id="st-simple-tone" hidden>
+          <div class="ctrl-row"><label for="st-gamma">Gamma</label><input id="st-gamma" type="range" min="0.4" max="2.2" step="0.02" value="1"><output id="st-gamma-val">1.00</output></div>
+          <div class="ctrl-row"><label for="st-contrast">Contrast</label><input id="st-contrast" type="range" min="0.5" max="2.0" step="0.02" value="1"><output id="st-contrast-val">1.00</output></div>
+          <div class="ctrl-row"><label for="st-brightness">Brightness</label><input id="st-brightness" type="range" min="-0.3" max="0.3" step="0.01" value="0"><output id="st-brightness-val">0.00</output></div>
+        </div>
+        <div class="ctrl-row"><label for="st-sat">Saturation</label><input id="st-sat" type="range" min="0" max="2.5" step="0.02" value="1"><output id="st-sat-val">1.00</output></div>
+        <div class="ctrl-row"><label for="st-warmth">Warmth (Cr)</label><input id="st-warmth" type="range" min="-20" max="20" step="0.5" value="0"><output id="st-warmth-val">0.0</output></div>
+        <div class="ctrl-row"><label for="st-tint">Tint (Cb)</label><input id="st-tint" type="range" min="-20" max="20" step="0.5" value="0"><output id="st-tint-val">0.0</output></div>
+        <div class="ctrl-row"><label for="st-sharpen">Sharpen</label><input id="st-sharpen" type="range" min="0" max="1" step="0.02" value="0"><output id="st-sharpen-val">0.00</output></div>
+      </div>
+
+      <div class="ctrl-section">
+        <h2>Analog Cleaner</h2>
+        <div class="ctrl-inline">
+          <label>Mode <select id="st-mode"><option value="full">full (temporal + spatial)</option><option value="stageA">stageA (spatial/chroma)</option></select></label>
+          <label><input id="st-osd" type="checkbox" checked> OSD Restore</label>
+        </div>
+        <div class="ctrl-row"><label for="st-grid">Grid</label><input id="st-grid" type="range" min="0" max="128" step="8" value="64"><output id="st-grid-val">64</output></div>
+        <div class="ctrl-row"><label for="st-luma-lo">Luma Lo</label><input id="st-luma-lo" type="range" min="0.5" max="15" step="0.5" value="2.5"><output id="st-luma-lo-val">2.5</output></div>
+        <div class="ctrl-row"><label for="st-luma-hi">Luma Hi</label><input id="st-luma-hi" type="range" min="2" max="30" step="0.5" value="10"><output id="st-luma-hi-val">10.0</output></div>
+        <details class="studio-details">
+          <summary>Advanced camera geometry</summary>
+          <div class="ctrl-row"><label for="st-tilt">Tilt</label><input id="st-tilt" type="range" min="0" max="60" step="1" value="25"><output id="st-tilt-val">25°</output></div>
+          <div class="ctrl-row"><label for="st-focal">Focal px</label><input id="st-focal" type="range" min="80" max="400" step="5" value="170"><output id="st-focal-val">170px</output></div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <div class="studio-card">
+    <div class="studio-card-head">
+      <h2>Embedded Ductile Queue</h2>
+      <div class="ctrl-inline">
+        <span id="st-queue-badge" class="badge muted">Checking queue&hellip;</span>
+        <button id="st-queue-refresh" type="button" class="ghost small">Refresh</button>
+      </div>
+    </div>
+    <div class="queue-actions">
+      <button id="st-queue-clip" type="button" class="btn-primary">Queue This Clip</button>
+      <button id="st-queue-session" type="button">Queue Whole Session</button>
+      <div id="st-batch-profiles" class="profile-checks" title="Profiles used when queuing the whole session"></div>
+      <span class="spacer"></span>
+      <label class="small muted"><input id="st-hash-verify" type="checkbox"> Verify</label>
+      <button id="st-queue-hash" type="button">Queue SHA-256 Hash</button>
+    </div>
+    <table class="queue-table">
+      <thead>
+        <tr><th>Job</th><th>Command</th><th>Status</th><th>Updated</th><th>Result / Error</th></tr>
+      </thead>
+      <tbody id="st-queue-body"></tbody>
+    </table>
+  </div>
+</section>
 <footer class="timeline">
   <div id="strip" class="strip" title="Whole session: clips (grey), arms (blue, turtle purple), events. Click or drag to scrub."></div>
   <div id="cliprow" class="cliprow" title="The clip on screen, end to end. Click or drag to scrub."></div>
@@ -121,5 +263,6 @@
 <script src="/static/zoomsound.js"></script>
 <script src="/static/tiles.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/studio.js"></script>
 </body>
 </html>
