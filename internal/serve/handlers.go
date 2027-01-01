@@ -75,7 +75,7 @@ func staticFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || strings.Contains(name, "/") {
 		return problem(404, "not found")
 	}
-	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript", "zoomsound.js": "text/javascript", "tiles.js": "text/javascript", "studio.js": "text/javascript", "studio.css": "text/css"}[name]
+	kind := map[string]string{"index.html": "text/html; charset=utf-8", "app.js": "text/javascript", "app.css": "text/css", "lanes.js": "text/javascript", "motorsound.js": "text/javascript", "zoomsound.js": "text/javascript", "tiles.js": "text/javascript", "flighttime.js": "text/javascript", "studio.js": "text/javascript", "studio.css": "text/css"}[name]
 	if kind == "" {
 		return problem(404, "not found")
 	}

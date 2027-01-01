@@ -73,14 +73,20 @@ function parseT(s) {
 function lowerBound(a, v) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo; }
 
 // ------------------------------------------------------------------ references
+const FT = window.workbenchFlightTime;
+const flightTime = (f, t) => FT.at(f, B.logs, t);
 function refAt(t) {
   const r = B.clips.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
   const b = B.blackbox.find((b) => t >= b.start - 0.05 && t <= b.start + b.duration_s + 0.05);
   const f = B.flights.find((f) => t >= f.start - 20 && t <= f.end + 20);
-  return { t, clock: fmt(t), clip: r ? r.path.split("/").pop() : null, clipT: r ? t - r.start : null,
+  return { t, clock: fmt(t), ft: flightTime(f, t), clip: r ? r.path.split("/").pop() : null, clipT: r ? t - r.start : null,
            pack: f ? f.pack : null, log: b ? b.file.path.split("/").pop() : null, logId: b ? b.id : null, logT: b ? t - b.start : null };
 }
-const short = (t) => { const r = refAt(t); return `${r.clock}${r.clip ? ` \u00b7 ${r.clip.replace(".mov", "")} ${r.clipT.toFixed(1)} s` : ""}`; };
+// A moment in one line: pack and flight time first, then the clip, then the radio time.
+const short = (t) => {
+  const r = refAt(t);
+  return [r.pack && `Pack ${r.pack}`, FT.brief(r.ft), r.clip && `${r.clip.replace(".mov", "")} at ${FT.mmss(r.clipT)}`, r.clock].filter(Boolean).join(" \u00b7 ");
+};
 const linkFor = (a, b) => `${location.origin}/#s=${B.session.id}&t=${fmt(a)}${b != null ? `&to=${fmt(b)}` : ""}${AX.mode === "focus" ? "&axis=focus" : ""}`;
 function refText(a, b) {
   const ra = refAt(a), rb = b != null ? refAt(b) : null;
@@ -88,11 +94,13 @@ function refText(a, b) {
   const L = [];
   if (!rb) {
     L.push(`${ses}, ${ra.pack ? "pack " + ra.pack : "between packs"}`);
+    if (ra.ft) L.push(`Flight time: ${FT.text(ra.ft)}`);
     L.push(`${ra.clock} radio clock`);
     if (ra.clip) L.push(`Video: ${ra.clip} at ${ra.clipT.toFixed(2)} s`);
     if (ra.log) L.push(`Blackbox: ${ra.log} (${ra.logId}) at ${ra.logT.toFixed(2)} s`);
   } else {
     L.push(`${ses}, ${ra.pack === rb.pack ? (ra.pack ? "pack " + ra.pack : "between packs") : `packs ${ra.pack ?? "-"} to ${rb.pack ?? "-"}`}`);
+    if (ra.ft || rb.ft) L.push(`Flight time: ${FT.text(ra.ft)} to ${FT.text(rb.ft)}`);
     L.push(`${ra.clock} to ${rb.clock} radio clock (${(b - a).toFixed(1)} s)`);
     if (ra.clip && ra.clip === rb.clip) L.push(`Video: ${ra.clip} ${ra.clipT.toFixed(2)} to ${rb.clipT.toFixed(2)} s`);
     else if (ra.clip || rb.clip) L.push(`Video: ${ra.clip ?? "none"} at ${ra.clipT?.toFixed(2) ?? "-"} s to ${rb.clip ?? "none"} at ${rb.clipT?.toFixed(2) ?? "-"} s`);
@@ -158,6 +166,7 @@ async function openSession(sid, tParam) {
   B.recordings.sort((a, b) => a.start - b.start);
   // A sound recording is a media.recording too, and it is no video: only clips go on screen.
   B.clips = B.recordings.filter((r) => r.kind !== "sound");
+  B.logs = new Map(B.blackbox.map((b) => [b.id, b]));
   B.events.push(...armEvents(B));
   B.events.sort((a, b) => a.t - b.t); // stable: an Anam event and a derived one at the same instant keep their order
   B.events.forEach((e) => (e.label = evLabel(e)));
@@ -268,7 +277,7 @@ async function update(t) {
   $("clock").textContent = fmt(t);
   const f = flightAt(t);
   if (f && f !== pack) await loadPack(f);
-  $("where").textContent = f ? `pack ${f.pack}` : "";
+  $("where").textContent = f ? [`Pack ${f.pack}`, FT.brief(flightTime(f, t))].filter(Boolean).join(" \u00b7 ") : "";
   $("clipinfo").textContent = rec ? `${rec.path.split("/").pop()} at ${(t - rec.start).toFixed(2)} s` : "no video";
   $("vtime").textContent = rec ? `${rec.path.split("/").pop().replace(".mov", "")} ${(t - rec.start).toFixed(1)} s` : "";
   $("play").textContent = video.paused ? "Play" : "Pause";
@@ -689,8 +698,9 @@ function drawEvents() {
     if (e.derived) li.classList.add("derived");
     const f = B.flights.find((x) => x.id === e.flight_id);
     const g = e.values?.peak_g ?? e.values?.g;
-    li.innerHTML = `<span class="t">${fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
-      <span class="ti">${esc(e.label)} <small>p${esc(f?.pack ?? "?")}${g ? `, ${esc(g)} g` : ""} &middot; ${esc(e.title)}</small></span>
+    const ft = FT.brief(flightTime(f, e.t));
+    li.innerHTML = `<span class="t">${ft ? `P${esc(f.pack)} ${ft}` : fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
+      <span class="ti">${esc(e.label)} <small>${ft ? fmt(e.t) : `p${esc(f?.pack ?? "?")}`}${g ? `, ${esc(g)} g` : ""} &middot; ${esc(e.title)}</small></span>
       <button class="link" title="Copy a link to this moment">&#x1F517;</button>`;
     li.title = [e.title, e.detail, e.note].filter(Boolean).join("\n\n");
     li.onclick = (ev) => {
