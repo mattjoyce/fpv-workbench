@@ -10,6 +10,8 @@ header { display: flex; align-items: center; gap: 12px; padding: 8px 16px; borde
 h1 { font-size: 16px; margin: 0; font-weight: 600; }
 h2 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 select, button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+/* A long session title gives way, so the moment stays on the first line. */
+#session { max-width: min(420px, 100%); }
 button { cursor: pointer; } button:hover { border-color: var(--accent); }
 button.ghost { background: none; }
 .clock { font: 600 20px/1 ui-monospace, monospace; color: var(--play); }
