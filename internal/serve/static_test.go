@@ -46,11 +46,11 @@ func TestPageIsPinned(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"app.css":       "402a088c516d37a8e056b533feba486698d17f668d59917724e19ef7d1f46e60",
-		"app.js":        "70a8aee136865ebc7e9a56278364b4e48c5d5b732740341ae0bb548392e820ad",
+		"app.js":        "0e4fdf933f9d1ce00e85679e1c612a244572bc67921cd1f7454d32fad4b7d578",
 		"zoomsound.js":  "cf1f4e13f55b359ab5e6c19d8a9b527f7ae87d9c23147a96e1945c48c56a9d60",
 		"lanes.js":      "5b1e1dca7a17616c73d0165b4905561eb083f632ffe1d2341369f19e3b5fd91b",
 		"tiles.js":      "b2468f3dd65bfd0237a5437ebb34d18411acf0985f1d08f310287942176be0a6",
-		"flighttime.js": "8ed1f986f5ab0f884d94b8b24c722eba853997871673995a3c78bc6147edc4f7",
+		"flighttime.js": "fdb87ba9d3694268c519224d1640f1667e9bcfaccc93e0066e6b72b031ebdb00",
 		"motorsound.js": "e0f030401e454448e6c54d3a7d04b2617f27b387205049d9b2195360d9994919",
 		"index.html":    "ddd07035638ca374f83ad586c3ec4ab8c5a9ce96bd191967145b2fd18fed0d95",
 		"studio.js":     "472d61c20eb980648523b4236a90157328e08f844d26a18d349c8cb4104c0da5",

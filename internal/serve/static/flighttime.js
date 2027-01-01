@@ -7,7 +7,8 @@
 
   // at gives {s, armed, atLeast} for the moment t in a flight, or null before its first arm, after its end, or when it
   // has no blackbox arm. logs maps a log id to its blackbox fact. atLeast: an arm is missing or cut short, so the pack
-  // may have flown longer than s. An arm that names a radio log is not an armed stretch and is not counted.
+  // may have flown longer than s. An arm that names a radio log is not counted: some are armed stretches and some are
+  // blocked attempts, and the fact does not say which.
   function at(flight, logs, t) {
     const named = (flight?.arms || []).filter((a) => a.log_id?.startsWith("bblog:"));
     const arms = named.map((a) => logs.get(a.log_id)).filter((b) => Number.isFinite(b?.start) && Number.isFinite(b.duration_s));
@@ -15,7 +16,7 @@
     let s = 0;
     let armed = false;
     let first = Infinity;
-    let end = -Infinity;
+    let end = Number.isFinite(flight.end) ? flight.end : -Infinity;
     for (const b of arms) {
       const stop = b.start + b.duration_s;
       first = Math.min(first, b.start);
@@ -34,10 +35,11 @@
     return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
   }
 
-  // text is a flight time in words, for the copied references.
+  // text is a flight time in words, for the copied references. Outside every known log of a pack with one missing or cut
+  // short, the quad may still be armed, so only a complete pack says disarmed.
   function text(ft) {
-    if (!ft) return "no flight time";
-    return `${ft.atLeast ? "at least " : ""}${mmss(ft.s)}${ft.armed ? "" : " (disarmed)"}`;
+    if (!ft) return "none";
+    return `${ft.atLeast ? "at least " : ""}${mmss(ft.s)}${ft.armed || ft.atLeast ? "" : " (disarmed)"}`;
   }
   // brief is the same for the header, the list and the tips: a + stands for "at least".
   const brief = (ft) => (ft ? `${mmss(ft.s)}${ft.atLeast ? "+" : ""}` : "");

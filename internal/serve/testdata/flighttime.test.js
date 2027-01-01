@@ -37,7 +37,7 @@ assert.equal(at(p2, logs, 1798743749), null);
 assert.equal(at(p2, logs, 1798743749.65 + 297.8 + 21), null);
 assert.equal(at(null, logs, 1798743786), null);
 assert.equal(at({}, logs, 1798743786), null);
-assert.equal(text(null), "no flight time");
+assert.equal(text(null), "none");
 assert.equal(brief(null), "");
 
 // A radio log in the arms list is not an arm. A blackbox log with no fact, a log cut short and a pack Anam calls
@@ -49,6 +49,12 @@ assert.equal(brief(at({ ...p2, armed_s_complete: false }, logs, 1798743786.65)),
 const cut = new Map(logs).set("bblog:3", { start: 1798744130.43, duration_s: 15.6, complete: false });
 assert.equal(at(p3, cut, 1798744135).atLeast, false, "inside the cut log the time is still right");
 assert.equal(at(p3, cut, 1798744150).atLeast, true);
+
+// A log cut short does not show a disarm, and the time holds as a lower bound to the flight's own end.
+const full = { arms: [{ log_id: "bblog:3" }], armed_s_complete: false, end: 1798744130.43 + 137.5 };
+assert.equal(text(at(full, cut, 1798744130.43 + 30)), "at least 0:15");
+assert.equal(text(at(full, cut, 1798744130.43 + 130)), "at least 0:15");
+assert.equal(at(full, cut, 1798744130.43 + 158), null);
 
 assert.equal(mmss(36.9999998), "0:37");
 assert.equal(mmss(59.9), "0:59");

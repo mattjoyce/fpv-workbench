@@ -75,17 +75,20 @@ function lowerBound(a, v) { let lo = 0, hi = a.length; while (lo < hi) { const m
 // ------------------------------------------------------------------ references
 const FT = window.workbenchFlightTime;
 const flightTime = (f, t) => FT.at(f, B.logs, t);
+const packName = (f) => (f.pack ? `Pack ${f.pack}` : "Unnumbered pack");
+// The pack of a refAt in the copied text.
+const packText = (r) => (r.flight ? packName(r.flight).toLowerCase() : "between packs");
 function refAt(t) {
   const r = B.clips.find((r) => t >= r.start && t <= r.start + (r.duration_s || 0));
   const b = B.blackbox.find((b) => t >= b.start - 0.05 && t <= b.start + b.duration_s + 0.05);
   const f = B.flights.find((f) => t >= f.start - 20 && t <= f.end + 20);
   return { t, clock: fmt(t), ft: flightTime(f, t), clip: r ? r.path.split("/").pop() : null, clipT: r ? t - r.start : null,
-           pack: f ? f.pack : null, log: b ? b.file.path.split("/").pop() : null, logId: b ? b.id : null, logT: b ? t - b.start : null };
+           flight: f, log: b ? b.file.path.split("/").pop() : null, logId: b ? b.id : null, logT: b ? t - b.start : null };
 }
 // A moment in one line: pack and flight time first, then the clip, then the radio time.
 const short = (t) => {
   const r = refAt(t);
-  return [r.pack && `Pack ${r.pack}`, FT.brief(r.ft), r.clip && `${r.clip.replace(".mov", "")} at ${FT.mmss(r.clipT)}`, r.clock].filter(Boolean).join(" \u00b7 ");
+  return [r.flight && packName(r.flight), FT.brief(r.ft), r.clip && `${r.clip.replace(".mov", "")} at ${FT.mmss(r.clipT)}`, r.clock].filter(Boolean).join(" \u00b7 ");
 };
 const linkFor = (a, b) => `${location.origin}/#s=${B.session.id}&t=${fmt(a)}${b != null ? `&to=${fmt(b)}` : ""}${AX.mode === "focus" ? "&axis=focus" : ""}`;
 function refText(a, b) {
@@ -93,13 +96,13 @@ function refText(a, b) {
   const ses = `${B.session.at.slice(0, 10)} ${B.session.title}`;
   const L = [];
   if (!rb) {
-    L.push(`${ses}, ${ra.pack ? "pack " + ra.pack : "between packs"}`);
+    L.push(`${ses}, ${packText(ra)}`);
     if (ra.ft) L.push(`Flight time: ${FT.text(ra.ft)}`);
     L.push(`${ra.clock} radio clock`);
     if (ra.clip) L.push(`Video: ${ra.clip} at ${ra.clipT.toFixed(2)} s`);
     if (ra.log) L.push(`Blackbox: ${ra.log} (${ra.logId}) at ${ra.logT.toFixed(2)} s`);
   } else {
-    L.push(`${ses}, ${ra.pack === rb.pack ? (ra.pack ? "pack " + ra.pack : "between packs") : `packs ${ra.pack ?? "-"} to ${rb.pack ?? "-"}`}`);
+    L.push(`${ses}, ${ra.flight === rb.flight ? packText(ra) : `${packText(ra)} to ${packText(rb)}`}`);
     if (ra.ft || rb.ft) L.push(`Flight time: ${FT.text(ra.ft)} to ${FT.text(rb.ft)}`);
     L.push(`${ra.clock} to ${rb.clock} radio clock (${(b - a).toFixed(1)} s)`);
     if (ra.clip && ra.clip === rb.clip) L.push(`Video: ${ra.clip} ${ra.clipT.toFixed(2)} to ${rb.clipT.toFixed(2)} s`);
@@ -167,6 +170,8 @@ async function openSession(sid, tParam) {
   // A sound recording is a media.recording too, and it is no video: only clips go on screen.
   B.clips = B.recordings.filter((r) => r.kind !== "sound");
   B.logs = new Map(B.blackbox.map((b) => [b.id, b]));
+  // A flight with no ended_at comes with its end at its start. It lasts at least as long as its logs.
+  for (const f of B.flights) f.end = Math.max(f.end, ...(f.arms || []).map((a) => B.logs.get(a.log_id)).filter((b) => b?.duration_s > 0).map((b) => b.start + b.duration_s));
   B.events.push(...armEvents(B));
   B.events.sort((a, b) => a.t - b.t); // stable: an Anam event and a derived one at the same instant keep their order
   B.events.forEach((e) => (e.label = evLabel(e)));
@@ -276,8 +281,8 @@ async function update(t) {
   T = t;
   $("clock").textContent = fmt(t);
   const f = flightAt(t);
-  if (f && f !== pack) await loadPack(f);
-  $("where").textContent = f ? [`Pack ${f.pack}`, FT.brief(flightTime(f, t))].filter(Boolean).join(" \u00b7 ") : "";
+  $("where").textContent = f ? [packName(f), FT.brief(flightTime(f, t))].filter(Boolean).join(" \u00b7 ") : "";
+  if (f && f !== pack) { await loadPack(f); t = T; } // a seek made while the pack loaded has moved T: paint that moment, not this old one
   $("clipinfo").textContent = rec ? `${rec.path.split("/").pop()} at ${(t - rec.start).toFixed(2)} s` : "no video";
   $("vtime").textContent = rec ? `${rec.path.split("/").pop().replace(".mov", "")} ${(t - rec.start).toFixed(1)} s` : "";
   $("play").textContent = video.paused ? "Play" : "Pause";
@@ -698,7 +703,7 @@ function drawEvents() {
     if (e.derived) li.classList.add("derived");
     const f = B.flights.find((x) => x.id === e.flight_id);
     const g = e.values?.peak_g ?? e.values?.g;
-    const ft = FT.brief(flightTime(f, e.t));
+    const at = flightTime(f, e.t), ft = f?.pack ? FT.brief(at) : "";
     li.innerHTML = `<span class="t">${ft ? `P${esc(f.pack)} ${ft}` : fmt(e.t)}</span><span class="dot" style="background:${evColor(e)}"></span>
       <span class="ti">${esc(e.label)} <small>${ft ? fmt(e.t) : `p${esc(f?.pack ?? "?")}`}${g ? `, ${esc(g)} g` : ""} &middot; ${esc(e.title)}</small></span>
       <button class="link" title="Copy a link to this moment">&#x1F517;</button>`;
@@ -707,7 +712,7 @@ function drawEvents() {
       if (ev.target.classList.contains("link")) {
         // an Anam event is named by its id; a derived one has no Anam id, so it names the blackbox log it came from
         const who = e.derived ? `derived from blackbox log ${e.log_id}, not an Anam event` : e.id;
-        copyText(refText(e.t - 3, e.t + 3) + `\nEvent: ${e.label}, ${e.title} (${who})`, "Event reference"); return;
+        copyText(refText(e.t - 3, e.t + 3) + `\nEvent: ${e.label}, ${e.title} (${who})${at ? `, flight time ${FT.text(at)}` : ""}`, "Event reference"); return;
       }
       seek(e.t - 3, true); // 3 s of lead-in
     };
